@@ -6,6 +6,7 @@ cd "$(dirname "$0")/.."
 target=()
 if [[ ${1:-} == --static ]]; then target=(--target "$(uname -m)-unknown-linux-musl"); fi
 ./scripts/deps.sh
+blood pkg fetch
 mkdir -p bin
 ./scripts/js.sh
 blood check

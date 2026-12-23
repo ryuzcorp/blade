@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Installs what `scripts/package.sh` made.
 set -uo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/.." || exit
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 failed=0
