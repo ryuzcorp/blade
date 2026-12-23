@@ -108,7 +108,7 @@ check_app fetch ""
 fresh tests/fetch --allow-fetch '*'
 check "* does not allow the operator's own network" "$(get alone)" "TypeError: fetch failed: no public address for localhost"
 egress=/proc/$(processes egress | tail -1)
-check "jail of egress: neither the app nor its data" "$(ls "$egress/root" | tr '\n' ' ')" "blade dev etc lib lib64 link proc tmp usr "
+check "jail of egress: neither the app nor its data" "$(ls "$egress/root" | grep -vx lib64 | tr '\n' ' ')" "blade dev etc lib link proc tmp usr "
 fresh tests/fetch
 check "nothing is allowed unless it is asked for" "$(get alone)" "TypeError: Outbound fetch is disabled; start blade with --allow-fetch HOST"
 kill "$server"
@@ -124,7 +124,8 @@ check "no object outside its class" "$(find "$work/data" -type d -printf '%P\n' 
 check "errors hide their text" "$(get throw)" "Internal error"
 check "an event that never settles ends" "$(get never)" "Internal error"
 check "memory hog is stopped" "$(get hog)" "Internal error"
-check "slow SQL is stopped" "$(get slowSql)" "Internal error"
+# By the limit of the turn or, on a slow machine, by the watchdog: nothing interrupts a statement.
+check "slow SQL is stopped" "$(get slowSql | sed 's/^The app was stopped and will restart$/Internal error/')" "Internal error"
 for stuck in $(processes cell); do kill -STOP "$stuck"; done
 check "stuck processes are replaced" "$(get ping; get ping)" $'The app was stopped and will restart\n"pong"'
 head -c 5000000 /dev/urandom >"$work/bytes"
