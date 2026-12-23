@@ -136,7 +136,7 @@ check "an alarm that never returns is stopped" "$(get poisoned)" 0
 
 cell=$(processes cell | head -1); jail="/proc/$cell"
 check "jail: no network" "$(awk 'NR>2 && $1!="lo:"' "$jail/net/dev" | wc -l)" 0
-check "jail: no home, no /etc" "$(ls "$jail/root" | tr '\n' ' ')" "app blade data dev lib lib64 link proc tmp usr "
+check "jail: no home, no /etc" "$(ls "$jail/root" | grep -vx lib64 | tr '\n' ' ')" "app blade data dev lib link proc tmp usr "
 check "jail: no capabilities" "$(awk '/CapEff/{print $2}' "$jail/status")" 0000000000000000
 check "jail: no terminal" "$(ps -o tty= -p "$cell" | tr -d ' ')" "?"
 kill -9 "$front"; wait "$front" 2>/dev/null

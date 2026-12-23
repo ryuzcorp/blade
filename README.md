@@ -9,15 +9,32 @@ Bun.
 **Proof of concept.** Blood calls itself early pre-alpha and PsychoScript's Blood port is young. Programs are jailed and
 limited, but nobody has audited any of it: run only code you trust, and don't put it on the internet.
 
-## Run
+## Install
 
-Linux x86-64 with Blood 0.0.19, clang, git, `bwrap` (bubblewrap) and `prlimit` (util-linux).
+Linux on x86-64 or arm64, with `bwrap` (package `bubblewrap`) and `prlimit` (`util-linux`). With
+[mise](https://mise.jdx.dev):
 
 ```sh
-./scripts/build.sh
-./bin/blade serve examples/counter       # http://127.0.0.1:8787
+mise use -g github:ryuzcorp/blade
+```
+
+Or into `/usr/local/bin` or `~/.local/bin`:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ryuzcorp/blade/main/scripts/install.sh | sh
+```
+
+Both check the download against the release's `SHA256SUMS`. `gh attestation verify FILE --repo ryuzcorp/blade` shows
+that a file was built here. For a prerelease, use `'github:ryuzcorp/blade[prerelease=true]'` or `sh -s -- --beta`.
+
+If `bwrap` has "no permissions", the system forbids user namespaces, as Ubuntu 24.04 and containers do. On Ubuntu:
+`sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0`. That permits them for every program.
+
+## Run
+
+```sh
+blade serve examples/counter             # http://127.0.0.1:8787
 curl localhost:8787/increment
-./tests/e2e.sh                           # about three minutes; also needs curl, jq and python3
 ```
 
 | Option | Default | |
@@ -53,7 +70,7 @@ Start BLADE on each machine with the same app and the same bucket, on an S3 serv
 
 ```sh
 export AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=...
-./bin/blade serve app --host 0.0.0.0 --bucket s3://my-app --endpoint https://ACCOUNT.r2.cloudflarestorage.com \
+blade serve app --host 0.0.0.0 --bucket s3://my-app --endpoint https://ACCOUNT.r2.cloudflarestorage.com \
   --advertise 10.0.0.1:8788
 ```
 
@@ -116,6 +133,18 @@ row, 6 ms to create an object, 9 ms to wake one, 60 MB/s into R2. A cell takes 2
 - RPC with functions, stubs or streams as arguments.
 - `crypto.subtle`: AES-CBC, 192-bit keys, ECDH, signing with RSA.
 - R2's checksums; an `etag` is random, not the MD5 of the object.
+
+## Build
+
+With Blood 0.0.19, clang and git, and `musl-dev` for a binary that runs on any Linux:
+
+```sh
+./scripts/build.sh [--static]            # makes bin/blade
+./tests/e2e.sh                           # about three minutes; also needs curl, jq and python3
+```
+
+To release, set `VERSION` in `pkg/blade/main.blood`, land it on `main` and push the tag `vVERSION`. CI builds, tests and
+publishes.
 
 ## License
 
