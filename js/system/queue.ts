@@ -8,6 +8,7 @@ const _REDELIVER_MS = 30000;
 
 /// How one queue delivers: batch sizes, timeouts, retries, and the dead-letter queue.
 interface QueueConsumer {
+  to: string;
   size: number;
   timeout: number;
   retries: number;
@@ -21,10 +22,10 @@ _SYSTEM.$Queue = class $Queue extends DurableObject {
     super(ctx, env);
     this._queue = ctx.id.name as string;
     this._consumer = null;
-    const consumer = (_config as AppConfig).consumers.find((c) => c.queue === this._queue);
-    if (consumer) {
-      const { max_batch_size = 10, max_batch_timeout = 5, max_retries = 3, retry_delay = 0, dead_letter_queue } = consumer;
-      this._consumer = { size: max_batch_size, timeout: max_batch_timeout * 1000, retries: max_retries, delay: retry_delay, dead: dead_letter_queue };
+    const found = _config.consumers.find(({ consumer }) => consumer.queue === this._queue);
+    if (found) {
+      const { max_batch_size = 10, max_batch_timeout = 5, max_retries = 3, retry_delay = 0, dead_letter_queue } = found.consumer;
+      this._consumer = { to: found.to, size: max_batch_size, timeout: max_batch_timeout * 1000, retries: max_retries, delay: retry_delay, dead: dead_letter_queue };
     }
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS messages(n INTEGER PRIMARY KEY, id TEXT NOT NULL, type TEXT NOT NULL, body TEXT NOT NULL, sent INTEGER NOT NULL, due INTEGER NOT NULL, attempts INTEGER NOT NULL)");
     ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS messages_due ON messages(due)");
@@ -42,19 +43,19 @@ _SYSTEM.$Queue = class $Queue extends DurableObject {
 
   async alarm(): Promise<void> {
     const now = Date.now();
-    if (this._nextBatch() > now) return await this._schedule();
+    if (!this._consumer || this._nextBatch() > now) return await this._schedule();
     await this.ctx.storage.setAlarm(now + _REDELIVER_MS);
     // Counted before the delivery: a batch that takes the worker's cell down is an attempt too.
-    const batch = this._sql("SELECT n, id, type, body, sent, attempts + 1 AS attempts FROM messages WHERE due <= ? ORDER BY due, n LIMIT ?", now, (this._consumer as QueueConsumer).size);
+    const batch = this._sql("SELECT n, id, type, body, sent, attempts + 1 AS attempts FROM messages WHERE due <= ? ORDER BY due, n LIMIT ?", now, this._consumer.size);
     for (const { n } of batch) this._sql("UPDATE messages SET attempts = attempts + 1 WHERE n = ?", n);
     let outcomes: unknown[];
     try {
-      outcomes = await _callWorker("queue", this._queue, batch) as unknown[];
+      outcomes = await _callWorker(this._consumer.to, "queue", this._queue, batch) as unknown[];
     } catch (e) {
       console.error("The queue " + this._queue + " could not be delivered", e);
       outcomes = batch.map(() => -1);
     }
-    const { retries, delay, dead } = this._consumer as QueueConsumer;
+    const { retries, delay, dead } = this._consumer;
     const failed = batch.filter((message, i) => outcomes[i] !== null && (message.attempts as number) > retries);
     // Kept there before it is deleted here: twice is allowed, never is not.
     if (dead !== undefined && failed.length > 0) await _systemStub("$Queue", dead as string, ["push"]).push(failed.map(({ type, body }) => ({ type, body, delay: 0 })));
@@ -72,7 +73,7 @@ _SYSTEM.$Queue = class $Queue extends DurableObject {
     if (this._consumer === null) return Infinity;
     const [first] = this._sql("SELECT due FROM messages ORDER BY due LIMIT 1");
     const [last] = this._sql("SELECT due FROM messages ORDER BY due LIMIT 1 OFFSET ?", this._consumer.size - 1);
-    return Math.min(first ? (first.due as number) + (this._consumer as QueueConsumer).timeout : Infinity, last ? (last.due as number) : Infinity);
+    return Math.min(first ? (first.due as number) + this._consumer.timeout : Infinity, last ? (last.due as number) : Infinity);
   }
 
   async _schedule(): Promise<void> {

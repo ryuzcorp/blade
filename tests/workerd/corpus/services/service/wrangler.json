@@ -1,0 +1,7 @@
+{
+  "name": "auth",
+  "main": "index.js",
+  "compatibility_date": "2026-12-01",
+  "no_bundle": true,
+  "vars": { "WHO": "auth" }
+}

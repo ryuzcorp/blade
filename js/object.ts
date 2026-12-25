@@ -3,6 +3,8 @@
 /// What a Durable Object may be built from: its context, and the worker's environment.
 type Env = Record<string, unknown>;
 interface DurableObjectCtx {
+  readonly props: Record<string, unknown>;
+  readonly exports: Record<string, unknown>;
   id: DurableObjectId;
   storage: DurableObjectStorage;
   waitUntil: (work: unknown) => void;
@@ -104,7 +106,17 @@ const _NO_DO_RPC =
   "The receiving Durable Object does not support RPC, because its class was not declared with `extends DurableObject`. " +
   "In order to enable RPC, make sure your class extends the special class `DurableObject`, which can be imported from the module \"cloudflare:workers\".";
 
-const _makeStub = (cls: string, id: DurableObjectId, names: string[] | null): RpcStub => {
+// For a class whose methods only the other Worker knows.
+const _rpcProxy = <T extends object>(stub: T, call: (method: string, args: unknown[]) => Promise<unknown>): T =>
+  new Proxy(stub, {
+    get(target, prop, receiver) {
+      if (typeof prop === "symbol" || Object.hasOwn(target, prop)) return Reflect.get(target, prop, receiver);
+      if (prop === "then" || prop === "toJSON") return undefined;
+      return (...args: unknown[]): Promise<unknown> => call(prop, args);
+    },
+  });
+
+const _makeStub = (cls: string, id: DurableObjectId, names: string[] | null | undefined): RpcStub => {
   const to: RpcTarget = { cls, obj: id._hex, name: id.name ?? null };
   const stub: RpcStub = {
     id,
@@ -112,15 +124,8 @@ const _makeStub = (cls: string, id: DurableObjectId, names: string[] | null): Rp
     fetch: async (input: string | Request, init?: RequestInit): Promise<Response> =>
       _fetch(to, input instanceof Request && init === undefined ? input : new Request(input, init)),
   };
-  if (names === null) {
-    return new Proxy(stub, {
-      get(target, prop, receiver) {
-        if (typeof prop === "symbol" || Object.hasOwn(target, prop)) return Reflect.get(target, prop, receiver);
-        if (prop === "then" || prop === "toJSON") return undefined;
-        return (): never => { throw new TypeError(_NO_DO_RPC); };
-      },
-    });
-  }
+  if (names === undefined) return _rpcProxy(stub, (method, args) => _rpc(to, method, args));
+  if (names === null) return _rpcProxy(stub, () => { throw new TypeError(_NO_DO_RPC); });
   // One method per method of the class it points at: a Proxy would run a trap for every call.
   for (const name of names) (stub as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>)[name] = (...args: unknown[]): Promise<unknown> => _rpc(to, name, args);
   return stub;
@@ -136,7 +141,7 @@ interface DurableObjectNamespace {
   getByName: (name: string, options?: unknown) => RpcStub;
 }
 // `rpcNames` is asked once, when the first stub is made: by then the program has loaded.
-const _makeNamespace = (cls: string, rpcNames: () => string[] | null): DurableObjectNamespace => {
+const _makeNamespace = (cls: string, rpcNames?: () => string[] | null): DurableObjectNamespace => {
   let names: string[] | null | undefined = undefined;
   const get = (id: DurableObjectId, rawOptions?: unknown): RpcStub => {
     if (!(id instanceof DurableObjectId)) throw new TypeError("get() takes a DurableObjectId");
@@ -144,7 +149,7 @@ const _makeNamespace = (cls: string, rpcNames: () => string[] | null): DurableOb
     if (options.locationHint === "offpeak" && !_flags.has("offpeak_location_hint")) {
       throw new TypeError("get called with an unsupported locationHint: \"offpeak\"");
     }
-    if (names === undefined) names = rpcNames();
+    if (names === undefined && rpcNames) names = rpcNames();
     return _makeStub(cls, id, names);
   };
   return {

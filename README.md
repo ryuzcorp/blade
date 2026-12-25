@@ -47,7 +47,7 @@ curl localhost:8787/increment
 | `--max-data-bytes N` | 50 GiB | What all objects may keep, each cell an equal part of it |
 | `--allow-fetch HOST` | none | A host that programs may `fetch`, or `*.example.com`, or `*` for all public ones. Repeatable |
 | `--allow-connect HOST:PORT` | none | Where programs may open sockets, or `*.example.com:PORT`, `HOST:*`, or `*:*` for all public ones. Repeatable |
-| `--service DIR` | none | Another Worker that the app binds in `services`, by the `name` in its config. Repeatable |
+| `--service DIR` | none | Another Worker. `services` and `script_name` refer to the `name` in its config. Repeatable |
 | `--bucket s3://NAME[/PREFIX]` | none | Keep all data in this bucket, and share it with every other node that uses it |
 | `--endpoint URL` | | Of the S3 server. Needed with `--bucket` |
 | `--region NAME` | `AWS_REGION`, or `auto` | |
@@ -126,7 +126,7 @@ after a move); and deploying the app through the bucket.
 - **Front process:** serves HTTP and WebSockets, routes, and has any other process replaced that is silent for 3 seconds.
   Runs no program code. It has no files, and can open no connection but to other nodes.
 - **Cell processes:** no network, 2 GB of address space, and only the app and the data of its own objects. A cell holds
-  one VM for the worker and one per object, and owns its share of the objects. A full object still reads and deletes.
+  one VM per Worker and one per object, and owns its share of the objects. A full object still reads and deletes.
 - **Egress process:** the outbound connections, only if a host is allowed. It can't see the app or its data.
 - **Fleet process:** only with a bucket. It has the credentials, and sees neither the app nor any program.
 - **Storage:** one SQLite file per object. What an event writes until its next `await` is one transaction, committed
@@ -159,18 +159,20 @@ more per object in memory.
   with workerd's answers. `AsyncLocalStorage` with `nodejs_als` too. `pg`, `postgres`, `mysql2`, `ioredis` and `redis`
   reach their servers.
 - **Workers:** `fetch`, `queue` and `scheduled` handlers, as an object or a `WorkerEntrypoint`; service bindings, with
-  `fetch` and RPC, to itself and to other Workers, also with `Symbol.dispose`; `waitUntil`, also after the answer;
+  `fetch` and RPC, to itself and to other Workers, also with `Symbol.dispose`. `ctx.props` from the binding or from
+  `ctx.exports.Name({ props })`; `waitUntil`, also after the answer;
   streamed bodies both ways, also into buffers of your own (`mode: "byob"`); `CompressionStream` and `DecompressionStream` (`gzip`, `deflate`, `deflate-raw`); WebSockets,
   incoming, in pairs, and outgoing under the same allowlist as `fetch`; timers; `fetch` and `cloudflare:sockets`, each
   with an allowlist, and `data:` URLs; all of `crypto.subtle` but P-521, with `DigestStream`; `URL` and `URLPattern`;
   `TextDecoder` for UTF-8, UTF-16 and the encodings of one byte per character; `FormData` and `Blob`; `structuredClone`;
   `MessageChannel`; `reportError`; the whole `console`; `caches`, in the memory of one VM.
-- **Durable Objects:** RPC with everything a structured clone can carry; `sql.exec`, `kv` and async storage,
-  `transaction` and `transactionSync`; alarms; hibernating WebSockets with tags, attachments and automatic answers.
+- **Durable Objects:** also those of another Worker (`script_name`). RPC with everything a structured clone can carry.
+  `sql.exec`, `kv` and async storage, `transaction` and `transactionSync`; alarms; hibernating WebSockets with tags,
+  attachments and automatic answers.
 - **KV:** metadata, expiry, listing by prefix. **R2:** ranges, conditions, multipart uploads, MD5. **D1:** `batch`, `exec`,
   sessions.
-- **Queues:** batches, delays, retries, dead letter queues. At least once.
-- **Cron triggers:** a run that was due while BLADE was down happens once, at the next start.
+- **Queues:** batches, delays, retries, dead letter queues. At least once. A bound service may consume a queue too.
+- **Cron triggers:** on the app and its services. A run that was due while BLADE was down happens once, at the next start.
 
 ## Doesn't
 
@@ -189,8 +191,7 @@ more per object in memory.
 - Outbound `fetch`: IPv6, Brotli (it arrives compressed), request bodies over 8 MiB.
 - Inbound: TLS and HTTP/2. Put a proxy in front.
 - RPC with functions, stubs or streams as arguments.
-- Config for anything else: assets, AI, `define`, environments, limits, Durable Objects of
-  another Worker (`script_name`), `props` and cron triggers of a bound service, most compatibility flags.
+- Config for anything else: assets, AI, `define`, environments, limits, most compatibility flags.
 - `crypto.subtle`: P-521, and RSA with less than 2048 bits or another public exponent than 65537.
 - `TextDecoder` for Chinese, Japanese and Korean encodings other than Unicode.
 - R2's SHA checksums and `ssecKey`. `ignoreSearch` and `ignoreVary` of `caches`.

@@ -27,8 +27,6 @@ interface ConsumerConfig {
 }
 interface AppConfig {
   bindings: ConfigBinding[];
-  consumers: ConsumerConfig[];
-  crons: string[];
   date?: string;
   flags?: string[];
   node?: { date: string; env: Record<string, string> };
@@ -143,7 +141,8 @@ const _defineNodeGlobals = (require: ModuleRequire, node: NonNullable<AppConfig[
   _defineLazily(timers, () => require("node:timers") as Record<string, unknown>);
 };
 
-const _start = (modules: Record<string, ModuleFactory>, main: string, config: AppConfig): typeof _exports => {
+const _start = (modules: Record<string, ModuleFactory>, main: string, config: AppConfig, to: string, classes: string[]): typeof _exports => {
+  _localWorker = to;
   for (const flag of config.flags ?? []) _flags.add(flag);
   _compatDate = config.date ?? "";
   for (const flag of _flags) _compatibilityFlags[flag] = true;
@@ -153,7 +152,8 @@ const _start = (modules: Record<string, ModuleFactory>, main: string, config: Ap
   _defineIntl();
   if (config.node !== undefined) _defineNodeGlobals(require, config.node);
   _app = require(main) as Record<string, unknown>;
-  for (const { type, value } of config.bindings) if (type === "object") _exportedClass((value as { class_name: string }).class_name);
+  // Including classes bound only by another Worker.
+  for (const name of classes) _exportedClass(name);
   return _exports;
 };
 
@@ -362,47 +362,50 @@ let _ownRpcNames: Set<string> | null = null;
 const _serve = async (head: FrameHead, payload: string): Promise<void> => {
   try {
     while (_gate !== null) await _gate;
-    const entrypointName = typeof head.entrypoint === "string" ? head.entrypoint : "";
-    const rawExport = _object === null
-      ? (entrypointName !== "" ? (_app as Record<string, unknown>)[entrypointName] : (_app as Record<string, unknown>).default)
-      : null;
-    if (_object === null && entrypointName !== "") {
-      if (rawExport === undefined) throw new TypeError("The worker does not export entrypoint " + entrypointName);
-      if (typeof rawExport !== "function" || !(rawExport.prototype instanceof WorkerEntrypoint)) {
-        throw new TypeError("Entrypoint " + entrypointName + " must extend WorkerEntrypoint");
+    if (_object !== null) {
+      const object = _object as unknown as Record<string, ObjectMethod>;
+      if (head.kind === "http") {
+        if (typeof object.fetch !== "function") throw new Error("The Durable Object has no fetch handler");
+        return await _serveHttp(head, payload, (request) => object.fetch(request) as Promise<Response>);
+      }
+      const args = _decode(await _textOf(head, payload)) as unknown[];
+      if (!(_object instanceof DurableObject)) throw new TypeError(_NO_DO_RPC);
+      const names = _ownRpcNames ??= new Set(_rpcNames(_object.constructor as unknown as ObjectClass));
+      if (head.kind !== "rpc" || !names.has(head.method as string)) throw new TypeError("The Durable Object has no method " + head.method);
+      return _answer(head, await object[head.method as string](...args));
+    }
+
+    const name = typeof head.entrypoint === "string" ? head.entrypoint : "";
+    const exported = _app?.[name || "default"];
+    if (name) {
+      if (exported === undefined) throw new TypeError("The worker does not export entrypoint " + name);
+      if (typeof exported !== "function" || !(exported.prototype instanceof WorkerEntrypoint)) {
+        throw new TypeError("Entrypoint " + name + " must extend WorkerEntrypoint");
       }
     }
-    const target = _object === null ? _workerHandlers(rawExport) : _object as WorkerHandlers;
-    if (head.kind === "http") {
-      if (typeof target?.fetch !== "function") {
-        throw new Error(_object ? "The Durable Object has no fetch handler" : entrypointName !== "" ? `Entrypoint ${entrypointName} has no fetch handler` : "The main module has no fetch handler");
-      }
-      return await _serveHttp(head, payload, (request) => (_object ? target.fetch!(request) : target.fetch!(request, _env, _workerContext)) as Promise<Response>);
-    }
-    const args = _decode(await _textOf(head, payload));
-    if (head.kind === "event" && _object === null) return _answer(head, await _WORKER_EVENTS[head.method as string](target, ...(args as unknown[])));
-    if (head.kind === "scheduled" && _object === null) {
-      if (typeof target?.scheduled !== "function") {
-        throw new Error(entrypointName !== "" ? `Entrypoint ${entrypointName} has no scheduled handler` : "The main module has no scheduled handler");
-      }
-      const [cron, scheduledTime] = args as [unknown, unknown];
-      let noRetry = false;
-      await (target.scheduled as (controller: { cron: unknown; scheduledTime: unknown; type: string; noRetry: () => void }, env: Env, ctx: WorkerContext) => unknown)(
-        { cron, scheduledTime, type: "scheduled", noRetry() { noRetry = true; } }, _env, _workerContext,
-      );
-      return _answer(head, _hasExtraHandlers() ? { outcome: "ok", noRetry } : undefined);
-    }
-    if (head.kind === "rpc" && _object === null) {
-      if (!_entrypointRpcNames(rawExport).includes(head.method as string)) {
+    const ctx = _workerContext(typeof head.props === "string" ? _decode(head.props) : {});
+    if (head.kind === "rpc") {
+      const args = _decode(await _textOf(head, payload)) as unknown[];
+      if (!_entrypointRpcNames(exported).includes(head.method as string)) {
         throw new TypeError(`The RPC receiver does not implement the method "${head.method as string}".`);
       }
-      const instance = new (rawExport as new (ctx: WorkerContext, env: Env) => Record<string, ObjectMethod>)(_workerContext, _env);
-      return _answer(head, await instance[head.method as string](...(args as unknown[])));
+      const instance = new (exported as new (ctx: WorkerContext, env: Env) => Record<string, ObjectMethod>)(ctx, _env);
+      return _answer(head, await instance[head.method as string](...args));
     }
-    if (head.kind !== "rpc" || _object === null || !(_ownRpcNames ??= new Set(_rpcNames(_object.constructor as unknown as ObjectClass))).has(head.method as string)) {
-      throw new TypeError("The Durable Object has no method " + (head.method as string));
+    const target = _workerHandlers(exported, ctx);
+    const who = name ? "Entrypoint " + name : "The main module";
+    if (head.kind === "http") {
+      if (typeof target?.fetch !== "function") throw new Error(who + " has no fetch handler");
+      return await _serveHttp(head, payload, (request) => target.fetch!(request, _env, ctx) as Promise<Response>);
     }
-    _answer(head, await (_object as unknown as Record<string, ObjectMethod>)[head.method as string](...(args as unknown[])));
+    const args = _decode(await _textOf(head, payload)) as unknown[];
+    if (head.kind === "event") return _answer(head, await _WORKER_EVENTS[head.method as string](target, ctx, ...args));
+    if (head.kind === "queue") return _answer(head, await _serviceQueue(target, ctx, ...(args as [string, QueueMessage[]])));
+    if (head.kind !== "scheduled" || typeof target?.scheduled !== "function") throw new Error(who + " has no scheduled handler");
+    const [cron, scheduledTime] = args;
+    let noRetry = false;
+    await target.scheduled({ cron, scheduledTime, type: "scheduled", noRetry() { noRetry = true; } }, _env, ctx);
+    _answer(head, _hasExtraHandlers() ? { outcome: "ok", noRetry } : undefined);
   } catch (e) {
     console.error("Uncaught", e);
     _send({ t: "res", id: head.id, error: _failure(e) });

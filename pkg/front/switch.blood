@@ -212,7 +212,8 @@ priv fn Switch.destination(mut s: Switch, from: u64, f: wire.Frame, now_ms: u64)
         }
         return .Ok(s.turn)
     }
-    if to.as_str() == .Some("net") {
+    if f.text("kind") == .Some("event") { return .Err(wire.NO_OBJECT) }
+    if target == "net" {
         if f.text("kind") == .Some("tcp") {
             return if s.connect_ok { .Ok(wire.egress_port(s.cells)) } else { .Err(NO_CONNECT) }
         }

@@ -3,9 +3,15 @@
   "main": "worker.js",
   "vars": { "ROLE": "gateway" },
   "kv_namespaces": [{ "binding": "SHARED", "id": "shared-kv" }],
-  "durable_objects": { "bindings": [{ "name": "ORDER", "class_name": "Order" }] },
+  "queues": { "producers": [{ "binding": "JOBS", "queue": "jobs" }] },
+  "durable_objects": { "bindings": [
+    { "name": "ORDER", "class_name": "Order", "script_name": "gateway" },
+    { "name": "AUDIT", "class_name": "Vault", "script_name": "auth" },
+    { "name": "REMOTE", "class_name": "Remote", "script_name": "auth" },
+    { "name": "PLAIN", "class_name": "Plain", "script_name": "auth" }
+  ] },
   "services": [
-    { "binding": "AUTH", "service": "auth" },
-    { "binding": "ADMIN", "service": "auth", "entrypoint": "Admin" }
+    { "binding": "AUTH", "service": "auth", "props": { "role": "reader" } },
+    { "binding": "ADMIN", "service": "auth", "entrypoint": "Admin", "props": { "role": "admin" } }
   ]
 }

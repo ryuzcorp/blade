@@ -1,4 +1,6 @@
 {
+  "name": "gateway",
+  "kv_namespaces": [{ "binding": "SHARED", "id": "shared-kv" }],
   "main": "worker.js",
   "triggers": { "crons": ["* * * * *"] },
   "durable_objects": { "bindings": [{ "name": "RUNS", "class_name": "Runs" }] }

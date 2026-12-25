@@ -1,0 +1,12 @@
+{
+  "name": "gateway",
+  "main": "index.js",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["service_binding_extra_handlers"],
+  "no_bundle": true,
+  "services": [
+    { "binding": "AUTH", "service": "auth", "props": { "role": "reader" } },
+    { "binding": "ADMIN", "service": "auth", "entrypoint": "Admin", "props": { "role": "admin" } }
+  ],
+  "durable_objects": { "bindings": [{ "name": "LOG", "class_name": "Log", "script_name": "auth" }] }
+}

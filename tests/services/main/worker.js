@@ -12,6 +12,7 @@ export default class extends WorkerEntrypoint {
   }
 
   async fetch(request) {
+    if (new URL(request.url).pathname === "/stored") return this.env.REMOTE.getByName("records").fetch("http://auth/");
     if (new URL(request.url).pathname !== "/") return new Response("not found", { status: 404 });
     const checks = {};
     const check = async (name, fn) => {
@@ -41,9 +42,53 @@ export default class extends WorkerEntrypoint {
     await check("service owns its own Durable Object and calls back", async () => {
       const first = await this.env.ADMIN.audit("login");
       const second = await this.env.ADMIN.audit("checkout");
+      const third = await this.env.AUDIT.getByName("audit").record("direct");
+      if (third !== second.count + 1) throw new Error("two copies of the audit log");
       if (first.count < 1 || second.count !== first.count + 1 || second.callback !== "gateway:ack:auth") {
         throw new Error("bad service object state: " + JSON.stringify({ first, second }));
       }
+    });
+
+    await check("an object bound only here belongs to auth", async () => {
+      const id = this.env.REMOTE.idFromName("records");
+      const stub = this.env.REMOTE.getByName("records");
+      if (!id.equals(stub.id) || stub.name !== "records" || stub.then || stub.toJSON) throw new Error("bad stub");
+      const n = await stub.add();
+      const data = await (await this.env.REMOTE.get(id).fetch("http://auth/")).json();
+      if (JSON.stringify(data) !== JSON.stringify(["auth", "records", n, {}])) throw new Error(JSON.stringify(data));
+      for (const method of ["alarm", "webSocketMessage", "missing"]) {
+        try { await stub[method](); } catch (e) { if (e instanceof TypeError) continue; throw e; }
+        throw new Error(method + " was allowed");
+      }
+    });
+
+    await check("a remote class without RPC still answers fetch", async () => {
+      const stub = this.env.PLAIN.getByName("x");
+      if (await (await stub.fetch("http://auth/")).text() !== "plain") throw new Error("bad fetch");
+      try { await stub.read(); } catch (e) {
+        if (e instanceof TypeError && e.message.includes("does not support RPC")) return;
+        throw e;
+      }
+      throw new Error("plain RPC was allowed");
+    });
+
+    await check("each call gets its own props", async () => {
+      const read = async () => (await this.env.AUTH.fetch("http://auth/props")).json();
+      const named = async () => (await this.env.ADMIN.fetch("http://auth/")).json();
+      const got = await Promise.all([read(), this.env.ADMIN.role(), named(), read(), this.env.ADMIN.loopback()]);
+      const reader = ["auth", "reader", "changed"], admin = ["auth", "admin", "changed"];
+      const want = [reader, admin, admin, reader, ["guest", "guest", null, "admin"]];
+      if (JSON.stringify(got) !== JSON.stringify(want) || JSON.stringify(this.ctx.props) !== "{}") throw new Error(JSON.stringify(got));
+    });
+
+    await check("auth consumes the gateway's queue", async () => {
+      const job = crypto.randomUUID();
+      await this.env.JOBS.send(job);
+      for (let i = 0; i < 100; i++) {
+        if (await this.env.SHARED.get("job") === JSON.stringify(["auth", "jobs", job, {}])) return;
+        await scheduler.wait(20);
+      }
+      throw new Error("job never arrived");
     });
 
     await check("main Durable Object calls service RPC", async () => {
@@ -76,7 +121,7 @@ export default class extends WorkerEntrypoint {
     await check("scheduled via service binding", async () => {
       await this.env.AUTH.scheduled({ cron: "*/5 * * * *", scheduledTime: 1700000000000 });
       const last = await this.env.SHARED.get("last-cron");
-      if (last !== "*/5 * * * *:1700000000000") throw new Error("got " + last);
+      if (last !== "*/5 * * * *:1700000000000:reader") throw new Error("got " + last);
     });
 
     await check("unknown method and handler refusals", async () => {

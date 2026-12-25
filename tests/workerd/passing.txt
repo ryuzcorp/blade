@@ -85,6 +85,7 @@ compression-response-cancel-releases-slot
 compression-trailing-bytes
 compression-truncated-close
 console methods
+ctx.exports, ctx.props
 d1-bind-types
 d1-exec-errors
 d1-exec-lines
@@ -281,6 +282,10 @@ rpc-dispose/pending
 rpc-dispose/scheduled
 rpc-dispose/scheduled-using
 rpc-dispose/using
+services-loopback
+services-object
+services-props
+services-queue
 sparse/holes, defineProperty
 sse
 static blocks

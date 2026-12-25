@@ -10,9 +10,9 @@ priv fn reading(text: str) -> str {
     }
 }
 
-priv fn binding(type_name: str, value: str) -> str { "{\"bindings\":[{\"type\":\"${type_name}\",\"name\":\"B\",\"value\":${value}}],\"consumers\":[],\"crons\":[]}" }
+priv fn binding(type_name: str, value: str) -> str { "{\"bindings\":[{\"type\":\"${type_name}\",\"name\":\"B\",\"value\":${value}}]}" }
 
-priv const EMPTY: str = "{\"bindings\":[],\"consumers\":[],\"crons\":[]}"
+priv const EMPTY: str = "{\"bindings\":[]}"
 
 test "comments and last commas go, strings stay" {
     assert plain("{ // one\n\"a\": /* two\n * lines */ [1, 2, /* , */ ], }") == "{ \n\"a\":  [1, 2   ]  }"
@@ -36,20 +36,36 @@ test "what blade does not do is refused by name" {
     assert reading("{\"queues\": {\"other\": []}}") == "wrangler.json: \"queues.other\" is not supported"
     assert reading("{\"queues\": {\"consumers\": [{\"queue\": \"q\", \"max_concurrency\": 1}]}}") == "wrangler.json: \"queues.consumers[0].max_concurrency\" is not supported"
     assert reading("{\"queues\": {\"consumers\": [{\"queue\": \"q\", \"type\": \"http_pull\"}]}}") == "wrangler.json: \"queues.consumers[0].type\" is not supported"
-    assert reading("{\"durable_objects\": {\"bindings\": [{\"name\": \"A\", \"class_name\": \"A\", \"script_name\": \"b\"}]}}") == "wrangler.json: \"durable_objects.bindings[0].script_name\" is not supported"
     assert reading("{\"kv_namespaces\": [{\"binding\": \"B\"}, {\"binding\": \"C\", \"other\": 1}]}") == "wrangler.json: \"kv_namespaces[1].other\" is not supported"
     assert reading("{\"compatibility_date\": \"2026-02-30\"}") == "wrangler.json: \"compatibility_date\" \"2026-02-30\" is not a real date (YYYY-MM-DD)"
     assert reading("{\"compatibility_flags\": [\"nodejs_compat\", \"later\"]}") == "wrangler.json: compatibility flag \"later\" is not supported"
     assert reading("{\"migrations\": [{\"tag\": \"v1\", \"deleted_classes\": [\"A\"]}]}") == "wrangler.json: \"migrations[0].deleted_classes\" is not supported"
-    assert reading("{\"services\": [{\"binding\": \"B\", \"service\": \"s\", \"props\": {}}]}") == "wrangler.json: \"services[0].props\" is not supported"
+
     assert reading("{\"services\": [{\"service\": \"s\"}]}") == "wrangler.json: every entry of services needs a binding"
     assert reading("{\"services\": [{\"binding\": \"B\"}]}") == "wrangler.json: every entry of services needs a service"
     assert reading("{\"services\": [{\"binding\": \"B\", \"service\": \"s\", \"entrypoint\": \"bad-name\"}]}") == "wrangler.json: \"services[0].entrypoint\" must be a class name"
 }
 
+test "an object belongs to the Worker that script_name names" {
+    let start = "{\"name\":\"app\",\"durable_objects\":{\"bindings\":[{\"name\":\"B\",\"class_name\":\"Room\",\"script_name\":"
+    assert reading("${start}\"auth\"}]}}") == binding("object", "{\"class_name\":\"Room\",\"script_name\":\"auth\"}")
+    assert reading("${start}\"app\"}]}}") == binding("object", "{\"class_name\":\"Room\",\"script_name\":\"\"}")
+    for bad in ["null", "7", "\"\"", "{}"] {
+        assert reading("${start}${bad}}]}}") == "wrangler.json: \"durable_objects.bindings[0].script_name\" must be a non-empty string"
+    }
+}
+
+test "a service binding takes an object as props" {
+    let start = "{\"services\":[{\"binding\":\"B\",\"service\":\"auth\",\"props\":"
+    assert reading("${start}{\"role\":\"user\"}}]}") == binding("service", "{\"service\":\"auth\",\"entrypoint\":\"\",\"props\":{\"role\":\"user\"}}")
+    for bad in ["null", "true", "[]", "7", "\"a\""] {
+        assert reading("${start}${bad}}]}") == "wrangler.json: \"services[0].props\" must be an object"
+    }
+}
+
 test "service bindings distinguish self from external workers" {
-    assert reading("{\"name\": \"app\", \"services\": [{\"binding\": \"B\", \"service\": \"app\", \"entrypoint\": \"Api\"}]}") == binding("service", "{\"service\":\"\",\"entrypoint\":\"Api\"}")
-    assert reading("{\"name\": \"app\", \"services\": [{\"binding\": \"B\", \"service\": \"auth\", \"entrypoint\": \"default\", \"remote\": false}]}") == binding("service", "{\"service\":\"auth\",\"entrypoint\":\"\"}")
+    assert reading("{\"name\": \"app\", \"services\": [{\"binding\": \"B\", \"service\": \"app\", \"entrypoint\": \"Api\"}]}") == binding("service", "{\"service\":\"\",\"entrypoint\":\"Api\",\"props\":{}}")
+    assert reading("{\"name\": \"app\", \"services\": [{\"binding\": \"B\", \"service\": \"auth\", \"entrypoint\": \"default\", \"remote\": false}]}") == binding("service", "{\"service\":\"auth\",\"entrypoint\":\"\",\"props\":{}}")
 }
 
 test "what only concerns deploying has no effect" {

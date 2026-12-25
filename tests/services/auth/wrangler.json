@@ -4,5 +4,7 @@
   "vars": { "ROLE": "auth", "SECRET": "s3cr3t" },
   "kv_namespaces": [{ "binding": "SHARED", "id": "shared-kv" }],
   "durable_objects": { "bindings": [{ "name": "VAULT", "class_name": "Vault" }] },
+  "queues": { "consumers": [{ "queue": "jobs", "max_batch_size": 1 }] },
+  "triggers": { "crons": ["* * * * *"] },
   "services": [{ "binding": "GATEWAY", "service": "gateway" }]
 }

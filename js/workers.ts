@@ -6,33 +6,49 @@ const _env: Env = {};
 const _waitUntil = (work: unknown): void => { Promise.resolve(work).catch((e) => { console.error("Uncaught in waitUntil", e); }); };
 
 interface WorkerContext {
+  readonly props: unknown;
   waitUntil: (work: unknown) => void;
   passThroughOnException: () => void;
   readonly exports: Record<string, unknown>;
 }
+
+// A loopback binding is both a stub and a factory for stubs with their own props.
+let _localWorker = "worker";
+const _loopback = (entrypoint: string) => {
+  const stub = _makeServiceStub(_localWorker, entrypoint);
+  const bind = (options?: unknown) => {
+    const { props } = _checkDict(options, "(called as function)", "LoopbackServiceStub", 1, "Options");
+    if (props !== undefined && (props === null || typeof props !== "object")) {
+      throw new TypeError("Incorrect type for the 'props' field on 'Options': the provided value is not of type 'Object'.");
+    }
+    try { return _makeServiceStub(_localWorker, entrypoint, props); }
+    catch (e) { throw new DOMException(_failure(e).message, "DataCloneError"); }
+  };
+  return new Proxy(bind, { get: (_, prop) => Reflect.get(stub, prop) });
+};
+
 let _cachedExports: Record<string, unknown> | null = null;
 const _buildExports = (): Record<string, unknown> => {
   if (_cachedExports !== null) return _cachedExports;
   const out: Record<string, unknown> = {};
   if (_app !== null) {
     for (const [name, value] of Object.entries(_app)) {
-      if (typeof value === "function" && value.prototype instanceof WorkerEntrypoint) {
-        out[name] = _makeServiceStub("", name);
-      } else if (typeof value === "function" && value.prototype instanceof DurableObject) {
+      if (typeof value === "function" && value.prototype instanceof DurableObject) {
         out[name] = _makeNamespace(name, () => _rpcNames(value as ObjectClass));
-      } else if (value !== null && typeof value === "object") {
-        out[name] = _makeServiceStub("", name === "default" ? "" : name);
+      } else if (typeof value === "function" ? value.prototype instanceof WorkerEntrypoint : value !== null && typeof value === "object") {
+        out[name] = _loopback(name === "default" ? "" : name);
       }
     }
   }
   _cachedExports = out;
   return out;
 };
-const _workerContext: WorkerContext = {
+const _workerContext = (props: unknown): WorkerContext => ({
+  props,
   waitUntil: _waitUntil,
   passThroughOnException() {},
   get exports(): Record<string, unknown> { return _buildExports(); },
-};
+});
 
 /// What a worker's default export may answer to.
 type WorkerHandler = (...args: unknown[]) => unknown;
@@ -70,9 +86,9 @@ const _entrypointRpcNames = (Class: unknown): string[] => {
 
 // The worker's handlers, from its default export: an object, or a class that every event gets a new
 // instance of.
-const _workerHandlers = (exported: unknown): WorkerHandlers | null | undefined => {
+const _workerHandlers = (exported: unknown, ctx: WorkerContext): WorkerHandlers | null | undefined => {
   if (typeof exported !== "function" || !(exported.prototype instanceof WorkerEntrypoint)) return exported as WorkerHandlers | null | undefined;
-  const instance = new (exported as new (ctx: WorkerContext, env: Env) => WorkerHandlers)(_workerContext, _env);
+  const instance = new (exported as new (ctx: WorkerContext, env: Env) => WorkerHandlers)(ctx, _env);
   // It has the environment and the context already, so a handler gets its event alone.
   const bound = (name: keyof WorkerHandlers): WorkerHandler | undefined =>
     typeof instance[name] === "function" ? (event) => instance[name]!(event) : undefined;
