@@ -1,0 +1,10 @@
+namespace config
+
+test "no link in a program, even on the way to a regular file" {
+    provide { std.sys.SystemFs } {
+        // Linux makes both of these links.
+        assert (try regular("/proc", "self/status", MAX_APP_BYTES)).is_err()
+        assert (try regular("/proc/self", "exe", MAX_APP_BYTES)).is_err()
+        assert (try regular("/proc/self", "status", MAX_APP_BYTES)).is_ok()
+    }
+}

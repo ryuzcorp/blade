@@ -77,24 +77,56 @@ priv fn build_of_class(app: App, cls: str) -> str {
     }
 }
 
+/// Only deploy keeps a copy of the inputs. Bound the total while walking the graph.
+pub struct Sources { keep: bool, bytes: u64, count: u64, workers: Vec<config.Source> }
+
+pub fn Sources.new(keep: bool) -> Sources { Sources { keep, bytes: 0, count: 0, workers: [] } }
+
+pub fn Sources.add(mut s: Sources, file: str, bytes: [u8]) fails { config.AppError } {
+    if !s.keep { return }
+    s.bytes += bytes.len()
+    s.count += 1
+    if s.bytes > config.MAX_APP_BYTES || s.count > config.MAX_FILES { fail config.AppError { message: "Too many files or more than 16 MiB in the app" } }
+    s.workers[s.workers.len() - 1].files.insert(file.clone(), bytes.to_vec())
+}
+
+/// Link exactly as a cell would, without running any of the program.
+pub fn sources(dir: str, services: [str]) -> Vec<config.Source> needs { std.sys.Clock, std.sys.Fs } fails { config.AppError } {
+    let inputs = Sources.new(true)
+    let app = load_app(dir, services, mut inputs)?
+    for program in app.programs {
+        if program.source.len() > MAX_SOURCE_BYTES { fail config.AppError { message: "The program is too large" } }
+        let rt = ps.rt_new()
+        for w in program.wasms {
+            if ps.rt_add_wasm_bytes(mut rt, w.bytes) is .Err(why) { fail config.AppError { message: "${w.name}: ${why}" } }
+        }
+    }
+    inputs.workers
+}
+
 /// The program of the Worker in `dir`: the runtime, every module and its config.
-priv fn link_worker(dir: str, options: std.json.Value, json: str, runtime: str) -> (str, Vec<WasmAsset>) needs { std.sys.Fs } fails { config.AppError } {
+priv fn link_worker(dir: str, options: std.json.Value, json: str, runtime: str, mut inputs: Sources) -> (str, Vec<WasmAsset>) needs { std.sys.Fs } fails { config.AppError } {
     let main = config.main_of(options)
     let node = config.node_of(options)
-    let (modules, wasms) = link_modules(dir, main, node)?
+    let (modules, wasms) = link_modules(dir, main, node, mut inputs)?
     ("${runtime}return __runtime.start(${modules}, ${std.json.encode<str>(main)}, ${json});\n", wasms)
 }
 
-priv fn load_worker(dir: str, runtime: str) -> (WorkerProgram, config.Config) needs { std.sys.Fs } fails { config.AppError } {
+priv fn load_worker(dir: str, runtime: str, mut inputs: Sources) -> (WorkerProgram, config.Config) needs { std.sys.Fs } fails { config.AppError } {
     let options = config.read_file(dir)?
     let c = config.read(options)?
-    let (source, wasms) = link_worker(dir, options, c.json, runtime)?
+    if inputs.keep {
+        let file = config.config_file(dir)
+        inputs.workers.push(config.Source { name: config.text_of(options, "name"), files: Map.new<str, Vec<u8>>() })
+        inputs.add(file, read_text(std.path.join(dir, file))?)?
+    }
+    let (source, wasms) = link_worker(dir, options, c.json, runtime, mut inputs)?
     let own: Vec<str> = [cls.clone() for cls in c.classes if !is_system(cls)]
     (WorkerProgram { name: config.text_of(options, "name"), source, wasms, classes: own, build: "" }, c)
 }
 
 /// Reads the app in `dir`, then the Workers in `service_dirs`.
-priv fn load_app(dir: str, service_dirs: [str]) -> App needs { std.sys.Fs } fails { config.AppError } {
+priv fn load_app(dir: str, service_dirs: [str], mut inputs: Sources) -> App needs { std.sys.Fs } fails { config.AppError } {
     let runtime = strip_runtime(RUNTIME_JS, "the runtime")?
     let builtin = strip_runtime(SYSTEM_JS, "the built-in objects")?
     let system = ""
@@ -103,7 +135,7 @@ priv fn load_app(dir: str, service_dirs: [str]) -> App needs { std.sys.Fs } fail
     let bound: Vec<str> = []
     for at in 0..service_dirs.len() + 1 {
         let from = if at == 0 { dir } else { service_dirs[at - 1] }
-        let read = try load_worker(from, runtime)
+        let read = try load_worker(from, runtime, mut inputs)
         let (program, c) = match move read {
             .Ok(both) => both,
             .Err(config.AppError { message }) => fail config.AppError { message: if at == 0 { message } else { "--service number ${at}: ${message}" } },

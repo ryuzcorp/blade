@@ -168,11 +168,11 @@ priv fn egress_jail(o: Options) -> Jailed {
     Jailed { role: .Egress, memory: NETWORK_MEMORY_BYTES, max_file: 0, binds, args, env: [] }
 }
 
-/// Has the data, the network and the bucket's credentials, but no program and nothing of the app.
+/// Has the data, the network and the bucket's credentials. It copies programs but runs none.
 priv fn fleet_jail(o: Options, b: BucketOptions) -> Jailed {
     let binds = network()
     binds.append_move(["--bind", o.data.clone(), "/data"])
-    let args: Vec<str> = ["/data", "${o.cells}", b.url.clone(), b.endpoint.clone(), b.zone.clone(), b.advertise.text()]
+    let args: Vec<str> = ["/data", "${o.cells}", b.url.clone(), b.endpoint.clone(), b.zone.clone(), b.advertise.text(), if o.app.is_empty() { "bucket" } else { "local" }]
     let env: Vec<str> = ["AWS_ACCESS_KEY_ID=${b.access_key}", "AWS_SECRET_ACCESS_KEY=${b.secret}"]
     if b.token is .Some(token) { env.push("AWS_SESSION_TOKEN=${token}") }
     Jailed { role: .Fleet, memory: NETWORK_MEMORY_BYTES, max_file: o.max_object_bytes + FILE_MARGIN_BYTES, binds, args, env }

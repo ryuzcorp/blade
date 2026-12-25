@@ -95,7 +95,8 @@ pub fn Bucket.put(b: Bucket, key: str, body: [u8], condition: Condition) -> Writ
 pub fn Bucket.get(b: Bucket, key: str) -> Option<Object> needs { BucketServices } fails { Unavailable } {
     let reply = b.call(b.plain(.Get, key))?
     if reply.status == 404 { return .None }
-    reply.expect_ok()?
+    // The body of a successful GET is the object. A program may itself contain <Error>.
+    if reply.status != 200 { reply.expect_ok()? }
     .Some(Object { body: reply.body, etag: reply.etag })
 }
 

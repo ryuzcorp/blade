@@ -51,10 +51,12 @@ pub struct Link {
     patience_ms: u64
     /// The object whose place this port keeps until it is found.
     finds: Option<Sought>
+    /// The cell ended while a locate was on its way.
+    stale: bool
 }
 
 priv fn Link.new(patience_ms: u64) -> Link {
-    Link { used: true, ready: false, held: std.VecDeque.new<wire.Frame>(), held_since: 0, patience_ms, finds: .None }
+    Link { used: true, ready: false, held: std.VecDeque.new<wire.Frame>(), held_since: 0, patience_ms, finds: .None, stale: false }
 }
 
 pub struct Switch {
@@ -71,6 +73,9 @@ pub struct Switch {
     routes: Map<str, u64>
     /// The cell that got the last request for a worker.
     turn: u64
+    draining: Option<u64>
+    /// Requests and streams for the next cell, by the switch's numbers.
+    waiting: Set<u64>
     last_number: u64
     /// By the switch's own numbers.
     requests: Map<u64, Request>
@@ -84,7 +89,7 @@ pub struct Switch {
 
 pub fn Switch.new(cells: u64, fetch_ok: bool, connect_ok: bool, replicated: bool) -> Switch requires cells > 0 && cells <= wire.PARTITIONS {
     Switch {
-        links: [Link.new(MAX_HELD_MS) for _ in 0..=wire.fleet_port(cells)], cells, egress: fetch_ok || connect_ok, fetch_ok, connect_ok, replicated, routes: Map.new<str, u64>(), turn: 0, last_number: 0,
+        links: [Link.new(MAX_HELD_MS) for _ in 0..=wire.fleet_port(cells)], cells, egress: fetch_ok || connect_ok, fetch_ok, connect_ok, replicated, routes: Map.new<str, u64>(), turn: 0, draining: .None, waiting: Set.new<u64>(), last_number: 0,
         requests: Map.new<u64, Request>(), streams: Map.new<u64, Stream>(), senders: Map.new<Sender, u64>(),
         sockets: Map.new<str, u64>(), out: std.VecDeque.new<Routed>(),
     }
@@ -106,7 +111,9 @@ pub fn Switch.open_port(mut s: Switch, patience_ms: u64) -> u64 {
 pub fn Switch.is_node(s: Switch, port: u64) -> bool { port > wire.fleet_port(s.cells) && port < s.links.len() }
 
 pub fn Switch.send(mut s: Switch, port: u64, move frame: wire.Frame, now_ms: u64) {
-    if port < s.links.len() && !s.links[port].ready {
+    if s.draining == .Some(port) && !s.for_next(port, frame) {
+        s.out.push_back(Routed { port, frame: move frame })
+    } else if port < s.links.len() && !s.links[port].ready {
         if s.links[port].held.is_empty() { s.links[port].held_since = now_ms }
         s.links[port].held.push_back(move frame)
     } else {
@@ -128,6 +135,7 @@ pub fn Switch.refuse(mut s: Switch, port: u64, id: u64, name: str, why: str, now
 /// The link is up: what waited for it goes out.
 pub fn Switch.set_ready(mut s: Switch, port: u64) requires port < s.links.len() {
     s.links[port].ready = true
+    if port < s.cells { s.links[port].patience_ms = MAX_HELD_MS }
     while s.links[port].held.pop_front() is .Some(frame) { s.out.push_back(Routed { port, frame }) }
 }
 
@@ -136,25 +144,28 @@ pub fn Switch.expire(mut s: Switch, now_ms: u64) {
     for port in 0..s.links.len() {
         let link = s.links[port]
         if link.held.is_empty() { continue }
-        if link.held_since + link.patience_ms <= now_ms || link.held.len() > MAX_HELD_FRAMES { s.drop_port(port, now_ms) }
+        if s.draining != .Some(port) && (link.held_since + link.patience_ms <= now_ms || link.held.len() > MAX_HELD_FRAMES) { s.drop_port(port, now_ms) }
     }
 }
 
 /// Settles everything a port that is gone was part of.
 pub fn Switch.drop_port(mut s: Switch, port: u64, now_ms: u64) {
+    let replacing = s.draining == .Some(port)
     if port < s.links.len() {
         s.links[port].ready = false
-        s.links[port].held.clear()
+        if !replacing { s.links[port].held.clear() }
         s.links[port].finds = .None
         s.links[port].used = port <= wire.fleet_port(s.cells)
     }
     for number in s.requests.keys() {
+        if replacing && s.waiting.contains(number) { continue }
         if s.requests.lookup(number) is .Some(r) && (r.from == port || r.to == port) {
             let _ = s.requests.remove(number)
             if r.from != port { s.refuse(r.from, r.from_id, "Stopped", STOPPED, now_ms) }
         }
     }
     for number in s.streams.keys() {
+        if replacing && s.waiting.contains(number) { continue }
         if s.streams.lookup(number) is .Some(stream) && (stream.from == port || stream.to == port) {
             s.forget_stream(number, stream)
             if stream.to != port { s.say(stream.to, "{\"t\":\"end\",\"sid\":${number},\"error\":\"The sender went away\"}", now_ms) }

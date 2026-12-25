@@ -3,6 +3,7 @@
 Package {
     name: "fleet"
     deps: [
+        Dep { name: "config", caps: [.Fs] }
         Dep { name: "wire", caps: [] }
         Dep { name: "ltx", caps: [] }
         Dep { name: "bucket", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }

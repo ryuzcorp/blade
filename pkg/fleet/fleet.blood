@@ -1,6 +1,6 @@
 /// The `blade fleet` process. It has the bucket's credentials, which no process with a program has.
 ///
-/// One thread reads the link, one keeps the lease, one looks for alarms that are due, some delete
+/// One thread reads the link, one keeps the lease, one watches the app, one looks for alarms, some delete
 /// what the bucket need not keep, and the others do the jobs of objects. The jobs of one object never
 /// run at the same time. Only the check that this node still owns it runs beside them.
 namespace fleet
@@ -20,6 +20,8 @@ pub struct Fleet {
     link: std.os.Fd
     /// Held while a frame goes out.
     sending: std.sync.Mutex<()>
+    initial: Option<Deployment>
+    applied: std.sync.Channel<bool>
     bucket: bucket.Bucket
     data: str
     cells: u64
@@ -68,6 +70,8 @@ priv fn Fleet.receive(f: Fleet, frame: wire.Frame) needs { FleetServices } {
         // Every second: often enough to notice that the lease is gone before anyone may take over.
         f.check_lease()
         f.send("{\"t\":\"pong\"}")
+    } else if t == "applied" || t == "rejected" {
+        let _ = f.applied.try_send(t == "applied")
     } else if t == "locate" {
         let port = frame.number("port") ?? 0
         match ObjectId.from_frame(frame) {
@@ -100,7 +104,7 @@ priv fn Fleet.run_thread(f: Fleet, me: u64) needs { FleetServices } {
     if me == 0 {
         let input = std.bytes.Bytes.new()
         f.read_link(mut input)
-    } else if me == 1 { f.keep_lease() } else if me == 2 { f.watch_alarms() } else if me < 3 + SWEEPERS { f.sweep() } else { f.work() }
+    } else if me == 1 { f.keep_lease() } else if me == 2 { f.watch_alarms() } else if me == 3 { f.watch_app() } else if me < 4 + SWEEPERS { f.sweep() } else { f.work() }
 }
 
 /// Runs the process, over its link to `front`. The local copies of objects go to `data`, which holds
@@ -121,21 +125,23 @@ priv fn serve(link_fd: i32, data: str, cells: u64, settings: Settings) -> u8 nee
         },
     }
     send_frame(link, "{\"t\":\"ready\",\"node\":\"${member.node}\",\"secret\":\"${member.secret}\"}")
-    let Member { bucket, node, address, lease, lock, .. } = move member
+    let Member { bucket, node, address, lease, lock, initial, .. } = move member
     let f = Fleet {
+        initial, applied: std.sync.Channel.unbounded<bool>(),
         link: move link, sending: std.sync.Mutex.new<()>(()), bucket, data: data.clone(), cells, node, address,
         lease: std.sync.Mutex.new<Held>(lease), gone: std.sync.Mutex.new<Set<str>>(Set.new<str>()), objects: std.sync.Mutex.new<Map<str, Jobs>>(Map.new<str, Jobs>()),
         errands: std.sync.Channel.unbounded<Errand>(), litter: std.sync.Channel.unbounded<Litter>(), asked: std.sync.Mutex.new<Map<u64, Asked>>(Map.new<u64, Asked>()),
     }
-    let _ = std.tasks.run_workers<()>(3 + SWEEPERS + WORKERS, |me: u64| { f.run_thread(me) })
+    let _ = std.tasks.run_workers<()>(4 + SWEEPERS + WORKERS, |me: u64| { f.run_thread(me) })
     // Only for the compiler: `stop` has ended the process.
-    let Fleet { link, sending, lease, gone, objects, errands, litter, asked, .. } = move f
+    let Fleet { link, sending, lease, gone, objects, errands, litter, asked, applied, .. } = move f
     std.sys.Net.close_quiet(move link)
     std.sync.Mutex.into_inner(move sending)
     let _ = std.sync.Mutex.into_inner(move lease)
     let _ = std.sync.Mutex.into_inner(move gone)
     let _ = std.sync.Mutex.into_inner(move objects)
     let _ = std.sync.Mutex.into_inner(move asked)
+    applied.release()
     errands.release()
     litter.release()
     std.sys.Fs.close(move lock)?

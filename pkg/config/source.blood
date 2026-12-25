@@ -1,0 +1,36 @@
+/// The files the linker reads for one Worker. Nothing else of the project goes to the bucket.
+namespace config
+
+pub const MAX_APP_BYTES: u64 = 16_777_216
+pub const MAX_FILES: u64 = 1024
+pub const MAX_SERVICES: u64 = 32
+
+pub struct Source {
+    pub name: str
+    pub files: Map<str, Vec<u8>>
+}
+
+/// One spelling per path. Nothing in the data directory belongs to a program.
+pub fn relative(path: str) -> bool {
+    if path.is_empty() || path.len() > 1024 || path.contains("\\") || path.contains("\0") { return false }
+    let parts = path.split("/")
+    if parts.len() > 32 { return false }
+    for part in parts {
+        if part.is_empty() || part.len() > 255 || part == "." || part == ".." || part == ".blade" { return false }
+    }
+    true
+}
+
+/// Check each directory too: stat of the file alone follows links on the way to it.
+pub fn regular(dir: str, file: str, limit: u64) needs { std.sys.Fs } fails { AppError } {
+    if !relative(file) { fail AppError { message: "Bad app path ${file}" } }
+    let path = dir.clone()
+    let parts = file.split("/")
+    for i in 0..parts.len() {
+        path = "${path}/${parts[i]}"
+        let found = try { std.sys.Fs.stat(path)? } catch { _ => fail AppError { message: "Cannot read ${path}" } }
+        if i + 1 == parts.len() {
+            if found.kind != .File || found.len > limit { fail AppError { message: "${path} is too large or not a regular file" } }
+        } else if found.kind != .Dir { fail AppError { message: "${path} is not a directory" } }
+    }
+}

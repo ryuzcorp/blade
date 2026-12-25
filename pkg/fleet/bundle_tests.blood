@@ -1,0 +1,48 @@
+namespace fleet
+
+priv fn example(name: str, reverse: bool) -> config.Source {
+    let files = Map.new<str, Vec<u8>>()
+    if reverse { files.insert("sub/a.wasm", [0, 255]) }
+    files.insert("wrangler.json", std.bytes.of_str("{}"))
+    if !reverse { files.insert("sub/a.wasm", [0, 255]) }
+    config.Source { name: name.clone(), files }
+}
+
+test "a deployment has one spelling whatever the order of the files and services" {
+    let bytes = pack([example("", true), example("z", true), example("a", false)])?
+    assert bytes == pack([example("", false), example("a", true), example("z", false)])?
+    let sha = bucket.sha256_hex(bytes)
+    let .Some(workers) = unpack(bytes, sha, 2) else { assert false; return }
+    assert workers[1].name == "a"
+    assert bytes == pack(workers)?
+    assert unpack(bytes, sha, 1) is .None
+    assert unpack(bytes, bucket.sha256_hex("other"), 2) is .None
+    bytes.push(0)
+    assert unpack(bytes, bucket.sha256_hex(bytes), 2) is .None
+}
+
+test "even a bundle with the right digest cannot name a file outside a Worker" {
+    for bad in ["../x", "/tmp", "a//b", "a/..", "a/./", "a\0/b", "a\\bc"] {
+        let w = example("", false)
+        w.files.insert(bad.clone(), [])
+        assert (try pack([w])).is_err()
+        let valid = example("", false)
+        valid.files.insert("aaaa", [])
+        let bytes = pack([valid])?
+        // The first file starts after the magic, kind, empty name, count and path length.
+        for i in 0..4 { bytes[20 + i] = bad.byte(i) }
+        assert unpack(bytes, bucket.sha256_hex(bytes), 0) is .None
+    }
+}
+
+test "a deployment stops at the byte and file limits" {
+    let w = example("", false)
+    let large: Vec<u8> = []
+    large.resize_u8(config.MAX_APP_BYTES + 1, 0)
+    assert unpack(large, "", 0) is .None
+    w.files.insert("large", large)
+    assert (try pack([w])).is_err()
+    let many = example("", false)
+    for i in 0..config.MAX_FILES { many.files.insert("${i}", []) }
+    assert (try pack([many])).is_err()
+}

@@ -160,7 +160,7 @@ priv fn read_wasm_bytes(path: str) -> Vec<u8> needs { std.sys.Fs } fails { confi
 
 /// Every module `main` reaches, as the JavaScript object `js/main.ts` loads them from,
 /// along with the raw bytes of any imported `.wasm` files.
-priv fn link_modules(dir: str, main: str, node: config.Node) -> (str, Vec<WasmAsset>) needs { std.sys.Fs } fails { config.AppError } {
+priv fn link_modules(dir: str, main: str, node: config.Node, mut inputs: Sources) -> (str, Vec<WasmAsset>) needs { std.sys.Fs } fails { config.AppError } {
     let out = "{"
     let wasms: Vec<WasmAsset> = []
     let queue: Vec<str> = []
@@ -172,11 +172,15 @@ priv fn link_modules(dir: str, main: str, node: config.Node) -> (str, Vec<WasmAs
     while !queue.is_empty() {
         let file = queue.pop() ?? ""
         if !seen.insert(file.clone()) { continue }
+        if inputs.keep && !file.starts_with("node:") {
+            config.regular(dir, file, if file.ends_with(".wasm") { MAX_WASM_BYTES } else { MAX_SOURCE_BYTES })?
+        }
         if !file.starts_with("node:") && file.ends_with(".wasm") {
             if wasms.len() >= MAX_WASM_MODULES {
                 fail config.AppError { message: "Too many WebAssembly modules" }
             }
             let bytes = read_wasm_bytes(std.path.join(dir, file))?
+            inputs.add(file, bytes)?
             let idx = wasms.len()
             wasms.push(WasmAsset { name: file.clone(), bytes })
             out.push("${std.json.encode<str>(file)}: ${idx},\n")
@@ -188,13 +192,18 @@ priv fn link_modules(dir: str, main: str, node: config.Node) -> (str, Vec<WasmAs
                 .None => fail config.AppError { message: "${file} is not supported" },
             }
         } else {
-            read_text(std.path.join(dir, file))?
+            let source = read_text(std.path.join(dir, file))?
+            inputs.add(file, source)?
+            source
         }
         let lowered = ps.ps_lower_esm_to_cjs(text, file.ends_with(".ts") || file.starts_with("node:"), MAX_SOURCE_BYTES)
         if !lowered.ok { fail config.AppError { message: "${file}: ${lowered.error}" } }
         out.push("${std.json.encode<str>(file)}: (module, exports, __outer) => {\nconst __names = {")
         for dep in lowered.deps {
             if dep.specifier == "cloudflare:workers" || dep.specifier == "cloudflare:sockets" { continue }
+            if inputs.keep && !file.starts_with("node:") && dep.specifier.split("/").contains("..") {
+                fail config.AppError { message: "${file} imports ${dep.specifier} with .. in its path" }
+            }
             let target = try { resolve_module(file, dep.specifier, node)? } catch { e => {
                 if dep.is_dynamic { continue }
                 fail e

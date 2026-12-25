@@ -1,0 +1,58 @@
+namespace front
+
+priv fn incoming(head: str) -> wire.Frame { wire.Frame { head: std.json.Value.parse(head) ?? .Null, payload: [] } }
+
+test "a rolling restart keeps requests for objects but sends Worker and service calls elsewhere" {
+    let s = Switch.new(3, false, false, true)
+    for i in 0..3 { s.set_ready(i) }
+    s.set_ready(wire.fleet_port(3))
+    for shard in 0..3 {
+        let id = "${shard}123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        s.routes.insert("Thing/${id}", shard)
+        s.drain(shard, 0)
+        let .Some(drain) = s.out.pop_front() else { assert false; return }
+        assert drain.port == shard && drain.frame.text("t") == .Some("drain")
+        for target in ["worker", "service:x"] {
+            s.accept(100, incoming("{\"t\":\"req\",\"id\":1,\"to\":\"${target}\"}"), 1)?
+            let .Some(r) = s.out.pop_front() else { assert false; return }
+            assert r.port != shard && r.port < 3
+        }
+        let call = "{\"t\":\"req\",\"id\":8,\"to\":{\"cls\":\"Thing\",\"obj\":\"${id}\"}}"
+        s.accept(101, incoming(call), 2)?
+        assert s.links[shard].held.len() == 1
+        s.say(shard, "{\"t\":\"durable\"}", 2)
+        let .Some(confirm) = s.out.pop_front() else { assert false; return }
+        assert confirm.port == shard && confirm.frame.text("t") == .Some("durable")
+        s.drained(shard, 3)
+        let port = s.routes.lookup("Thing/${id}") ?? 0
+        assert port > wire.fleet_port(3)
+        s.here(port, incoming("{\"t\":\"here\",\"cls\":\"Thing\",\"obj\":\"${id}\",\"epoch\":2}"), 4)
+        assert s.links[shard].held.len() == 2
+        s.set_ready(shard)
+        let sent: Vec<str> = []
+        while s.out.pop_front() is .Some(r) {
+            if r.port == shard { sent.push(r.frame.text("t") ?? "") }
+            if r.port == 101 { assert false }
+        }
+        assert sent.len() == 2 && sent[0] == "own" && sent[1] == "req"
+    }
+}
+
+test "one cell holds whole requests including the end of the body while it changes" {
+    let s = Switch.new(1, false, false, true)
+    s.set_ready(0)
+    s.drain(0, 0)
+    let _ = s.out.pop_front()
+    s.accept(100, incoming("{\"t\":\"req\",\"id\":7,\"to\":\"worker\",\"body\":4}"), 1)?
+    s.accept(100, incoming("{\"t\":\"end\",\"sid\":4}"), 2)?
+    s.drained(0, 3)
+    assert s.out.is_empty()
+    s.set_ready(0)
+    let .Some(r) = s.out.pop_front() else { assert false; return }
+    let .Some(end) = s.out.pop_front() else { assert false; return }
+    assert r.frame.number("body") == end.frame.number("sid")
+    let id = r.frame.number("id") ?? 0
+    s.accept(0, incoming("{\"t\":\"res\",\"id\":${id}}"), 4)?
+    let .Some(answer) = s.out.pop_front() else { assert false; return }
+    assert answer.port == 100 && answer.frame.number("id") == .Some(7)
+}

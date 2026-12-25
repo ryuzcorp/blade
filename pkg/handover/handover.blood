@@ -7,6 +7,12 @@ pub const NODES: u8 = 254
 
 /// What `front` says in return: this once it serves, and the port of a process that has to be replaced.
 pub const SERVING: u8 = 255
+/// After the fleet has checked the bucket. A planned restart names the shard in the low four bits.
+pub const START_CELLS: u8 = 254
+pub const APPLIED: u8 = 253
+pub const REJECTED: u8 = 252
+pub const DEPLOY: u8 = 32
+pub const REVERT: u8 = 64
 
 /// Implemented in handover.c.
 pub extern service Descriptors {

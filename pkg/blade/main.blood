@@ -13,9 +13,10 @@ priv const MIN_STORAGE_LIMIT_BYTES: u64 = 65_536
 priv const MAX_STORAGE_LIMIT_BYTES: u64 = 1_099_511_627_776
 
 priv fn usage() -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("usage: blade serve APP_DIR [--port N] [--host ADDR] [--data DIR] [--cells N] [--max-object-bytes N] [--max-data-bytes N]")
+    std.sys.Stdio.eprintln("usage: blade serve [APP_DIR] [--port N] [--host ADDR] [--data DIR] [--cells N] [--max-object-bytes N] [--max-data-bytes N]")
     std.sys.Stdio.eprintln("                   [--service DIR]... [--allow-fetch HOST]... [--allow-connect HOST:PORT]...")
     std.sys.Stdio.eprintln("                   [--bucket s3://NAME --endpoint URL [--region NAME] [--advertise ADDR:PORT]]")
+    std.sys.Stdio.eprintln("       blade deploy APP_DIR [--service DIR]... --bucket s3://NAME[/PREFIX] --endpoint URL [--region NAME]")
     std.sys.Stdio.eprintln("       blade --version")
     2
 }
@@ -27,12 +28,17 @@ priv fn number(text: str, least: u64, most: u64) -> Option<u64> {
 
 priv fn default_data(app: str) -> str { std.path.join(app, ".blade") }
 
-/// The options of `blade serve`, or `None` when they make no sense. The bucket's credentials are in
+/// The options of serve or deploy, or `None` when they make no sense. The bucket's credentials are in
 /// the environment, under the names every S3 tool uses.
 priv fn parse_options(args: [str]) -> Option<keeper.Options> needs { std.sys.Env } {
-    if args.len() < 2 || args.len() % 2 != 0 { return .None }
+    if args.len() < 2 { return .None }
+    let deploy = args[0] == "deploy"
+    let local = !args[1].starts_with("--")
+    let i: u64 = if local { 2 } else { 1 }
+    if (args.len() - i) % 2 != 0 || (deploy && !local) { return .None }
+    let app = if local { args[1].clone() } else { "" }
     let o = keeper.Options {
-        app: args[1].clone(), data: default_data(args[1]), address: std.sys.Ipv4Addr.LOCALHOST, port: 8787,
+        app: app.clone(), data: default_data(app), address: std.sys.Ipv4Addr.LOCALHOST, port: 8787,
         hidden: [], services: [], cells: DEFAULT_CELLS, max_object_bytes: DEFAULT_MAX_OBJECT_BYTES, max_data_bytes: DEFAULT_MAX_DATA_BYTES,
         allowed: [], connect_allowed: [], ca_file: .None, bucket: .None,
     }
@@ -40,9 +46,9 @@ priv fn parse_options(args: [str]) -> Option<keeper.Options> needs { std.sys.Env
         url: "", endpoint: "", zone: std.sys.Env.var("AWS_REGION") ?? "auto", access_key: std.sys.Env.var("AWS_ACCESS_KEY_ID") ?? "",
         secret: std.sys.Env.var("AWS_SECRET_ACCESS_KEY") ?? "", token: std.sys.Env.var("AWS_SESSION_TOKEN"), advertise: std.sys.SocketAddr.localhost(DEFAULT_NODE_PORT),
     }
-    let i: u64 = 2
     while i < args.len() {
         let value = args[i + 1]
+        if deploy && args[i] != "--service" && args[i] != "--bucket" && args[i] != "--endpoint" && args[i] != "--region" { return .None }
         if args[i] == "--port" { o.port = (number(value, 0, 65535) ?? return .None).to_u16() }
         else if args[i] == "--host" { o.address = std.sys.Ipv4Addr.parse(value) ?? return .None }
         else if args[i] == "--data" { o.data = value.clone() }
@@ -63,6 +69,8 @@ priv fn parse_options(args: [str]) -> Option<keeper.Options> needs { std.sys.Env
         i += 2
     }
     if b.url.is_empty() != b.endpoint.is_empty() { return .None }
+    if (deploy || !local) && b.url.is_empty() { return .None }
+    if !local && !o.services.is_empty() { return .None }
     if !b.url.is_empty() { o.bucket = .Some(b) }
     .Some(o)
 }
@@ -79,10 +87,10 @@ priv fn run_jailed(role: str, link: i32, args: Vec<str>) -> u8 needs { handover.
         if (try handover.limit_threads(egress.MAX_THREADS)) is .Err(_) { fail front.StartError { message: "Cannot limit threads" } }
         return egress.run(link, args)
     }
-    if role == "fleet" && args.len() == 6 {
+    if role == "fleet" && args.len() == 7 {
         if (try handover.limit_threads(fleet.MAX_THREADS)) is .Err(_) { fail front.StartError { message: "Cannot limit threads" } }
         let settings = fleet.Settings {
-            url: args[2].clone(), endpoint: args[3].clone(), zone: args[4].clone(), address: args[5].clone(), access_key: std.sys.Env.var("AWS_ACCESS_KEY_ID") ?? "",
+            local: args[6] == "local", url: args[2].clone(), endpoint: args[3].clone(), zone: args[4].clone(), address: args[5].clone(), access_key: std.sys.Env.var("AWS_ACCESS_KEY_ID") ?? "",
             secret: std.sys.Env.var("AWS_SECRET_ACCESS_KEY") ?? "", token: std.sys.Env.var("AWS_SESSION_TOKEN"),
         }
         return fleet.run(link, args[0], std.num.parse_u64(args[1]) ?? 1, settings)?
@@ -93,34 +101,28 @@ priv fn run_jailed(role: str, link: i32, args: Vec<str>) -> u8 needs { handover.
 priv fn run(args: Vec<str>) -> u8 needs { front.FrontServices, keeper.KeeperServices, std.sys.Dns, std.sys.TlsRoots, std.tasks.Tasks } fails { config.AppError, front.StartError, keeper.StartError, std.sys.IoError } {
     // What follows the name of another process than this one is the number of its link's descriptor, and
     // what `keeper` has the process work with.
-    if args.len() >= 2 && args[0] != "serve" && (std.num.parse_i32(args[1]) ?? -1) >= 0 { return run_jailed(args[0], std.num.parse_i32(args[1]) ?? 0, args[2..args.len()].to_vec())? }
+    if args.len() >= 2 && args[0] != "serve" && args[0] != "deploy" && (std.num.parse_i32(args[1]) ?? -1) >= 0 { return run_jailed(args[0], std.num.parse_i32(args[1]) ?? 0, args[2..args.len()].to_vec())? }
     if args.len() == 1 && args[0] == "--version" {
         std.sys.Stdio.write_out(std.bytes.of_str("blade ${VERSION}\n"))?
         return 0
     }
-    if args.is_empty() || args[0] != "serve" { return usage() }
+    if args.is_empty() || (args[0] != "serve" && args[0] != "deploy") { return usage() }
     let .Some(o) = parse_options(args) else { return usage() }
     // One that the user names may be a link. This one may have come with the app.
     if o.data == default_data(o.app) { keeper.own_dir(o.data)? } else { std.sys.Fs.make_dir_all(o.data)? }
-    let app = std.sys.Fs.resolve(o.app)?
     let data = std.sys.Fs.resolve(o.data)?
-    let hidden = keeper.data_in_app(app, data)?
-    let bundled = std.path.join(data, ".bundle")
     keeper.check_tools()?
-    if bundle(app, hidden, data, bundled)? {
-        app = bundled
-        hidden = []
-    }
+    if args[0] == "deploy" { return deploy(o, data)? }
+    let app = o.app.clone()
+    let hidden: Vec<str> = []
     let services: Vec<keeper.ServiceApp> = []
-    for i in 0..o.services.len() {
-        let svc_dir = std.sys.Fs.resolve(o.services[i].dir)?
-        let svc_hidden = keeper.data_in_app(svc_dir, data)?
-        let svc_bundled = std.path.join(data, ".bundle-service-${i}")
-        if bundle(svc_dir, svc_hidden, data, svc_bundled)? {
-            svc_dir = svc_bundled
-            svc_hidden = []
+    if !app.is_empty() {
+        let main = prepare(app, data, "${data}/.bundle", false)?
+        app = main.dir
+        hidden = main.hidden
+        for i in 0..o.services.len() {
+            services.push(prepare(o.services[i].dir, data, "${data}/.bundle-service-${i}", false)?)
         }
-        services.push(keeper.ServiceApp { dir: svc_dir, hidden: svc_hidden })
     }
     // A directory of its own: the copies there are deleted at every start.
     if o.bucket is .Some(_) {

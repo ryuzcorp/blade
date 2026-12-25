@@ -1,0 +1,50 @@
+/// All names in a bind come from here. The only variable part from the fleet process is
+/// a digest and a count, never a path from another process.
+namespace keeper
+
+priv fn invalid() -> StartError { StartError { message: "Bad staged app in the data directory" } }
+
+priv fn check_tree(dir: str, depth: u64, mut files: u64, mut bytes: u64) needs { std.sys.Fs } fails { StartError, std.sys.IoError } {
+    if depth > 34 || std.sys.Fs.stat(dir)?.kind != .Dir { fail invalid() }
+    for entry in std.sys.Fs.list(dir)? {
+        let path = "${dir}/${entry.name}"
+        let st = std.sys.Fs.stat(path)?
+        if st.kind == .Dir {
+            check_tree(path, depth + 1, mut files, mut bytes)?
+        } else {
+            if st.kind != .File || st.len > config.MAX_APP_BYTES { fail invalid() }
+            files += 1
+            bytes += st.len
+            if files > config.MAX_FILES || bytes > config.MAX_APP_BYTES { fail invalid() }
+        }
+    }
+}
+
+priv fn staged(o: Options) -> Options needs { std.sys.Fs } fails { StartError, std.sys.IoError, std.Malformed } {
+    let dir = "${o.data}/apps"
+    let current = "${dir}/current"
+    if !std.sys.Fs.exists(dir)? && !o.app.is_empty() { return o.clone() }
+    if std.sys.Fs.stat(dir)?.kind != .Dir { fail invalid() }
+    let st = std.sys.Fs.stat(current)?
+    if st.kind != .File || st.len > 67 { fail invalid() }
+    let parts = std.sys.Fs.read_text(current)?.split(" ")
+    if parts.len() != 2 || !wire.valid_object_id(parts[0]) { fail invalid() }
+    let n = std.num.parse_u64(parts[1]) ?? fail invalid()
+    if n > config.MAX_SERVICES || parts[1] != "${n}" { fail invalid() }
+    let root = "${dir}/${parts[0]}"
+    let files: u64 = 0
+    let bytes: u64 = 0
+    check_tree(root, 0, mut files, mut bytes)?
+    if std.sys.Fs.stat("${root}/app")?.kind != .Dir { fail invalid() }
+    let services: Vec<ServiceApp> = []
+    for i in 0..n {
+        let service = "${root}/services/${i}"
+        if std.sys.Fs.stat(service)?.kind != .Dir { fail invalid() }
+        services.push(ServiceApp { dir: service, hidden: [] })
+    }
+    Options { app: "${root}/app", hidden: [], services, ..o.clone() }
+}
+
+pub fn current_app(o: Options) -> Options needs { std.sys.Fs } fails { StartError } {
+    try { staged(o)? } catch { _ => fail invalid() }
+}

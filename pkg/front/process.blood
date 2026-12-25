@@ -20,3 +20,31 @@ pub linear struct Process {
 pub fn Process.is_stuck(p: Process, now_ms: u64) -> bool {
     now_ms >= if p.ready { p.heard_ms + MAX_SILENCE_MS } else { p.started_ms + MAX_START_MS }
 }
+
+/// Roll forward in order. If a new cell cannot start, undo just those tried, in reverse order.
+@derive(Copy)
+pub enum Rollout {
+    Idle,
+    Next { shard: u64, revert: bool },
+    Draining { shard: u64, revert: bool, until: u64 },
+    Starting { shard: u64, revert: bool },
+}
+
+pub fn Front.replace_cell(mut f: Front, shard: u64, revert: bool) needs { std.sys.Net } fails { std.sys.IoError } {
+    let base = if revert { handover.REVERT } else { handover.DEPLOY }
+    std.sys.Net.send(f.keeper, [base + shard.to_u8()])?
+    f.rollout = .Starting { shard, revert }
+}
+
+pub fn Front.advance(mut f: Front, port: u64) needs { std.sys.Net } fails { std.sys.IoError } {
+    let .Starting { shard, revert } = f.rollout else { return }
+    if shard != port { return }
+    if (!revert && shard + 1 == f.cells) || (revert && shard == 0) {
+        f.rollout = .Idle
+        std.sys.Net.send(f.keeper, [if revert { handover.REJECTED } else { handover.APPLIED }])?
+        let t = if revert { "rejected" } else { "applied" }
+        f.switch.say(wire.fleet_port(f.cells), "{\"t\":\"${t}\"}", f.now.ms)
+    } else {
+        f.rollout = .Next { shard: if revert { shard - 1 } else { shard + 1 }, revert }
+    }
+}

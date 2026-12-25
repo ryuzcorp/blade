@@ -36,8 +36,8 @@ nothing stops a cell that was taken over from writing many files. `tests/escape.
 
 A process gets its link as an open descriptor when it starts, and can neither find nor open another one. The first
 process (`pkg/keeper`) opens the sockets that `front` listens on, makes the links, and sends `front` its ends of them. All
-that `front` can say in return is a byte: that it serves, or which process to replace. The bucket's credentials go from
-the first process to `fleet`, past `front`.
+that `front` can say in return is a byte at a time, to start or replace processes, say that it serves or how a deployment ended.
+The bucket's credentials go from the first process to `fleet`, past `front`.
 
 When `front` ends everything ends. The cells see their links close and hibernate their objects, `fleet` uploads what
 is left, and whatever still runs after 12 seconds is killed. `SIGINT` and `SIGTERM` do the same; a second one kills at
@@ -45,8 +45,8 @@ once. When the first process is killed, the kernel kills the others, even one th
 costs the memory of the objects that were awake, but nothing that was confirmed, and the data directory is free for the
 next start.
 
-A cell's jail holds only the partitions it owns, bound to `/data/part-0` through `/data/part-f`.
-Nothing else of the data directory is in it, not even the names of what it does not own. A link where one of blade's own
+In a cell `/data` holds only the partitions it owns, bound to `/data/part-0` through `/data/part-f`.
+The app and services are always at `/app` and `/services/N`, even when they came from the bucket. A link where one of blade's own
 directories should be is refused: it may have come with the app. The jails write errors to the terminal, but cannot read it.
 
 Trust runs one way. `blade serve` does not trust `front`, `front` treats every frame as hostile input, `cell` treats every host call as hostile input, and
@@ -187,11 +187,27 @@ at a time. `fleet.blood` and the files around it do this; Cello's bucket mode is
 
 | Key | |
 |---|---|
+| `app.json` | The format, SHA-256 of the deployed app and number of services |
+| `apps/SHA256.bundle` | That app and all its services |
 | `fleet.json` | The format of all this, and the secret that nodes prove to each other |
 | `nodes/NAME.json` | A node's lease, which it renews. Every start of a node makes a new name |
 | `cells/CLASS/ID/own.json` | The object's owner: `node`, `epoch`, and `base`, the epoch whose changes are the database |
 | `cells/CLASS/ID/ltx/eEPOCH/FROM-TO.ltx` | The database: the pages that the changes `FROM` to `TO` left |
 | `wake/DUE-EPOCH-NUMBER-CLASS-ID` | A hint that the object has an alarm |
+
+**The app.** `blade deploy` follows imports as a cell does, writes the files in order by Worker and name, then
+puts the bundle in the bucket before it writes `app.json`. The fleet process looks there before the cells start and
+every second and a half afterwards, on a thread of its own. It checks the digest and every relative path, writes the
+files in an empty directory and renames it to `apps/SHA256` under the replicas directory. Only then does it replace
+`apps/current`, the digest and the number of services. The first process checks both and refuses a link anywhere in
+the tree. It binds just the app and each service into the cell, read-only.
+
+`front` drains one cell at a time in shard order. Worker and service requests go to the others, or wait if there
+is only one. Replies, stream credit and confirmations still reach the old cell. It ends when it has answered and
+its writes count. After ten seconds it is replaced anyway. The objects are taken over again as after a crash, so
+a waiting request gets its `own` first. Only the next cell's `ready` lets the change go on. If it cannot start,
+the cells tried go back to the previous app in reverse order. The fleet process keeps both directories until it
+hears how that ended, then looks for the next change.
 
 **A write.** The turn commits to SQLite, whose log then holds the changed pages. The cell writes them to an LTX file,
 keeps the turn's frames and sends `commit`. The fleet process uploads the file and says `stored`. Then it asks the bucket
@@ -241,6 +257,9 @@ refuses any other nonsense at the expense of that program alone.
 |---|---|---|
 | `ready` | cell, egress, fleet | Requests can come. From `fleet` with the node's name as `node` and the fleet's `secret` |
 | `failed` | cell, fleet | `message`: why the app cannot start. The process then exits |
+| `deployed` | fleet | `sha256` of the app ready on disk |
+| `drain` | front to cell | Finish outstanding work and end |
+| `applied`, `rejected` | front to fleet | All cells have started, on the new app or back on the last one |
 | `ping`, `pong` | front, then back | |
 
 A process ends when its link closes. Without a bucket a cell first hibernates what it can.
@@ -363,7 +382,7 @@ flowchart TD
 | `pkg/handover` | Open descriptors for other processes. A few lines of C, the only ones, for what Blood's library lacks |
 | `pkg/front` | `front.blood` main loop, `client.blood` HTTP and WebSocket connections, `switch.blood` routing, `process.blood` the other processes; for several nodes `routes.blood` where objects are, `nodes.blood` and `fleet.blood` the links to other nodes |
 | `pkg/cell` | `cell.blood` main loop and turns, `vm.blood` a VM's limits and host functions, `app.blood` loading an app, `modules.blood` its files and the `node:` modules it imports, `replicate.blood` waiting for the bucket |
-| `pkg/fleet` | `fleet.blood` the link and the threads, `objects.blood` one job after another per object, `replica.blood` taking over, committing and merging, `lease.blood`, `wake.blood` alarms, `sweep.blood` deleting, `records.blood` what the bucket holds |
+| `pkg/fleet` | `fleet.blood` the link and the threads, `apps.blood` deployments, `bundle.blood` their format, `objects.blood` one job after another per object, `replica.blood` taking over, committing and merging, `lease.blood`, `wake.blood` alarms, `sweep.blood` deleting, `records.blood` what the bucket holds |
 | `pkg/bucket` | An S3 client, on connections that it keeps |
 | `pkg/delta` | Bytes as their differences from others |
 | `pkg/ltx` | Reading and writing LTX files. No capabilities |

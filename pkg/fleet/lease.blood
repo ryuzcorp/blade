@@ -37,6 +37,7 @@ pub linear struct Member {
     address: str
     secret: str
     lease: Held
+    initial: Option<Deployment>
     /// Locked for as long as the process lives: the data directory has one user.
     lock: std.os.Fd
 }
@@ -49,6 +50,7 @@ pub struct Settings {
     pub access_key: str
     pub secret: str
     pub token: Option<str>
+    pub local: bool
     pub address: str
 }
 
@@ -58,20 +60,21 @@ pub fn join(s: Settings, data: str) -> Member needs { FleetServices } fails { Ca
         ?? fail CannotJoin { why: "The bucket's address or its credentials make no sense" }
     let node = random_hex(NAME_BYTES)?
     let lock = lock_data(data)?
-    let joined: Result<(str, Held), str> = try {
+    let joined: Result<(str, Held, Option<Deployment>), str> = try {
         probe(b, node)?
         let secret = fleet_secret(b)?
         clear_data(b, data, node)?
+        let initial = initial_app(b, data, s.local)?
         let held = Held.starting_now()
         let .Stored(etag) = b.put(lease_key(node), new_lease(node, s.address), .New)? else { fail CannotJoin { why: "Another node has the same name" } }
-        Result.Ok((secret, Held { etag, ..held }))
+        Result.Ok((secret, Held { etag, ..held }, initial))
     } catch {
         CannotJoin { why } => Result.Err(why),
         bucket.Unavailable { why } => Result.Err("Cannot use the bucket: ${why}"),
         std.sys.IoError { path, .. } => Result.Err("I/O error ${path}"),
     }
     match joined {
-        .Ok((secret, lease)) => Member { bucket: b, node, address: s.address.clone(), secret, lease, lock: move lock },
+        .Ok((secret, lease, initial)) => Member { bucket: b, initial, node, address: s.address.clone(), secret, lease, lock: move lock },
         .Err(why) => {
             std.sys.Fs.close_quiet(move lock)
             fail CannotJoin { why }

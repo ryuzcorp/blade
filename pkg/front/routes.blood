@@ -38,6 +38,10 @@ pub fn Switch.is_finding(s: Switch, port: u64, f: wire.Frame) -> bool {
 /// The object is on this node: its cell learns so before anything else about it.
 pub fn Switch.here(mut s: Switch, port: u64, f: wire.Frame, now_ms: u64) {
     let cell = wire.partition_of(f.text("obj") ?? "") % s.cells
+    if s.links[port].stale {
+        s.links[port].stale = false
+        return s.locate(port, now_ms)
+    }
     let epoch = f.number("epoch") ?? 0
     let last = f.number("last") ?? 0
     s.say(cell, "{\"t\":\"own\",\"cls\":${std.json.encode<str>(f.text("cls") ?? "")},\"obj\":\"${f.text("obj") ?? ""}\",\"epoch\":${epoch},\"last\":${last}}", now_ms)

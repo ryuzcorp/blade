@@ -3,6 +3,7 @@
 Package {
     name: "keeper"
     deps: [
+        Dep { name: "config", caps: [.Fs] }
         Dep { name: "wire", caps: [] }
         Dep { name: "handover", allow_ffi: true, caps: [] }
     ]
