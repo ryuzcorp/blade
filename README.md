@@ -150,7 +150,9 @@ more per object in memory.
 - **Packages from npm**, with esbuild. TypeScript without it too.
 - **WebAssembly:** `.wasm` files that the app or a package imports, also as `x.wasm?module`; all of WebAssembly 2.0,
   and relaxed SIMD; memory, tables and globals survive hibernation. `@resvg/resvg-wasm`, `yoga-wasm-web`, `sql.js` and
-  `@silvia-odwyer/photon` run as they are. It is interpreted: 3 to 7 times slower than workerd.
+  `@silvia-odwyer/photon` run as they are. A cell compiles the functions ahead of time for a register interpreter.
+  In [four small benchmarks](tests/wasm-bench/), three loops ran 1.82 to 3.56 times as fast as on the stack
+  interpreter. The timings for recursive calls overlapped. Over HTTP the four took 7 to 17 times as long as on workerd.
 - **`Intl`**, with the languages, currencies, units and time zones that workerd has. The data is read out of workerd, and
   both are asked the same random questions: rare combinations of options differ.
 - **`node:` modules**, with `nodejs_compat` or a compatibility date from 2026-08-04 on: `assert`, `buffer`, `crypto`

@@ -322,6 +322,8 @@ priv fn new_runtime() -> ps.Runtime needs { std.sys.Clock } {
     let limits = ps.diag_limits_default()
     limits.has_timeout_ms = true
     limits.timeout_ms = TURN_TIMEOUT_MS
+    // Leave time to hand the memory back to JavaScript and unwind the call.
+    limits.wasm_reserve_ms = 100
     limits.has_max_heap_bytes = true
     limits.max_heap_bytes = HEAP_BYTES
     limits.max_source_bytes = MAX_SOURCE_BYTES

@@ -188,7 +188,10 @@ const checks = {
     const data = new Uint8Array(8_000_000);
     const key = await subtle.importKey("raw", new Uint8Array(32), "AES-GCM", false, ["encrypt", "decrypt"]);
     const algorithm = { name: "AES-GCM", iv: new Uint8Array(12) };
-    const open = await subtle.decrypt(algorithm, key, await subtle.encrypt(algorithm, key, data));
+    const sealed = await subtle.encrypt(algorithm, key, data);
+    await nextTurn();
+    const open = await subtle.decrypt(algorithm, key, sealed);
+    await nextTurn();
     return equal(base64(await subtle.digest("SHA-256", open)), base64(await subtle.digest("SHA-256", data)));
   },
 };

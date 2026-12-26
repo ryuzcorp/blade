@@ -54,12 +54,22 @@ const outOfScope = (path, code) => {
 
 // The harness takes a global object that is neither a window nor a worker's for a shell.
 const harness = `export default function () { const self = globalThis;\n${read("resources/testharness.js")}\n}\n`;
-const worker = `import harness from "./harness.js";
+const worker = (split) => `import harness from "./harness.js";
 import test from "./test.js";
 export default {
   async fetch(request, env) {
     const { promise, resolve } = Promise.withResolvers();
     harness();
+    // Queue a fresh turn between batches, keeping each promise test intact.
+    if (${split}) {
+      const register = globalThis.promise_test;
+      let count = 0;
+      globalThis.promise_test = (...args) => {
+        if (count && count % 8 === 0) promise_setup(() => scheduler.wait(1));
+        count++;
+        return register(...args);
+      };
+    }
     setup({ explicit_timeout: true });
     add_completion_callback((tests, status) => {
       resolve({ harness: status.status ? status.message ?? "timeout" : undefined, tests: tests.map((t) => [t.name, t.status, t.message]) });
@@ -100,10 +110,10 @@ const work = mkdtempSync(join(tmpdir(), "wpt-"));
 process.on("exit", () => rmSync(work, { recursive: true, force: true }));
 
 /** What the harness says of one test, in a blade of its own. */
-const run = async (path, variant, code, number) => {
+const run = async (path, variant, code, number, split = false) => {
   const app = join(work, String(number));
   mkdirSync(app);
-  writeFileSync(join(app, "worker.js"), worker);
+  writeFileSync(join(app, "worker.js"), worker(split));
   writeFileSync(join(app, "harness.js"), harness);
   writeFileSync(join(app, "test.js"), bundle(path, code));
   writeFileSync(join(app, "wrangler.json"), JSON.stringify({ main: "worker.js", compatibility_date: "2026-01-01", vars: { LOCATION: `${origin}/${path.replace(/\.js$/, ".worker.html")}${variant}` } }));
@@ -148,9 +158,16 @@ let passed = 0;
 const crowded = [];
 const judge = async (number, isAlone) => {
   const { path, variant, code } = queue[number];
-  const { harness: problem, tests } = await run(path, variant, code, number);
+  let result = await run(path, variant, code, number);
   // A turn's second is the clock's, and shorter when all processors are busy.
-  if (!isAlone && /exceeded the configured timeoutMs/.test(problem)) { crowded.push(number); return; }
+  if (/exceeded the configured timeoutMs/.test(result.harness)) {
+    if (!isAlone) { crowded.push(number); return; }
+    // Even alone, hundreds of RSA operations can take more than one turn.
+    if (path.startsWith("WebCryptoAPI/") && metas(code, "timeout").includes("long")) {
+      result = await run(path, variant, code, number, true);
+    }
+  }
+  const { harness: problem, tests } = result;
   ran.add(`${path}${variant}`);
   if (problem !== undefined) failed.set(key(path, variant, "(all of it)"), problem);
   for (const [name, status, message] of tests) {

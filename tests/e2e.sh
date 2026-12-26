@@ -37,13 +37,13 @@ crash() { # everything, at once, without a chance to save
     front=""
 }
 stop() { kill "$front"; wait "$front" 2>/dev/null; front=""; } # saves idle objects
-get() { curl -s -m 20 "localhost:$port/$1"; }
+get() { curl -s -m "${2:-20}" "localhost:$port/$1"; }
 check() { # name got want
     if [[ $2 == "$3" ]]; then echo "ok    $1"; else echo "FAIL  $1"; echo "      got:  $2"; echo "      want: $3"; failed=1; fi
 }
 # Checks an app whose answer is `{name: "ok" or what went wrong}`.
-check_app() { # name path
-    local answer; answer=$(get "$2")
+check_app() { # name path [seconds]
+    local answer; answer=$(get "$2" "${3:-20}")
     if ! jq -e 'type == "object" and length > 0' >/dev/null 2>&1 <<<"$answer"; then check "$1" "$answer" "a list of checks"; return; fi
     while IFS=$'\t' read -r name result; do check "$1: $name" "$result" ok; done < <(jq -r 'to_entries[] | [.key, .value] | @tsv' <<<"$answer")
 }
@@ -96,8 +96,11 @@ for app in tests/apps/*/; do
     name=$(basename "$app")
     echo "# $name"
     fresh "$app"
-    check_app "$name" ""
-    check_app "$name again" ""
+    # Storage writes and reads tens of MB over many turns in a single request.
+    seconds=20
+    if [[ $name == storage ]]; then seconds=80; fi
+    check_app "$name" "" "$seconds"
+    check_app "$name again" "" "$seconds"
     if grep -q after-restart "$app/worker.js"; then
         crash; start "$app"
         check_app "$name after a crash" after-restart
@@ -117,6 +120,8 @@ echo "# npm"
 if [[ -d tests/npm/node_modules ]]; then
     fresh tests/npm
     check_app npm ""
+    fresh tests/npm/wasm --cells 1
+    for name in resvg yoga sql photon; do check_app "npm wasm" "$name"; done
 else
     echo "skipped: npm --prefix tests/npm ci --ignore-scripts"
     [[ -z ${CI:-} ]] || failed=1

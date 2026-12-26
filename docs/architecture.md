@@ -110,15 +110,33 @@ no links and nothing larger than 16 MiB, once every process of the jail has ende
 ## WebAssembly
 
 Bless's `pkg/wasm` checks the `.wasm` files an app imports when a cell starts, and a bad one keeps `blade` from starting, like a
-syntax error. It turns them into code for an interpreter. Compiled modules never change: they are beside the program,
-and lent with it. A module in the heap of a VM is a number, and the program's build covers the bytes.
+syntax error. At that time it compiles each function into instructions for a register interpreter
+(`patches/bless-wasm-aot.patch`). These are data. The interpreter is part of the binary and the jail can still forbid
+making memory executable. Compiled modules never change: they are beside the program, and lent with it. A module in
+the heap of a VM is a number, and the program's build covers the bytes.
+
+The registers are slots in the frame, the locals first. The checker knows the height of the stack at every jump, so
+both ways to a label put each operand in the same slot. Between labels a `local.get` can just name the local, until
+a write would lose its value. Arguments to a function in the same module are already in the first slots of its frame.
+Before a call out, every live value is in place for the collector.
+
+Several reads of fields of one record can share one check, of the furthest end in 64 bits. A store can be the last
+access it covers. A change of base, another possible trap or an effect that must happen before the next trap ends
+the run. A block pays once, on entry, for all its instructions before they were combined. Every jump back lands on
+such a charge. Long runs split after 128 instructions, and growing or copying memory also pays by size.
 
 An instance, a memory, a table and a global are objects of the heap. The bytes of a memory are those of its
 `ArrayBuffer`, so nothing is copied between the two: a running instance takes them out of the heap, and puts them back
 before a call to JavaScript or to another instance. `memory.grow` leaves the old buffer detached, and answers -1 beyond
-the 64 MB of the VM; tables count too. The interpreter stops when its fuel is used up, so a turn has the same time limit as
-one of JavaScript, whatever it calls. Snapshots have the state of all of them, and write long runs of zeros as a number. A
-`v128` is two values on the stack of the interpreter, and never leaves WebAssembly.
+the 64 MB of the VM; tables count too. Every 10,000 units of fuel, across calls and instances, Bless checks the time
+since the turn began. At 0.9 seconds the turn fails, leaving the last tenth of a second to put the memory back and
+return. Snapshots have the state of all of them, and write long runs of zeros as a number. A
+`v128` takes two slots, and never leaves WebAssembly.
+
+On one x86-64 machine the [register interpreter](../tests/wasm-bench/) ran CRC-32 at 1.82 times the speed of the
+stack interpreter, a rotation at 3.56 times the speed and a pointer walk at 2.17 times the speed. The timings for
+recursive calls overlapped. With the same code in a Worker, requests to a static `blade` took 7 to 17 times as
+long as to workerd. These loops do little besides WebAssembly.
 
 With `nodejs_compat` the program also holds `node:buffer`, `node:process` and `node:timers`, which are behind that flag's
 globals and run when the first of those is used, and every other `node:` module the app imports or asks for with `require`. One that BLADE lacks loads too, and

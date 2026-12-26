@@ -16,6 +16,9 @@ export class WasmState {
   constructor(ctx) {
     this.ctx = ctx;
     this.inst = new WebAssembly.Instance(stateMod);
+    this.inst.exports.mem.grow(1);
+    this.inst.exports.write(65536, 11);
+    this.inst.exports.write(65540, 31);
     this.view = new Uint8Array(this.inst.exports.mem.buffer);
     this.inc = () => this.inst.exports.inc();
     this.inst.exports.write(16, 123456);
@@ -32,6 +35,7 @@ export class WasmState {
         global: eq(this.inst.exports.count.value, 2),
         memWord: eq(this.inst.exports.read(16), 123456),
         memByte: eq(mem[100], 42),
+        grown: eq(this.inst.exports.pair(65536), 42),
         closure: eq(this.inc(), 3),
         table: eq(this.inst.exports.call0(), 4),
         simdLane0: eq(this.simd.exports.lane(0), 11),
@@ -161,6 +165,12 @@ const runChecks = async (env) => {
     gImp.value = 100;
     if (ex.get_g_imp() !== 100) return "gImp sync-in failed";
     return "ok";
+  });
+  out.reenter = check(() => {
+    const nested = new WebAssembly.Instance(mathMod, {
+      env: { ...imports.env, cb: (x) => nested.exports.add(x, 1) },
+    });
+    return eq(nested.exports.recurse_js(40), 42);
   });
   out.callbacks = check(() => {
     if (ex.call_cb(21) !== 42) return "cb failed";

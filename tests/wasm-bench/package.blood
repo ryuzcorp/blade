@@ -1,0 +1,6 @@
+Package {
+    name: "kernels"
+    entry: "kernels.main"
+    deps: [Dep { name: "wasm" }]
+    caps: [.Fs, .Stdio]
+}

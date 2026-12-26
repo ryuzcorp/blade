@@ -1,0 +1,6 @@
+{
+  "name": "wasm-bench",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-01",
+  "no_bundle": true
+}

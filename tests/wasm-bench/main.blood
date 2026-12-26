@@ -1,0 +1,36 @@
+namespace kernels
+
+priv fn measure(m: wasm.Module, mut state: wasm.State, name: str, report: bool) -> bool needs { std.sys.Stdio } {
+    let .Some(ex) = m.find_export(name) else { return false }
+    let run = wasm.Run.start(m, ex.index, []) catch { wasm.CallError { .. } => return false }
+    let begin = std.perf.now_ns()
+    loop {
+        let fuel: u64 = 10_000
+        match run.go(m, mut state, mut fuel) {
+            .OutOfFuel => continue,
+            .Done(vals) => {
+                let elapsed = std.perf.now_ns() - begin
+                if vals.len() != 1 { return false }
+                if report { std.sys.Stdio.write_out(std.bytes.of_str("${name} ${vals[0]} ${elapsed}\n")) catch { _ => return false } }
+                return true
+            },
+            _ => return false,
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemFs, std.sys.SystemStdio } {
+        let bytes = std.sys.Fs.read("kernels.wasm") catch { _ => return 1 }
+        let m = wasm.parse(bytes.view_of()) catch { wasm.Invalid { .. } => return 2 }
+        let state = wasm.instantiate(m, 0, [], [], [], .None, 1, 0) catch { wasm.InitError { .. } => return 3 }
+        let .Some(init) = m.start else { return 4 }
+        let run = wasm.Run.start(m, init, []) catch { wasm.CallError { .. } => return 5 }
+        let fuel: u64 = 1_000_000
+        if !(run.go(m, mut state, mut fuel) is .Done(_)) { return 6 }
+        for name in ["crc32", "rotate", "walk", "fib"] {
+            if !measure(m, mut state, name, false) || !measure(m, mut state, name, true) { return 7 }
+        }
+        0
+    }
+}
