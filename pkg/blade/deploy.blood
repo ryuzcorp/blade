@@ -1,0 +1,43 @@
+namespace blade
+
+/// The app or one of its services, bundled when it has esbuild.
+pub fn prepare(dir: str, data: str, out: str, deploying: bool) -> keeper.ServiceApp needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { config.AppError, keeper.StartError, std.sys.IoError } {
+    let app = std.sys.Fs.resolve(dir)?
+    let hidden = keeper.data_in_app(app, data)?
+    if deploying {
+        let options = config.read_file(app)?
+        let _ = config.read(options)?
+        let main = config.main_of(options)
+        if config.text_of(options, "main").split("/").contains("..") || main.starts_with("-") {
+            fail config.AppError { message: "Bad main path ${main}" }
+        }
+        config.regular(app, main, config.MAX_APP_BYTES)?
+    }
+    if bundle(app, hidden, data, out)? { return keeper.ServiceApp { dir: out.clone(), hidden: [] } }
+    keeper.ServiceApp { dir: app, hidden }
+}
+
+pub fn deploy(o: keeper.Options, data: str) -> u8 needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots, std.tasks.Tasks } fails { config.AppError, keeper.StartError, std.sys.IoError } {
+    let .Some(b) = o.bucket else { return usage() }
+    if o.services.len() > config.MAX_SERVICES { fail config.AppError { message: "Too many services" } }
+    // A deploy beside a running blade must leave its bundled files alone.
+    let nonce = std.sys.Random.bytes(16) ?? fail config.AppError { message: "No random source" }
+    let stage = "${data}/deploy-${std.enc.hex_str(nonce)}"
+    keeper.own_dir(stage)?
+    defer { let _ = try std.sys.Fs.remove_tree(stage) }
+    let app = prepare(o.app, data, "${stage}/app", true)?
+    let services: Vec<str> = []
+    for i in 0..o.services.len() {
+        let service = prepare(o.services[i].dir, data, "${stage}/${i}", true)?
+        services.push(service.dir)
+    }
+    let files = cell.sources(app.dir, services)?
+    let bytes = fleet.pack(files)?
+    let settings = fleet.Settings {
+        url: b.url.clone(), endpoint: b.endpoint.clone(), zone: b.zone.clone(), access_key: b.access_key.clone(),
+        secret: b.secret.clone(), token: b.token.clone(), address: "", local: false,
+    }
+    let sha = fleet.publish(settings, bytes, services.len())?
+    std.sys.Stdio.eprintln("[blade] deployed ${sha}")
+    0
+}

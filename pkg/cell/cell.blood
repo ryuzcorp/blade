@@ -903,10 +903,21 @@ priv fn Cell.sleep_ns(c: Cell) -> u64 needs { std.sys.Clock } {
     ms * 1_000_000
 }
 
+/// A reply can still be behind a commit even after the last turn.
+priv fn Cell.drained(c: Cell) -> bool {
+    if !c.owed.is_empty() || !c.receiving.is_empty() { return false }
+    for vm in c.vms {
+        if vm.alarm || !vm.calls.is_empty() || !vm.sending.is_empty() || !vm.gated.is_empty() { return false }
+    }
+    for r in c.replicas.values_view() { if r.durable < r.captured { return false } }
+    true
+}
+
 /// Runs until the link closes.
 priv fn Cell.run(mut c: Cell, mut poller: std.sys.Poller) needs { CellServices, std.sys.Poll } fails { wire.BadFrame, std.sys.IoError } {
     std.sys.Poll.register_fd(mut poller, std.os.Fd.borrow(c.link), std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable))?
     let input = std.bytes.Bytes.new()
+    let draining = false
     let inbox: std.VecDeque<wire.Frame> = std.VecDeque.new<wire.Frame>()
     let events: Vec<std.sys.PollEvent> = []
     while true {
@@ -919,7 +930,10 @@ priv fn Cell.run(mut c: Cell, mut poller: std.sys.Poller) needs { CellServices, 
                 if f.text("t") == .Some("ping") { c.send("{\"t\":\"pong\"}", []) } else { inbox.push_back(move f) }
             }
         }
-        if inbox.pop_front() is .Some(f) { c.handle(f) }
+        if inbox.pop_front() is .Some(f) {
+            if c.replicated && f.text("t") == .Some("drain") { draining = true } else { c.handle(f) }
+        }
+        if draining && inbox.is_empty() && c.drained() { return }
         c.run_due()
         c.sweep()
     }
@@ -997,7 +1011,8 @@ pub fn run(link_fd: i32, dir: str, data: str, shard: u64, cells: u64, replicated
 }
 
 priv fn run_shard(link: std.os.Fd, dir: str, data: str, shard: u64, cells: u64, replicated: bool, max_object_bytes: u64, max_data_bytes: u64, service_dirs: [str]) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio } fails { config.AppError } {
-    let app = load_app(dir, service_dirs)?
+    let inputs = Sources.new(false)
+    let app = load_app(dir, service_dirs, mut inputs)?
     let num_workers = app.programs.len()
     let index: Vec<bsqlite.Database> = Vec.new_linear<bsqlite.Database>()
     let alarms: Map<str, i64> = Map.new<str, i64>()

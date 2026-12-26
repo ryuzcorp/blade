@@ -1,0 +1,53 @@
+/// While the old cell still answers, keep new requests and their bodies for its successor.
+/// Answers, credit and the bucket's confirmations still belong to the old one.
+namespace front
+
+pub fn Switch.drain(mut s: Switch, shard: u64, now: u64) {
+    s.say(shard, "{\"t\":\"drain\"}", now)
+    s.draining = .Some(shard)
+    s.links[shard].ready = false
+    s.links[shard].patience_ms = 65_000
+}
+
+pub fn Switch.for_next(mut s: Switch, shard: u64, frame: wire.Frame) -> bool {
+    let t = frame.text("t") ?? ""
+    if t == "req" {
+        let id = frame.number("id") ?? return false
+        // A call back to this cell may be what an earlier request is waiting for.
+        if s.requests.lookup(id) is .Some(r) && r.from == shard { return false }
+        s.waiting.insert(id)
+        if frame.number("body") is .Some(sid) { s.waiting.insert(sid) }
+        return true
+    }
+    (t == "data" || t == "end" || t == "starttls") && s.waiting.contains(frame.number("sid") ?? 0)
+}
+
+/// The old cell may have written more than it sent. Take objects over again as after a crash.
+/// Only requests for Workers can go straight to the new cell. An object's first frame has to be own.
+pub fn Switch.drained(mut s: Switch, shard: u64, now: u64) {
+    s.drop_port(shard, now)
+    s.draining = .None
+    s.waiting.clear()
+    s.say(wire.fleet_port(s.cells), "{\"t\":\"forget\",\"shard\":${shard}}", now)
+    let cells = s.cells
+    for i in 0..s.links.len() {
+        if s.links[i].finds.clone() is .Some(o) && wire.partition_of(o.id) % cells == shard { s.links[i].stale = true }
+    }
+    let held = std.mem.replace(mut s.links[shard].held, std.VecDeque.new<wire.Frame>())
+    let bodies = Map.new<u64, u64>()
+    while held.pop_front() is .Some(frame) {
+        let dest = shard
+        if frame.head.get_view("to") is .Some(to) && to.is_object() {
+            let cls = to.get_view("cls") ?? continue
+            let obj = to.get_view("obj") ?? continue
+            dest = s.port_of(cls.as_str() ?? "", obj.as_str() ?? "", now)
+            let id = frame.number("id") ?? continue
+            if s.requests.lookup(id) is .Some(r) { s.requests.insert(id, Request { to: dest, ..r }) }
+            if frame.number("body") is .Some(sid) {
+                bodies.insert(sid, dest)
+                if s.streams.lookup(sid) is .Some(stream) { s.streams.insert(sid, Stream { to: dest, ..stream }) }
+            }
+        } else if frame.number("sid") is .Some(sid) { dest = bodies.lookup(sid) ?? shard }
+        s.send(dest, move frame, now)
+    }
+}

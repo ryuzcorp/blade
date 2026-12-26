@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Runs several nodes on one bucket and takes them away in every way."""
-import json, os, signal, socket, struct, threading, time
-from nodes import ENDPOINT, Node, bucket, in_background, run, took
+import hashlib, json, os, signal, socket, struct, subprocess, threading, time, urllib.request
+from pathlib import Path
+from nodes import ENDPOINT, ROOT, S3_PORT, Node, bucket, in_background, run, took, work
 from websocket import Socket
 
 failed = False
@@ -194,7 +195,145 @@ def outages(d):
     bucket(down=False)
 
 
+def deployments():
+    """Both cells of each node change under load, with a call to a service and a write on every request."""
+    app, service = Path(work) / "app", Path(work) / "auth"
+    app.mkdir()
+    service.mkdir()
+    (app / "src").mkdir()
+    (app / "wrangler.jsonc").write_text(json.dumps({
+        "main": "src/main.js", "services": [{"binding": "AUTH", "service": "auth"}],
+        "durable_objects": {"bindings": [{"name": "THINGS", "class_name": "Thing"}]},
+    }))
+    (service / "wrangler.json").write_text('{"name":"auth"}')
+    (app / "src/main.js").write_text("""
+import { DurableObject } from "cloudflare:workers";
+import { version } from "./version.js";
+// <Error> is part of the program, not an S3 error.
+export class Thing extends DurableObject {
+    constructor(ctx, env) {
+        super(ctx, env);
+        this.memory = 0;
+        ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS log(value TEXT)");
+    }
+    write(value) {
+        this.ctx.storage.sql.exec("INSERT INTO log VALUES (?)", value);
+        this.memory++;
+        return version;
+    }
+    read() {
+        return [version, this.memory, this.ctx.storage.sql.exec("SELECT value FROM log").toArray().map(r => r.value)];
+    }
+}
+export default {
+    async fetch(request, env) {
+        const [, method, name, value] = new URL(request.url).pathname.split("/");
+        if (method === "up") return new Response(version);
+        const object = env.THINGS.getByName(name);
+        if (method === "read") return Response.json(await object.read());
+        return new Response(version + await object.write(value) + await env.AUTH.version());
+    }
+};
+""")
+    base = f"http://127.0.0.1:{S3_PORT}"
+    flags = ["--bucket", "s3://test/deploy", "--endpoint", base]
+    env = dict(os.environ, AWS_ACCESS_KEY_ID="key", AWS_SECRET_ACCESS_KEY="secret")
+    blade = f"{ROOT}/bin/blade"
+
+    def deploy(version, extra=""):
+        (app / "src/version.js").write_text(f'export const version = "{version}"; ' + extra)
+        (service / "worker.js").write_text('import { WorkerEntrypoint } from "cloudflare:workers";\n'
+            'export default class extends WorkerEntrypoint { version() { return "' + str(version) + '"; } }')
+        subprocess.run([blade, "deploy", app, "--service", service, *flags], env=env, check=True, timeout=30)
+        with urllib.request.urlopen(base + "/test/deploy/app.json") as answer:
+            pointer = json.load(answer)
+        sha = pointer["sha256"]
+        with urllib.request.urlopen(base + f"/test/deploy/apps/{sha}.bundle") as answer:
+            data = answer.read()
+        assert pointer == {"format": 1, "services": 1, "sha256": hashlib.sha256(data).hexdigest()}
+        return sha
+
+    empty = subprocess.run([blade, "serve", *flags, "--data", f"{work}/empty", "--port", "0"],
+                           env=env, capture_output=True, timeout=30)
+    check("an empty bucket needs an app", empty.returncode == 1 and b"app.json" in empty.stderr)
+    # Invalid input must not even probe the bucket.
+    (service / "worker.js").write_text("export default {};")
+    (app / "src/version.js").symlink_to("/etc/hosts")
+    before = bucket()["requests"]
+    bad = subprocess.run([blade, "deploy", app, "--service", service, *flags], env=env, capture_output=True, timeout=30)
+    check("deploy refuses a link before touching S3", bad.returncode == 1 and b"regular file" in bad.stderr and bucket()["requests"] == before)
+    (app / "src/version.js").unlink()
+    local = Node(8, prefix="deploy", cells=1)
+    check("with no deployment the local app runs", local.get("up"), "up")
+    first = deploy(1)
+    end = time.monotonic() + 15
+    while time.monotonic() < end and local.get("up") == "up": time.sleep(0.1)
+    check("the first deploy replaces the local app", local.get("up"), "1")
+    local.stop()
+    check("deploying the same files gives the same digest", deploy(1), first)
+    nodes = [Node(i, app=None, prefix="deploy") for i in [6, 7]]
+    check("both nodes boot from the bucket", [n.get("up") for n in nodes], ["1", "1"])
+    check("a v1 write", nodes[0].get("write/cold/old"), "111")
+    time.sleep(12)
+    check("v1 hibernated", "hibernated Thing/" in Path(work, "log").read_text())
+    stop = threading.Event()
+    writes, errors = [], []
+
+    def client(i):
+        try:
+            while not stop.is_set():
+                value = f"{i}-{len(writes)}"
+                result = nodes[i % 2].get(f"write/hot/{value}", timeout=15)
+                if len(result) != 3 or set(result) - set("12"): errors.append(result)
+                writes.append(value)
+                time.sleep(0.01)
+        except Exception as e:
+            errors.append(str(e))
+
+    threads = [threading.Thread(target=client, args=(i,)) for i in range(4)]
+    for thread in threads: thread.start()
+    try:
+        time.sleep(0.2)
+        second = deploy(2)
+        end = time.monotonic() + 30
+        while time.monotonic() < end:
+            if all(not Path(n.data, "replicas/apps", first).exists() for n in nodes): break
+            time.sleep(0.1)
+        check("both nodes finished rolling and retired v1", all(
+            not Path(n.data, "replicas/apps", first).exists() and
+            Path(n.data, "replicas/apps/current").read_text() == second + " 1" for n in nodes))
+    finally:
+        stop.set()
+        for thread in threads: thread.join()
+    check(f"{len(writes)} concurrent calls through the change", (errors, len(writes) > 4), ([], True))
+    check("all writes occur once", sorted(json.loads(nodes[0].get("read/hot"))[2]), sorted(writes))
+    check("v2 has the old rows but no v1 memory", json.loads(nodes[1].get("read/cold")), ["2", 0, ["old"]])
+    check("every Worker, object and service runs v2", [n.get("write/new/x") for n in nodes for _ in range(4)], ["222"] * 8)
+
+    before = [set(n.role("cell")) for n in nodes]
+    wrong = "0" * 64
+    for key, body in [(f"apps/{wrong}.bundle", b"damaged"),
+                      ("app.json", json.dumps({"format": 1, "sha256": wrong, "services": 1}).encode())]:
+        with urllib.request.urlopen(urllib.request.Request(base + "/test/deploy/" + key, body, method="PUT")): pass
+    end = time.monotonic() + 10
+    while time.monotonic() < end and Path(work, "log").read_text().count("Bad app bundle") < 2: time.sleep(0.1)
+    check("a wrong digest leaves the running cells and current app alone",
+          "Bad app bundle" in Path(work, "log").read_text() and all(
+              set(n.role("cell")) == old and Path(n.data, "replicas/apps/current").read_text() == second + " 1"
+              for n, old in zip(nodes, before)))
+
+    deploy(3, 'throw new Error("broken deployment");')
+    end = time.monotonic() + 20
+    while time.monotonic() < end:
+        if Path(work, "log").read_text().count("Keeping the previous app") >= 2: break
+        time.sleep(0.1)
+    check("a bad app rolls back", all(n.get("write/new/x") == "222" for n in nodes)
+          and all(len(old & set(n.role("cell"))) == 1 for old, n in zip(before, nodes)))
+    for n in nodes: n.stop()
+
+
 def everything():
+    if not ENDPOINT: deployments()
     outages(merging(restarts(together())))
     return not failed
 

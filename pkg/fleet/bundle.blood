@@ -1,0 +1,90 @@
+/// BLADE, a version byte, then Workers. Each has a kind byte (0 app, 1 service), a name,
+/// a file count, then pairs of path and contents. Counts and byte lengths are big-endian u32.
+namespace fleet
+
+priv const MAGIC: str = "BLADE\0\x01"
+
+priv fn field(mut out: std.bytes.Bytes, bytes: [u8]) {
+    out.push_u32_be(bytes.len().to_u32())
+    out.push_bytes(bytes)
+}
+
+/// Service names and file names in order, whatever order the command line and imports were in.
+pub fn pack(workers: [config.Source]) -> Vec<u8> fails { config.AppError } {
+    let bad = config.AppError { message: "Too many Workers or files, or more than 16 MiB in the app" }
+    if workers.is_empty() || workers.len() > config.MAX_SERVICES + 1 { fail bad }
+    let order: Vec<(str, u64)> = [(workers[i].name.clone(), i) for i in 1..workers.len()]
+    order.sort()
+    let out = std.bytes.Bytes.new()
+    out.push_str(MAGIC)
+    let count: u64 = 0
+    for at in 0..workers.len() {
+        let i = if at == 0 { 0u64 } else { order[at - 1].1 }
+        let w = workers[i]
+        let names = w.files.keys()
+        count += names.len()
+        if count > config.MAX_FILES || w.name.len() > 255 || names.is_empty() { fail bad }
+        names.sort()
+        out.push_byte(if at == 0 { 0 } else { 1 })
+        field(mut out, w.name)
+        out.push_u32_be(names.len().to_u32())
+        for name in names {
+            let .Some(bytes) = w.files.get_view(name) else { fail bad }
+            if !config.relative(name) || out.len() + 8 + name.len() + bytes.len() > config.MAX_APP_BYTES { fail bad }
+            field(mut out, name)
+            field(mut out, bytes[0..bytes.len()])
+        }
+    }
+    out.into_vec()
+}
+
+priv fn length(bytes: [u8], mut at: u64) -> Option<u64> {
+    let r = std.bytes.Reader.new(bytes[at..bytes.len()])
+    let n = (r.u32_be() ?? return .None).to_u64()
+    at += 4
+    .Some(n)
+}
+
+priv fn take_field(bytes: [u8], mut at: u64, limit: u64) -> Option<Vec<u8>> {
+    let n = length(bytes, mut at)?
+    if n > limit || at + n > bytes.len() { return .None }
+    at += n
+    .Some(bytes[at - n..at].to_vec())
+}
+
+priv fn text_field(bytes: [u8], mut at: u64, limit: u64) -> Option<str> {
+    let raw = take_field(bytes, mut at, limit)?
+    let text = std.text.from_utf8_lossy(raw)
+    if std.bytes.of_str(text) != raw { return .None }
+    .Some(text)
+}
+
+/// No names from the bucket become directories except relative file paths. A service goes by number.
+pub fn unpack(bytes: [u8], sha: str, services: u64) -> Option<Vec<config.Source>> {
+    if bytes.len() > config.MAX_APP_BYTES || services > config.MAX_SERVICES || bucket.sha256_hex(bytes) != sha { return .None }
+    let at = MAGIC.len()
+    if bytes.len() < at || bytes[0..at] != std.bytes.of_str(MAGIC) { return .None }
+    let workers: Vec<config.Source> = []
+    let count: u64 = 0
+    for i in 0..=services {
+        if at >= bytes.len() || bytes[at] != (if i == 0 { 0u8 } else { 1u8 }) { return .None }
+        at += 1
+        let name = text_field(bytes, mut at, 255)?
+        if i > 0 && (name.is_empty() || name == workers[0].name || (i > 1 && name <= workers[i - 1].name)) { return .None }
+        let n = length(bytes, mut at)?
+        count += n
+        if n == 0 || count > config.MAX_FILES { return .None }
+        let files = Map.new<str, Vec<u8>>()
+        let last = ""
+        for _ in 0..n {
+            let path = text_field(bytes, mut at, 1024)?
+            if path <= last || !config.relative(path) { return .None }
+            last = path.clone()
+            files.insert(path, take_field(bytes, mut at, config.MAX_APP_BYTES)?)
+        }
+        if !files.contains("wrangler.json") && !files.contains("wrangler.jsonc") { return .None }
+        workers.push(config.Source { name, files })
+    }
+    if at != bytes.len() { return .None }
+    .Some(workers)
+}

@@ -6,6 +6,7 @@
 namespace front
 
 priv const MAX_CLIENTS: u64 = 1024
+priv const DRAIN_MS: u64 = 10_000
 /// How often to look at clocks: pings, deadlines, restarts.
 priv const TICK_MS: u64 = 250
 priv const PING_MS: u64 = 1000
@@ -54,6 +55,7 @@ pub linear struct Front {
     pinged_ms: u64
     /// The app has started once. Until then a failure is final.
     serving: bool
+    rollout: Rollout
 }
 
 bundle FrontServices = {
@@ -109,6 +111,14 @@ priv fn Front.stop_process(mut f: Front, port: u64, why: str) needs { FrontServi
     let p = match move (try f.processes.swap_remove(i)) { .Ok(p) => p, .Err(_) => return }
     let Process { socket, .. } = move p
     Socket.close(move socket)
+    if f.rollout is .Draining { shard, revert, .. } && shard == port {
+        f.switch.drained(shard, f.now.ms)
+        return f.replace_cell(shard, revert)?
+    }
+    if f.rollout is .Starting { shard, revert } && shard == port && !revert {
+        std.sys.Stdio.eprintln("[blade] cell ${port} ${why}. Keeping the previous app")
+        return f.replace_cell(shard, true)?
+    }
     std.sys.Net.send(f.keeper, [port.to_u8()])?
     std.sys.Stdio.eprintln("[blade] ${f.process_name(port)} ${why}; starting it again")
     f.switch.drop_port(port, f.now.ms)
@@ -141,8 +151,16 @@ priv fn Front.take_from_process(mut f: Front, i: u64, port: u64, frame: wire.Fra
     let is_fleet = port == wire.fleet_port(f.cells)
     if t == "ready" {
         f.processes[i].ready = true
-        if is_fleet { f.join_fleet(frame) }
+        if is_fleet {
+            f.join_fleet(frame)
+            std.sys.Net.send(f.keeper, [handover.START_CELLS])?
+        }
         f.switch.set_ready(port)
+        f.advance(port)?
+        return true
+    }
+    if is_fleet && t == "deployed" && wire.valid_object_id(frame.text("sha256") ?? "") {
+        if f.rollout is .Idle { f.rollout = .Next { shard: 0, revert: false } }
         return true
     }
     if t == "failed" {
@@ -300,6 +318,11 @@ priv fn Front.tick(mut f: Front) needs { FrontServices } fails { StartError, std
     }
     if !stuck.is_empty() && !f.serving { fail StartError { message: "The app did not start" } }
     for port in stuck { f.stop_process(port, "is stuck")? }
+    if f.rollout is .Next { shard, revert } && f.all_ready() {
+        f.switch.drain(shard, f.now.ms)
+        f.rollout = .Draining { shard, revert, until: f.now.ms + DRAIN_MS }
+    }
+    if f.rollout is .Draining { shard, until, .. } && (f.now.ms >= until || f.switch.links[shard].held.len() > MAX_HELD_FRAMES) { f.stop_process(shard, "did not drain")? }
     f.tick_nodes(ping)
     f.switch.expire(f.now.ms)
     let late: Vec<u64> = []
@@ -334,6 +357,7 @@ priv fn Front.run(mut f: Front) needs { FrontServices } fails { StartError, std.
             f.serving = true
             std.sys.Poll.register_fd(mut f.poller, f.listener[0].borrow(), std.sys.Token { raw: LISTENER }, watch(true, false))?
             std.sys.Net.send(f.keeper, [handover.SERVING])?
+            if f.switch.replicated { f.switch.say(wire.fleet_port(f.cells), "{\"t\":\"applied\"}", f.now.ms) }
         }
     }
 }
@@ -361,7 +385,7 @@ pub fn run(keeper: i32, cells: u64, fetch_ok: bool, connect_ok: bool, replicated
     let f = Front {
         cells, keeper: std.os.from_raw(keeper), listener: Vec.new_linear<std.os.Fd>(), switch: Switch.new(cells, fetch_ok, connect_ok, replicated), fleet: Fleet.new(),
         poller: move std.sys.Poll.open()?, date, processes: Vec.new_linear<Process>(), peers: Vec.new_linear<Peer>(),
-        places: Map.new<u64, u64>(), next_client: FIRST_CLIENT, now, pinged_ms: 0, serving: false,
+        places: Map.new<u64, u64>(), next_client: FIRST_CLIENT, now, pinged_ms: 0, serving: false, rollout: .Idle,
     }
     let failure: Option<StartError> = try {
         f.run()?

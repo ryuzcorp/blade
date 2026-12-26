@@ -35,6 +35,9 @@ priv struct Restart { port: u64, at_ms: u64 }
 priv linear struct Keeper {
     options: Options
     binary: Binary
+    /// Pinned until all shards run it or all are back on the last good app.
+    candidate: Option<Options>
+    changed: Vec<bool>
     /// To `front`.
     link: std.os.Fd
     front: std.sys.IoChild
@@ -80,7 +83,10 @@ priv fn Options.wants(o: Options, port: u64) -> bool {
 
 /// Starts the process at `port`, and gives `front` its link.
 priv fn Keeper.start_process(mut k: Keeper, port: u64) needs { KeeperServices } fails { StartError } {
-    let (link, child) = start(jail_of(k.options, port), k.binary)?
+    let jail = if port < k.options.cells && k.changed[port] && k.candidate is .Some(next) {
+        jail_of(next, port)
+    } else { jail_of(k.options, port) }
+    let (link, child) = start(jail, k.binary)?
     k.running.push_linear(Running { port, child: move child, started_ms: now_ms() })
     let given = try handover.give(k.link, port.to_u8(), link)
     std.sys.Net.close_quiet(move link)
@@ -88,14 +94,17 @@ priv fn Keeper.start_process(mut k: Keeper, port: u64) needs { KeeperServices } 
 }
 
 /// Ends the process at `port`, which `front` has no more use for, and plans its replacement.
-priv fn Keeper.replace_process(mut k: Keeper, port: u64) needs { KeeperServices } fails { StartError } {
+priv fn Keeper.replace_process(mut k: Keeper, port: u64, planned: bool) needs { KeeperServices } fails { StartError } {
     for i in 0..k.running.len() {
         if k.running[i].port != port { continue }
         let r = match move (try k.running.swap_remove(i)) { .Ok(r) => r, .Err(_) => return }
         let Running { child, started_ms, .. } = move r
         std.sys.IoChild.abort(move child)
         let now = now_ms()
-        if now >= started_ms + HEALTHY_MS { k.backoff_ms[port] = MIN_BACKOFF_MS }
+        if planned || now >= started_ms + HEALTHY_MS {
+            k.backoff_ms[port] = MIN_BACKOFF_MS
+            return k.start_process(port)?
+        }
         k.restarts.push(Restart { port, at_ms: now + k.backoff_ms[port] })
         k.backoff_ms[port] = std.num.min(k.backoff_ms[port] * 2, MAX_BACKOFF_MS)
         return
@@ -124,7 +133,10 @@ priv fn Keeper.run(mut k: Keeper, mut poller: std.sys.Poller, signals: view std.
     if std.sys.Signals.poll_fd(signals) is .Some(sfd) {
         std.sys.Poll.register_fd(mut poller, sfd, std.sys.Token { raw: SIGNAL_TOKEN }, std.sys.Interest.of(.Readable))?
     }
-    for port in 0..k.backoff_ms.len() { if k.options.wants(port) { k.start_process(port)? } }
+    let started = k.options.bucket is .None
+    for port in 0..k.backoff_ms.len() {
+        if (started || port >= k.options.cells) && k.options.wants(port) { k.start_process(port)? }
+    }
     let events: Vec<std.sys.PollEvent> = []
     let said = std.bytes.Bytes.new()
     let is_serving = false
@@ -143,7 +155,22 @@ priv fn Keeper.run(mut k: Keeper, mut poller: std.sys.Poller, signals: view std.
             if word == handover.SERVING {
                 if !is_serving { std.sys.Stdio.eprintln("[blade] listening on ${url}") }
                 is_serving = true
-            } else { k.replace_process(word.to_u64())? }
+            } else if word == handover.START_CELLS && !started {
+                k.options = current_app(k.options)?
+                for shard in 0..k.options.cells { k.start_process(shard)? }
+                started = true
+            } else if word == handover.APPLIED || word == handover.REJECTED {
+                let .Some(next) = std.mem.replace(mut k.candidate, .None) else { fail StartError { message: "No deployment in progress" } }
+                if word == handover.APPLIED { k.options = next }
+                for shard in 0..k.options.cells { k.changed[shard] = false }
+            } else if word >= handover.DEPLOY && started && k.options.bucket is .Some(_) {
+                let revert = word >= handover.REVERT
+                let port = (word - if revert { handover.REVERT } else { handover.DEPLOY }).to_u64()
+                if port >= k.options.cells { fail StartError { message: "No such cell" } }
+                if k.candidate is .None { k.candidate = .Some(current_app(k.options)?) }
+                k.changed[port] = !revert
+                k.replace_process(port, true)?
+            } else { k.replace_process(word.to_u64(), false)? }
         }
         said.clear()
     }
@@ -200,7 +227,7 @@ pub fn serve(move o: Options) -> u8 needs { KeeperServices } fails { StartError,
         },
     }
     let k = Keeper {
-        options: o, binary, link: move link, front: move front, running: Vec.new_linear<Running>(), restarts: [],
+        candidate: .None, changed: [false for _ in 0..o.cells], options: o, binary, link: move link, front: move front, running: Vec.new_linear<Running>(), restarts: [],
         backoff_ms: [MIN_BACKOFF_MS for _ in 0..=wire.fleet_port(o.cells)],
     }
     let stopped = StopReason.FrontEnded

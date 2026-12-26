@@ -1,0 +1,24 @@
+namespace blade
+
+test "serve can take the whole app from the bucket" {
+    provide { std.sys.SystemEnv } {
+        let .Some(o) = parse_options(["serve", "--bucket", "s3://test", "--endpoint", "http://localhost"]) else { assert false; return }
+        assert o.app.is_empty()
+        assert o.data == ".blade"
+        let .Some(local) = parse_options(["serve", "app", "--bucket", "s3://test", "--endpoint", "http://localhost"]) else { assert false; return }
+        assert local.app == "app"
+        assert parse_options(["serve", "--port", "8787"]) is .None
+        assert parse_options(["serve", "--service", "dir", "--bucket", "s3://test", "--endpoint", "http://localhost"]) is .None
+    }
+}
+
+test "deploy needs an app and a bucket and takes only its own options" {
+    provide { std.sys.SystemEnv } {
+        let .Some(o) = parse_options(["deploy", "app", "--service", "auth", "--bucket", "s3://test/a", "--endpoint", "http://localhost", "--region", "auto"]) else { assert false; return }
+        assert o.services.len() == 1 && o.services[0].dir == "auth"
+        assert parse_options(["deploy", "app"]) is .None
+        assert parse_options(["deploy", "app", "--bucket", "s3://test"]) is .None
+        assert parse_options(["deploy", "--bucket", "s3://test", "--endpoint", "http://localhost"]) is .None
+        assert parse_options(["deploy", "app", "--cells", "1", "--bucket", "s3://test", "--endpoint", "http://localhost"]) is .None
+    }
+}

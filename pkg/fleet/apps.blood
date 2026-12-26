@@ -1,0 +1,115 @@
+/// A deployment names immutable bytes. The pointer is the last thing written, here and in the bucket.
+namespace fleet
+
+priv const APP_KEY: str = "app.json"
+priv const POLL_MS: u64 = 1500
+
+pub struct Deployment { sha: str, services: u64 }
+
+priv fn Deployment.key(d: Deployment) -> str { "apps/${d.sha}.bundle" }
+
+priv fn Deployment.encode(d: Deployment) -> str { "{\"format\":1,\"sha256\":\"${d.sha}\",\"services\":${d.services}}" }
+
+priv fn Deployment.parse(bytes: [u8]) -> Option<Deployment> {
+    if bytes.len() > 1024 { return .None }
+    let v = (try std.json.Value.parse_bytes(bytes)).ok()?
+    if v.get_view("format")?.as_u64()? != 1 { return .None }
+    let sha = v.get_view("sha256")?.as_str()?
+    let services = v.get_view("services")?.as_u64()?
+    if !wire.valid_object_id(sha) || services > config.MAX_SERVICES { return .None }
+    .Some(Deployment { sha, services })
+}
+
+/// The command has already checked and packed all the Workers.
+pub fn publish(s: Settings, bytes: [u8], services: u64) -> str needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.tasks.Tasks } fails { config.AppError, std.sys.IoError } {
+    let b = bucket.Bucket.new(s.url, s.endpoint, s.zone, s.access_key, s.secret, s.token)
+        ?? fail config.AppError { message: "The bucket's address or its credentials make no sense" }
+    let d = Deployment { sha: bucket.sha256_hex(bytes), services }
+    provide { http.DnsLookup, http.HostLookup.Cached(ADDRESS_NS), http.Client.Reactor(bucket.client_config()) } {
+        try {
+            let _ = b.put(d.key(), bytes, .Any)?
+            let _ = b.put(APP_KEY, d.encode(), .Any)?
+        } catch { bucket.Unavailable { why } => fail config.AppError { message: "Cannot deploy: ${why}" } }
+    }
+    d.sha
+}
+
+priv fn Deployment.point(d: Deployment, dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write("${dir}/next", std.bytes.of_str("${d.sha} ${d.services}"))?
+    std.sys.Fs.rename("${dir}/next", "${dir}/current")?
+}
+
+/// Only this thread writes here. Joining the fleet first empties the directory under the data lock.
+priv fn Deployment.stage(d: Deployment, b: bucket.Bucket, dir: str) needs { FleetServices } fails { bucket.Unavailable, std.sys.IoError, CannotJoin } {
+    let object = b.get(d.key())? ?? fail CannotJoin { why: "Missing ${d.key()}" }
+    let workers = unpack(object.body, d.sha, d.services) ?? fail CannotJoin { why: "Bad app bundle ${d.sha}" }
+    let stage = "${dir}/stage"
+    if std.sys.Fs.exists(stage)? { std.sys.Fs.remove_tree(stage)? }
+    for i in 0..workers.len() {
+        let root = if i == 0 { "${stage}/app" } else { "${stage}/services/${i - 1}" }
+        for file in workers[i].files.keys() {
+            let path = "${root}/${file}"
+            std.sys.Fs.make_dir_all(std.path.parent(path) ?? root)?
+            let .Some(contents) = workers[i].files.get_view(file) else { fail CannotJoin { why: "Missing ${file}" } }
+            std.sys.Fs.write(path, contents.clone())?
+        }
+    }
+    let target = "${dir}/${d.sha}"
+    if std.sys.Fs.exists(target)? { std.sys.Fs.remove_tree(target)? }
+    std.sys.Fs.rename(stage, target)?
+    d.point(dir)?
+}
+
+priv fn advertised(b: bucket.Bucket) -> Option<Deployment> needs { FleetServices } fails { bucket.Unavailable, CannotJoin } {
+    let .Some(o) = b.get(APP_KEY)? else { return .None }
+    .Some(Deployment.parse(o.body) ?? fail CannotJoin { why: "Bad app.json in the bucket" })
+}
+
+pub fn initial_app(b: bucket.Bucket, data: str, local: bool) -> Option<Deployment> needs { FleetServices } fails { bucket.Unavailable, std.sys.IoError, CannotJoin } {
+    let .Some(d) = advertised(b)? else {
+        if !local { fail CannotJoin { why: "No app.json in the bucket. Run blade deploy first" } }
+        return .None
+    }
+    d.stage(b, "${data}/apps")?
+    .Some(d)
+}
+
+priv fn retire(path: str) needs { std.sys.Fs, std.sys.Stdio } {
+    try { std.sys.Fs.remove_tree(path)? } catch { _ => std.sys.Stdio.eprintln("[blade] cannot remove ${path}") }
+}
+
+/// One change at a time. Until every cell has started, keep the old directory for a rollback.
+/// A slow download must never delay lease renewal.
+pub fn Fleet.watch_app(f: Fleet) needs { FleetServices } {
+    if !(f.applied.recv() ?? false) { return }
+    let active = f.initial.clone()
+    let refused = ""
+    let dir = "${f.data}/apps"
+    while true {
+        pause(POLL_MS)
+        let next = try {
+            let .Some(d) = advertised(f.bucket)? else { continue }
+            if active is .Some(a) && a.sha == d.sha { refused = ""; continue }
+            if refused == d.sha { continue }
+            d.stage(f.bucket, dir)?
+            Option<Deployment>.Some(d)
+        } catch {
+            bucket.Unavailable { .. } => .None,
+            CannotJoin { why } => { std.sys.Stdio.eprintln("[blade] ${why}"); .None },
+            std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("[blade] cannot stage ${path}"); .None },
+        }
+        let .Some(d) = next else { continue }
+        f.send("{\"t\":\"deployed\",\"sha256\":\"${d.sha}\"}")
+        if f.applied.recv() ?? false {
+            if active is .Some(a) { retire("${dir}/${a.sha}") }
+            active = .Some(d)
+            refused = ""
+        } else {
+            refused = d.sha.clone()
+            try {
+                if active is .Some(a) { a.point(dir)? } else { std.sys.Fs.remove_tree("${dir}/current")? }
+                retire("${dir}/${d.sha}")
+            } catch { std.sys.IoError { path, .. } => std.sys.Stdio.eprintln("[blade] cannot restore ${path}") }
+        }
+    }
+}

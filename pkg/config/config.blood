@@ -76,13 +76,19 @@ priv fn services() -> Vec<Service> {
 
 /// The app's config. Of two files Wrangler takes `wrangler.json` too.
 pub fn read_file(dir: str) -> std.json.Value needs { std.sys.Fs } fails { AppError } {
-    let path = std.path.join(dir, "wrangler.json")
-    let other = std.path.join(dir, "wrangler.jsonc")
-    if !(std.sys.Fs.exists(path) ?? false) && (std.sys.Fs.exists(other) ?? false) { path = other }
+    let file = config_file(dir)
+    let path = std.path.join(dir, file)
+    regular(dir, file, MAX_APP_BYTES)?
     try { std.json.Value.parse(strip_jsonc(read_text(path)?)?)? } catch {
         std.json.Bad { .. } => fail refused("not valid JSON")
         AppError { message } => fail AppError { message }
     }
+}
+
+pub fn config_file(dir: str) -> str needs { std.sys.Fs } {
+    let path = std.path.join(dir, "wrangler.json")
+    let other = std.path.join(dir, "wrangler.jsonc")
+    if !(std.sys.Fs.exists(path) ?? false) && (std.sys.Fs.exists(other) ?? false) { "wrangler.jsonc" } else { "wrangler.json" }
 }
 
 priv fn read_text(path: str) -> str needs { std.sys.Fs } fails { AppError } {

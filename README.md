@@ -37,11 +37,14 @@ blade serve examples/counter             # http://127.0.0.1:8787
 curl localhost:8787/increment
 ```
 
+With `--bucket` you can leave out the directory. Give the bucket its app first with
+[`blade deploy`](#more-than-one-machine).
+
 | Option | Default | |
 |---|---|---|
 | `--port N` | 8787 | |
 | `--host ADDR` | 127.0.0.1 | The IPv4 address to serve on |
-| `--data DIR` | `APP/.blade` | |
+| `--data DIR` | `APP/.blade` | Without a local app, `.blade` in the current directory |
 | `--cells N` | 4 | Processes that run the app, 1 to 16. May change between runs |
 | `--max-object-bytes N` | 10 GiB | What one object may keep. Then its writes fail with `SQLITE_FULL` |
 | `--max-data-bytes N` | 50 GiB | What all objects may keep, each cell an equal part of it |
@@ -72,7 +75,7 @@ know stops the start with its name:
 
 ## Packages
 
-If the app has [esbuild](https://esbuild.github.io), BLADE bundles the app with it on every start, so packages work as
+If the app has [esbuild](https://esbuild.github.io), BLADE bundles it on every local start and on `blade deploy`, so packages work as
 they do with Wrangler:
 
 ```sh
@@ -91,13 +94,24 @@ what it makes and set `"no_bundle": true`. An app that was not bundled can only 
 
 ## More than one machine
 
-Start BLADE on each machine with the same app and the same bucket, on an S3 server that supports conditional writes (tested with RustFS and Cloudflare R2):
+Give the app to a bucket on an S3 server that supports conditional writes (tested with RustFS and Cloudflare R2).
+Then start BLADE on each machine with that bucket and its own address.
 
 ```sh
 export AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=...
-blade serve app --host 0.0.0.0 --bucket s3://my-app --endpoint https://ACCOUNT.r2.cloudflarestorage.com \
+blade deploy app --bucket s3://my-app --endpoint https://ACCOUNT.r2.cloudflarestorage.com
+blade serve --host 0.0.0.0 --bucket s3://my-app --endpoint https://ACCOUNT.r2.cloudflarestorage.com \
   --advertise 10.0.0.1:8788
 ```
+
+Run `blade deploy` again to change the app everywhere. Give it each `--service DIR` too. It takes the same
+`--region` and bucket prefix as `serve`. The app and up to 32 services together may have 1024 files and take 16 MiB.
+Only the configs and the files the Workers import go to the bucket. Anyone who can write there can change the program.
+
+With `blade serve app --bucket ...` the local app runs until the bucket has one. Each node changes one cell at a time.
+Old and new code can call each other meanwhile. Keep their calls and what they write compatible. WebSockets of a cell
+that ends close with 1012. A cell has ten seconds to finish its work. If the new app cannot start, the node
+goes back to the last one. Deploy that one again before starting more nodes.
 
 Any node answers any request. It works as [Cello](https://github.com/ryuzcorp/cello) does with a bucket:
 
@@ -115,8 +129,8 @@ connection (X25519, AES-256-GCM). Nobody has audited Blood's cryptography, so us
 as well. All nodes of a fleet run the same version of BLADE.
 
 What Cello has and this has not: confirming a write once other nodes have it, which is faster than a bucket; moving
-objects to spread the load; loading a large database page by page (here it is downloaded whole, on the first request
-after a move); and deploying the app through the bucket.
+objects to spread the load; and loading a large database page by page (here it is downloaded whole, on the first request
+after a move).
 
 ## How it works
 
@@ -128,7 +142,7 @@ after a move); and deploying the app through the bucket.
 - **Cell processes:** no network, 2 GB of address space, and only the app and the data of its own objects. A cell holds
   one VM for the worker and one per object, and owns its share of the objects. A full object still reads and deletes.
 - **Egress process:** the outbound connections, only if a host is allowed. It can't see the app or its data.
-- **Fleet process:** only with a bucket. It has the credentials, and sees neither the app nor any program.
+- **Fleet process:** only with a bucket. It has the credentials and copies the app from the bucket. It runs no program code.
 - **Storage:** one SQLite file per object. What an event writes until its next `await` is one transaction, committed
   before any answer or call leaves. An event stopped by a limit leaves nothing it had not committed.
 - **Events interleave** at every `await`, as on Cloudflare. `blockConcurrencyWhile` holds the others back.
