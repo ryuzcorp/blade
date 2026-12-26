@@ -49,6 +49,7 @@ export default {
     if (runs === 1) throw new Error("the first run fails");
   },
   async fetch(request, env) {
+    if (new URL(request.url).pathname === "/service-cron") return new Response(await env.SHARED.get("trigger"));
     return Response.json(new URL(request.url).pathname === "/runs" ? await env.RUNS.getByName("runs").all() : checks());
   },
 };

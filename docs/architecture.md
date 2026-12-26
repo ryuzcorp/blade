@@ -68,6 +68,10 @@ Every cell also has a worker VM, and one for each `--service`. `front` hands the
 service shares the process of the app, as it does on Cloudflare, but not the VM: it has its own globals, `env` and
 classes. KV, D1 and R2 with the same id are the same store in both.
 
+In a Durable Object binding, `script_name` names the Worker that exports the class. It need have no binding for it
+itself. Two Workers cannot own classes of the same name. Neither the name on disk nor a request for the object
+says which Worker it belongs to.
+
 ## Turns
 
 A cell is single-threaded and runs one **turn** at a time: it delivers one message to one VM and lets every microtask
@@ -154,6 +158,10 @@ build and app that wrote it.
 KV namespaces, D1 databases, R2 buckets, queues and cron triggers are Durable Objects too, with classes like `$KV` that
 an app cannot name. They run in the same cells under the same limits, but from a program of their own
 (`js/system/`), which holds no code of the app. The value in `env` is a client that calls them.
+
+One `$Cron` keeps the next run for all Workers. With each trigger it keeps which Worker to call, so two Workers
+can have the same trigger and one can retry while the other is done. A queue has at most one consumer among all
+Workers. Its `$Queue` calls that Worker, whoever sent the messages.
 
 A value or object that KV and R2 keep is a **blob**: its bytes in rows, written as they arrive. The name points to a
 blob only once it is whole, in the turn that finishes it, so a crash or a broken upload never shows half a value. Blobs
@@ -256,14 +264,18 @@ The sender of a `req` picks `id`, unique among its own unanswered requests on th
 its own numbers. `front` gives a request it passes on an id of its own.
 
 `to` is `"worker"`, `"service:<name>"`, `"net"` or `{cls, obj, name}`: the class, the hex id, and the name the id was
-made from or `null`.
+made from or `null`. A call through `ctx.exports` goes to the Worker of the calling VM, also from one of its objects.
+
+A request to a Worker may carry `props`, encoded as for RPC. The binding takes a copy when it is made, and every
+call gets a fresh copy as `ctx.props`, or an empty object without it.
 
 | `kind` | `req` fields | `res` fields |
 |---|---|---|
 | `http` | `url`, `method`, `headers`: `[[name, value]]`, `body`, optional `entrypoint` | `status`, `headers`, `body`, `ws` with status 101 |
 | `rpc` | `method`, optional `entrypoint`; payload: the encoded argument list, or `body` when it is over 1 MiB | the encoded value, likewise |
 | `scheduled` | optional `entrypoint`; payload: `[cron, scheduledTime]` | `undefined` |
-| `event` | `method`: `"queue"` or `"scheduled"`; payload as for `rpc`. Only to `"worker"`, only from a built-in class | as for `rpc` |
+| `queue` | optional `entrypoint`, payload `[queue, messages]` from a service binding | the handler's acknowledgements and retries |
+| `event` | `method`: `"queue"` or `"scheduled"`; payload as for `rpc`. Only from `$Queue` or `$Cron`, to `"worker"` or `"service:<name>"` | as for `rpc` |
 
 ### Bodies and streams
 

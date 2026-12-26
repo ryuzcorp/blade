@@ -61,6 +61,15 @@ export default {
     const { promise, resolve } = Promise.withResolvers();
     harness();
     setup({ explicit_timeout: true });
+    // The harness runs every promise test in a row of microtasks. On a retry of a long file,
+    // give the next test a turn of its own. Each test still has the same limit.
+    if (env.YIELD_BETWEEN_TESTS) {
+      const register = globalThis.promise_test;
+      globalThis.promise_test = (fn, ...rest) => register(function (t) {
+        t.add_cleanup(() => scheduler.wait(0));
+        return fn.call(this, t);
+      }, ...rest);
+    }
     add_completion_callback((tests, status) => {
       resolve({ harness: status.status ? status.message ?? "timeout" : undefined, tests: tests.map((t) => [t.name, t.status, t.message]) });
     });
@@ -100,13 +109,15 @@ const work = mkdtempSync(join(tmpdir(), "wpt-"));
 process.on("exit", () => rmSync(work, { recursive: true, force: true }));
 
 /** What the harness says of one test, in a blade of its own. */
-const run = async (path, variant, code, number) => {
+const run = async (path, variant, code, number, retry) => {
   const app = join(work, String(number));
   mkdirSync(app);
   writeFileSync(join(app, "worker.js"), worker);
   writeFileSync(join(app, "harness.js"), harness);
   writeFileSync(join(app, "test.js"), bundle(path, code));
-  writeFileSync(join(app, "wrangler.json"), JSON.stringify({ main: "worker.js", compatibility_date: "2026-01-01", vars: { LOCATION: `${origin}/${path.replace(/\.js$/, ".worker.html")}${variant}` } }));
+  const vars = { LOCATION: `${origin}/${path.replace(/\.js$/, ".worker.html")}${variant}` };
+  if (retry && metas(code, "timeout").includes("long")) vars.YIELD_BETWEEN_TESTS = true;
+  writeFileSync(join(app, "wrangler.json"), JSON.stringify({ main: "worker.js", compatibility_date: "2026-01-01", vars }));
   const child = spawn(binary, ["serve", app, "--port", "0", "--cells", "1", "--data", join(app, "data"), "--allow-fetch", "127.0.0.1"], { stdio: ["ignore", "ignore", "pipe"] });
   let said = "";
   const { promise: base, resolve, reject } = Promise.withResolvers();
@@ -148,7 +159,7 @@ let passed = 0;
 const crowded = [];
 const judge = async (number, isAlone) => {
   const { path, variant, code } = queue[number];
-  const { harness: problem, tests } = await run(path, variant, code, number);
+  const { harness: problem, tests } = await run(path, variant, code, number, isAlone);
   // A turn's second is the clock's, and shorter when all processors are busy.
   if (!isAlone && /exceeded the configured timeoutMs/.test(problem)) { crowded.push(number); return; }
   ran.add(`${path}${variant}`);

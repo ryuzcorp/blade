@@ -4,6 +4,10 @@
 // sequence, `body` an array of chunks sent as a chunked upload.
 
 export const cases = [
+  { name: "services-object", fixture: "services", requests: [{ path: "/object" }, { path: "/object" }] },
+  { name: "services-props", fixture: "services", path: "/props" },
+  { name: "services-queue", fixture: "services", path: "/queue" },
+  { name: "services-loopback", fixture: "services", path: "/loopback" },
   { name: "shape-fetch", fixture: "shape", path: "/fetch" },
   { name: "shape-binary", fixture: "shape", path: "/binary" },
   { name: "shape-streams", fixture: "shape", path: "/streams" },

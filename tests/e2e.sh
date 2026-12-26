@@ -51,7 +51,7 @@ server=
 trap 'crash; kill $server 2>/dev/null; rm -rf "$work"' EXIT
 
 echo "# units"
-check "blood test" "$(BLOOD_NO_VERDICT_CACHE=1 blood test --engine native pkg/wire pkg/egress pkg/ltx pkg/delta pkg/bucket pkg/fleet pkg/config pkg/storage pkg/cell pkg/front pkg/keeper pkg/handover 2>&1 | grep -o 'passed=.*')" "passed=65 failed=0 skipped=0 refused=0"
+check "blood test" "$(BLOOD_NO_VERDICT_CACHE=1 blood test --engine native pkg/wire pkg/egress pkg/ltx pkg/delta pkg/bucket pkg/fleet pkg/config pkg/storage pkg/cell pkg/front pkg/keeper pkg/handover 2>&1 | grep -o 'passed=.*')" "passed=67 failed=0 skipped=0 refused=0"
 
 echo "# config"
 tests/config.sh "$port" || failed=1
@@ -109,9 +109,11 @@ crash
 tests/sql/run.py "$port" 1 10 || failed=1
 
 echo "# services"
-fresh tests/services/main --service tests/services/auth
+fresh tests/services/main --service tests/services/auth --cells 1
 check_app services ""
 check_app "services again" ""
+crash; start tests/services/main --service tests/services/auth
+check "the service object's storage survives a crash" "$(get stored)" '["auth","records",2,{}]'
 
 echo "# npm"
 if [[ -d tests/npm/node_modules ]]; then
@@ -172,10 +174,12 @@ check "wasm: the cells never got stuck" "$(grep -c 'is stuck' "$work/log")" 0
 echo "# cron"
 cp -r tests/cron "$work/cron"
 { cat js/system/schedule.ts; echo 'export { _nextRun, _parseCron };'; } >"$work/cron/schedule.ts"
-fresh "$work/cron"
+fresh "$work/cron" --service tests/services/auth
 check_app cron ""
 for _ in $(seq 70); do [[ $(get runs | jq length) -ge 2 ]] && break; sleep 1; done
 check "a run that fails is made again" "$(get runs)" '[["* * * * *",0],["* * * * *",0]]'
+
+check "the same trigger runs on the service too" "$(get service-cron)" '["auth","* * * * *",0,{}]'
 
 echo "# fetch"
 python3 tests/fetch/server.py 8790 &

@@ -33,6 +33,11 @@ check "an unknown key" 'blade: wrangler.json: "assets" is not supported'
 echo '{ "services": [{ "binding": "S", "service": "missing" }] }' >"$app/wrangler.json"
 check "a missing service" 'blade: wrangler.json binds the service "missing": give its directory with --service'
 
+echo '{ "services": [{ "binding": "S", "service": "other", "props": [] }] }' >"$app/wrangler.json"
+check "service props must be an object" 'blade: wrangler.json: "services[0].props" must be an object'
+echo '{ "durable_objects": { "bindings": [{ "name": "ROOM", "class_name": "Room", "script_name": "" }] } }' >"$app/wrangler.json"
+check "an empty script_name" 'blade: wrangler.json: "durable_objects.bindings[0].script_name" must be a non-empty string'
+
 other=$app/other
 mkdir "$other"
 echo 'export class Room {} export default { fetch() {} };' >"$other/worker.js"
@@ -45,8 +50,17 @@ service() { # name config want
 service "a service without a name" '{}' '--service number 1 needs a "name" in its wrangler.json'
 service "a service with the app's name" '{ "name": "app" }' 'two Workers have the name "app"'
 service "a class in two Workers" "{ \"name\": \"other\", $objects }" 'two Workers have the Durable Object class "Room"'
-service "a service with cron triggers" '{ "name": "other", "triggers": { "crons": ["* * * * *"] } }' 'service "other": only the app itself can have "triggers.crons" and "queues.consumers"'
 service "a service blade cannot run" '{ "name": "other", "assets": {} }' '--service number 1: wrangler.json: "assets" is not supported'
+
+echo '{ "durable_objects": { "bindings": [{ "name": "ROOM", "class_name": "Room", "script_name": "other" }] } }' >"$app/wrangler.json"
+check "an object of a missing service" 'blade: wrangler.json binds the service "other": give its directory with --service'
+echo '{ "name": "other", "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }] }' >"$other/wrangler.json"
+echo 'export default { fetch: () => new Response("ok") };' >"$app/worker.js"
+check "a class bound only by the caller" ok --service "$other"
+echo 'export default {};' >"$other/worker.js"
+service "a missing class in the service" '{ "name": "other" }' 'Error: The main module does not export a Durable Object class Room'
+echo '{ "queues": { "consumers": [{ "queue": "jobs" }] } }' >"$app/wrangler.json"
+service "two consumers of one queue" '{ "name": "other", "queues": { "consumers": [{ "queue": "jobs" }] } }' 'two consumers for the queue "jobs"'
 
 cat >"$app/wrangler.json" <<'EOF'
 { "kv_namespaces": [{ "binding": "KV" }], "d1_databases": [{ "binding": "DB", "database_name": "app" }], "r2_buckets": [{ "binding": "R2" }] }

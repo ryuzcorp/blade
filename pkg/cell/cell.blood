@@ -333,8 +333,12 @@ pub fn Cell.dispatch(mut c: Cell, at: u64, head: std.json.Value, payload: [u8]) 
         return
     }
     if t == "req" {
-        // Only a built-in object delivers queue and cron events to the worker.
-        if head_text(head, "kind") == "event" && !is_system(c.vms[at].cls) { return }
+        // Only the built-in objects deliver events, each its own kind, to any Worker.
+        if head_text(head, "kind") == "event" {
+            let cls = c.vms[at].cls
+            let method = head_text(head, "method")
+            if !(cls == config.QUEUE_CLASS && method == "queue" || cls == config.CRON_CLASS && method == "scheduled") { return }
+        }
         let own = own_number(head_number(head, "id") ?? 0)
         c.vms[at].calls.insert(own)
         c.send_with_body(at, head, link_number(serial, own), payload)
@@ -449,7 +453,9 @@ priv fn Cell.handle_request(mut c: Cell, f: wire.Frame) needs { CellServices } {
             c.open_object(head_text(to, "cls"), head_text(to, "obj"), head_text(to, "name"))
         } else {
             let target = to.as_str() ?? ""
-            if target.starts_with("service:") { c.open_service(target[8..target.len()]) } else { c.open_worker(WORKER) }
+            if target == "worker" { c.open_worker(WORKER) }
+            else if target.starts_with("service:") { c.open_service(target[8..target.len()]) }
+            else { .Err(wire.NO_OBJECT) }
         },
         .None => .Err(wire.NO_OBJECT),
     }

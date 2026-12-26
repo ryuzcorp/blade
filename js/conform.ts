@@ -9,6 +9,10 @@ const checkByteLengthQueuingStrategy: typeof CF.ByteLengthQueuingStrategy = Byte
 const checkCountQueuingStrategy: typeof CF.CountQueuingStrategy = CountQueuingStrategy;
 declare const objectId: DurableObjectId;
 const checkDurableObjectId: CF.DurableObjectId = objectId;
+declare const state: DurableObjectState;
+const checkState: Pick<CF.DurableObjectState, "id" | "props" | "exports" | "waitUntil"> = state;
+declare const context: WorkerContext;
+const checkContext: Pick<CF.ExecutionContext, "props" | "exports" | "waitUntil" | "passThroughOnException"> = context;
 const checkScheduler: typeof CF.scheduler = scheduler;
 const checkSetInterval: typeof CF.setInterval = setInterval;
 const checkSetTimeout: typeof CF.setTimeout = setTimeout;
@@ -16,7 +20,7 @@ const checkStructuredClone: typeof CF.structuredClone = structuredClone;
 
 // Reports the checks as one suite: every line above is used here.
 export const conformance: unknown[] = [
-  checkByteLengthQueuingStrategy, checkCountQueuingStrategy, checkDurableObjectId, checkScheduler,
+  checkByteLengthQueuingStrategy, checkCountQueuingStrategy, checkDurableObjectId, checkState, checkContext, checkScheduler,
   checkSetInterval, checkSetTimeout, checkStructuredClone,
 ];
 
@@ -37,11 +41,12 @@ export const conformance: unknown[] = [
 // DOMException: legacy codes also sit on the prototype, which Cloudflare omits.
 // DurableObject: instances lack fetch (subclasses add it); ctx is BLADE's own.
 // DurableObjectNamespace: no jurisdiction; get takes only DurableObjectId.
-// DurableObjectState: storage lacks exports/props/facets/acceptWebSocket and the rest.
+// DurableObjectState: storage, facets, WebSockets and blockConcurrencyWhile have different types.
 // DurableObjectStub: fetch takes string | Request; no connect; RPC methods are per-class and untyped.
 // ErrorEvent: message/filename/lineno/colno/error are unknown or loosely typed.
 // Event: missing returnValue/srcElement/isTrusted/cancelBubble; composedPath may hold null.
 // EventTarget: not generic over an event map; listeners are loosely typed.
+// ExecutionContext: no mapVirtualHost, tracing or abort.
 // fetch: only http/https string | Request; Cloudflare takes RequestInfo | URL.
 // File: name/lastModified are loosely typed.
 // FixedLengthStream: readable lacks [Symbol.asyncIterator] at the type level; length is unknown.

@@ -77,57 +77,88 @@ priv fn build_of_class(app: App, cls: str) -> str {
     }
 }
 
-/// The program of the Worker in `dir`: the runtime, every module and its config.
-priv fn link_worker(dir: str, options: std.json.Value, json: str, runtime: str) -> (str, Vec<WasmAsset>) needs { std.sys.Fs } fails { config.AppError } {
-    let main = config.main_of(options)
-    let node = config.node_of(options)
-    let (modules, wasms) = link_modules(dir, main, node)?
-    ("${runtime}return __runtime.start(${modules}, ${std.json.encode<str>(main)}, ${json});\n", wasms)
+/// Before linking, another Worker may name a class this one does not bind itself.
+priv struct WorkerSpec {
+    name: str
+    dir: str
+    main: str
+    node: config.Node
+    config: config.Config
 }
 
-priv fn load_worker(dir: str, runtime: str) -> (WorkerProgram, config.Config) needs { std.sys.Fs } fails { config.AppError } {
+priv fn read_worker(dir: str) -> WorkerSpec needs { std.sys.Fs } fails { config.AppError } {
     let options = config.read_file(dir)?
-    let c = config.read(options)?
-    let (source, wasms) = link_worker(dir, options, c.json, runtime)?
-    let own: Vec<str> = [cls.clone() for cls in c.classes if !is_system(cls)]
-    (WorkerProgram { name: config.text_of(options, "name"), source, wasms, classes: own, build: "" }, c)
+    WorkerSpec {
+        name: config.text_of(options, "name"), dir: dir.clone(), main: config.main_of(options),
+        node: config.node_of(options), config: config.read(options)?,
+    }
+}
+
+priv fn resolve_bindings(mut specs: Vec<WorkerSpec>, bound: [config.BoundWorker]) fails { config.AppError } {
+    for b in bound {
+        let at = for i in 0..specs.len() { if specs[i].name == b.name { break i } } else {
+            fail config.AppError { message: "wrangler.json binds the service \"${b.name}\": give its directory with --service" }
+        }
+        if !b.class_name.is_empty() && !specs[at].config.classes.contains(b.class_name) {
+            specs[at].config.classes.push(b.class_name.clone())
+        }
+    }
+}
+
+/// Every class is known now, including those named only in another Worker's config.
+priv fn link_worker(spec: WorkerSpec, runtime: str, to: str) -> WorkerProgram needs { std.sys.Fs } fails { config.AppError } {
+    let own: Vec<str> = [cls.clone() for cls in spec.config.classes if !is_system(cls)]
+    let (modules, wasms) = link_modules(spec.dir, spec.main, spec.node)?
+    let source = "${runtime}return __runtime.start(${modules}, ${std.json.encode<str>(spec.main)}, ${spec.config.json}, ${to}, ${std.json.encode<Vec<str>>(own)});\n"
+    WorkerProgram { name: spec.name.clone(), source, wasms, classes: own, build: "" }
 }
 
 /// Reads the app in `dir`, then the Workers in `service_dirs`.
 priv fn load_app(dir: str, service_dirs: [str]) -> App needs { std.sys.Fs } fails { config.AppError } {
     let runtime = strip_runtime(RUNTIME_JS, "the runtime")?
     let builtin = strip_runtime(SYSTEM_JS, "the built-in objects")?
-    let system = ""
-    let programs: Vec<WorkerProgram> = []
-    let classes: Vec<str> = []
-    let bound: Vec<str> = []
+    let specs: Vec<WorkerSpec> = []
+    let bound: Vec<config.BoundWorker> = []
     for at in 0..service_dirs.len() + 1 {
         let from = if at == 0 { dir } else { service_dirs[at - 1] }
-        let read = try load_worker(from, runtime)
-        let (program, c) = match move read {
-            .Ok(both) => both,
+        let spec = match try read_worker(from) {
+            .Ok(spec) => spec,
             .Err(config.AppError { message }) => fail config.AppError { message: if at == 0 { message } else { "--service number ${at}: ${message}" } },
         }
-        if at == 0 {
-            system = "${builtin}return _startSystem(${c.json});\n"
-        } else {
-            if program.name.is_empty() { fail config.AppError { message: "--service number ${at} needs a \"name\" in its wrangler.json" } }
-            if c.events { fail config.AppError { message: "service \"${program.name}\": only the app itself can have \"triggers.crons\" and \"queues.consumers\"" } }
+        if at != 0 && spec.name.is_empty() { fail config.AppError { message: "--service number ${at} needs a \"name\" in its wrangler.json" } }
+        for other in specs {
+            if other.name == spec.name { fail config.AppError { message: "two Workers have the name \"${spec.name}\"" } }
         }
-        for other in programs {
-            if other.name == program.name { fail config.AppError { message: "two Workers have the name \"${program.name}\"" } }
+        for b in spec.config.services { bound.push(b.clone()) }
+        specs.push(spec)
+    }
+    resolve_bindings(mut specs, bound)?
+    let programs: Vec<WorkerProgram> = []
+    let classes: Vec<str> = []
+    let queues: Vec<str> = []
+    let consumers: Vec<str> = []
+    let crons: Vec<str> = []
+    for at in 0..specs.len() {
+        let spec = specs[at]
+        let to = std.json.encode<str>(if at == 0 { "worker" } else { "service:${spec.name}" })
+        for consumer in spec.config.consumers {
+            let queue = config.text_of(consumer, "queue")
+            if queues.contains(queue) { fail config.AppError { message: "two consumers for the queue \"${queue}\"" } }
+            queues.push(queue)
+            consumers.push("{\"to\":${to},\"consumer\":${consumer.encode()}}")
         }
-        for cls in c.classes {
+        for cron in spec.config.crons { crons.push("{\"to\":${to},\"cron\":${cron.encode()}}") }
+        for cls in spec.config.classes {
             if !classes.contains(cls) { classes.push(cls.clone()) }
             else if !is_system(cls) { fail config.AppError { message: "two Workers have the Durable Object class \"${cls}\"" } }
         }
-        for name in c.services { bound.push(name.clone()) }
+        let program = match try link_worker(spec, runtime, to) {
+            .Ok(program) => program,
+            .Err(config.AppError { message }) => fail config.AppError { message: if at == 0 { message } else { "--service number ${at}: ${message}" } },
+        }
         programs.push(program)
     }
-    for name in bound {
-        let found = for p in programs { if p.name == name { break true } } else { false }
-        if !found { fail config.AppError { message: "wrangler.json binds the service \"${name}\": give its directory with --service" } }
-    }
+    let system = "${builtin}return _startSystem({consumers:[${std.text.join(consumers, ",")}],crons:[${std.text.join(crons, ",")}]});\n"
     for i in 0..programs.len() {
         let h = std.crypto.Sha256.new()
         h.update("${HOST_BUILD}\n${ENGINE_PIN}\n${intl.DATA_PIN}\n${programs[i].source}${system}")

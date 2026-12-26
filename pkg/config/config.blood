@@ -9,9 +9,17 @@ pub struct AppError { message: str }
 pub const QUEUE_CLASS: str = "$$Queue"
 pub const CRON_CLASS: str = "$$Cron"
 
-/// What the config says beside the program: `{bindings, consumers, crons}` as JSON, where a binding
-/// is `{type, name, value}`. `services` are the other Workers it binds, `events` whether it takes queues or cron.
-pub struct Config { json: str, classes: Vec<str>, services: Vec<str>, events: bool }
+/// Another Worker the program needs, and the class it must export for an object binding.
+pub struct BoundWorker { name: str, class_name: str }
+
+/// `json` goes to this Worker alone. The built-in objects take events from all the Workers.
+pub struct Config {
+    json: str
+    classes: Vec<str>
+    services: Vec<BoundWorker>
+    consumers: Vec<std.json.Value>
+    crons: Vec<std.json.Value>
+}
 
 /// What BLADE reads at the top level.
 priv const TOP_LEVEL: [str; 13] = [
@@ -285,8 +293,6 @@ priv fn binding_json(type_name: str, name: str, value: std.json.Value) -> str {
     "{\"type\":\"${type_name}\",\"name\":${std.json.encode<str>(name)},\"value\":${value.encode()}}"
 }
 
-priv fn json_list(items: [std.json.Value]) -> str { "[${std.text.join([v.encode() for v in items], ",")}]" }
-
 /// `b` with what it binds in the field `service.target`.
 priv fn with_target(b: std.json.Value, service: Service) -> std.json.Value {
     if !text_of(b, service.target).is_empty() { return b.clone() }
@@ -309,7 +315,7 @@ pub fn read(config: std.json.Value) -> Config fails { AppError } {
     let own_name = text_of(config, "name")
     let bindings: Vec<str> = []
     let classes: Vec<str> = []
-    let service_names: Vec<str> = []
+    let bound: Vec<BoundWorker> = []
     match config.get_view("vars") {
         .None => (),
         .Some(.Object { keys, values }) => { for i in 0..keys.len() { bindings.push(binding_json("var", keys[i], values[i])) } },
@@ -317,13 +323,26 @@ pub fn read(config: std.json.Value) -> Config fails { AppError } {
     }
     let objects = list_of(config, "durable_objects", "bindings")?
     for i in 0..objects.len() {
-        // `script_name` would be another Worker's object.
-        check_fields(objects[i], "durable_objects.bindings[${i}]", ["name", "class_name"])?
+        check_fields(objects[i], "durable_objects.bindings[${i}]", ["name", "class_name", "script_name"])?
         let name = text_of(objects[i], "name")
         let class_name = text_of(objects[i], "class_name")
         if name.is_empty() || !is_identifier(class_name) { fail AppError { message: "A Durable Object binding needs a name and a class_name" } }
-        bindings.push(binding_json("object", name, objects[i]))
-        classes.push(class_name)
+        let script = text_of(objects[i], "script_name")
+        if objects[i].get_view("script_name") is .Some(_) && script.is_empty() {
+            fail refused("\"durable_objects.bindings[${i}].script_name\" must be a non-empty string")
+        }
+        let external = if script == own_name { "" } else { script }
+        if external.is_empty() {
+            if !classes.contains(class_name) { classes.push(class_name.clone()) }
+        } else {
+            bound.push(BoundWorker { name: external.clone(), class_name: class_name.clone() })
+        }
+        let val = std.json.object()
+        val.keys.push("class_name")
+        val.values.push(.Str { value: class_name })
+        val.keys.push("script_name")
+        val.values.push(.Str { value: external })
+        bindings.push(binding_json("object", name, val.finish()))
     }
     for service in services() {
         let found = list_of(config, service.section, service.list)?
@@ -340,7 +359,7 @@ pub fn read(config: std.json.Value) -> Config fails { AppError } {
     }
     let bound_services = list_of(config, "", "services")?
     for i in 0..bound_services.len() {
-        check_fields(bound_services[i], "services[${i}]", ["binding", "service", "entrypoint", "remote"])?
+        check_fields(bound_services[i], "services[${i}]", ["binding", "service", "entrypoint", "props", "remote"])?
         let name = text_of(bound_services[i], "binding")
         let target = text_of(bound_services[i], "service")
         if name.is_empty() { fail refused("every entry of services needs a binding") }
@@ -354,17 +373,27 @@ pub fn read(config: std.json.Value) -> Config fails { AppError } {
             },
         }
         let external = if !own_name.is_empty() && target == own_name { "" } else { target }
-        if !external.is_empty() && !service_names.contains(external) { service_names.push(external.clone()) }
+        if !external.is_empty() { bound.push(BoundWorker { name: external.clone(), class_name: "" }) }
+        let props = match bound_services[i].get_view("props") {
+            .None => std.json.object().finish(),
+            .Some(v) => {
+                if !v.is_object() { fail refused("\"services[${i}].props\" must be an object") }
+                v.to_owned()
+            },
+        }
         let val = std.json.object()
         val.keys.push("service")
         val.values.push(.Str { value: external })
         val.keys.push("entrypoint")
         val.values.push(.Str { value: entrypoint })
+        val.keys.push("props")
+        val.values.push(props)
         bindings.push(binding_json("service", name, val.finish()))
     }
     let consumers = list_of(config, "queues", "consumers")?
     for i in 0..consumers.len() {
         check_fields(consumers[i], "queues.consumers[${i}]", CONSUMER)?
+        if text_of(consumers[i], "queue").is_empty() { fail refused("every entry of consumers needs a queue") }
         if consumers[i].get_view("type") is .Some(t) && t.as_str() != .Some("worker") { fail refused("\"queues.consumers[${i}].type\" is not supported") }
     }
     if !consumers.is_empty() && !classes.contains(QUEUE_CLASS) { classes.push(QUEUE_CLASS.clone()) }
@@ -380,8 +409,8 @@ pub fn read(config: std.json.Value) -> Config fails { AppError } {
     }
     let date_val = text_of(config, "compatibility_date")
     let date_json = if date_val.is_empty() { "" } else { ",\"date\":${std.json.encode<str>(date_val)}" }
-    let json = "{\"bindings\":[${std.text.join(bindings, ",")}],\"consumers\":${json_list(consumers)},\"crons\":${json_list(crons)}${flags_json}${date_json}${node_json(config)}}"
-    Config { json, classes, services: service_names, events: !consumers.is_empty() || !crons.is_empty() }
+    let json = "{\"bindings\":[${std.text.join(bindings, ",")}]${flags_json}${date_json}${node_json(config)}}"
+    Config { json, classes, services: bound, consumers, crons }
 }
 
 priv fn is_letter(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }

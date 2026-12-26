@@ -435,7 +435,8 @@ async function bootWorkerd(dir) {
       "--control-fd", "3",
       "--experimental",
     ],
-    { cwd: dir, stdio: ["ignore", "ignore", "pipe", "pipe"] },
+    // A Worker sees UTC. Otherwise workerd formats dates in the host's time zone.
+    { cwd: dir, env: { ...process.env, TZ: "UTC" }, stdio: ["ignore", "ignore", "pipe", "pipe"] },
   );
   let stderr = "";
   child.stderr.setEncoding("utf8").on("data", (chunk) => (stderr += chunk));
@@ -471,7 +472,8 @@ async function bootBlade(dir) {
   const child = spawn(
     bladeBin,
     ["serve", dir, "--port", "0", "--data", join(dir, ".blade-data"), "--cells", "1",
-      "--allow-fetch", "127.0.0.1", "--allow-fetch", "localhost"],
+      "--allow-fetch", "127.0.0.1", "--allow-fetch", "localhost",
+      ...(existsSync(join(dir, "service/wrangler.json")) ? ["--service", join(dir, "service")] : [])],
     { cwd: dir, env, stdio: ["ignore", "ignore", "pipe"] },
   );
   let stderr = "";

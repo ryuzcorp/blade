@@ -416,7 +416,7 @@ class Response extends Body {
 _setTag(Response.prototype, "Response");
 
 // Sends `request` and resolves to the Response. `to` is where the frame goes.
-const _fetch = async (to: RpcTarget | string, request: Request, entrypoint?: string): Promise<Response> => {
+const _fetch = async (to: RpcTarget | string, request: Request, service?: ServiceOptions): Promise<Response> => {
   const s = _reqStateOf(request);
   const { url, method, redirect, signal } = s;
   const bs = _bodyStateOf(request);
@@ -426,8 +426,7 @@ const _fetch = async (to: RpcTarget | string, request: Request, entrypoint?: str
   const body = _takeBody(request);
   signal?.throwIfAborted();
   const sent = _call((id) => {
-    const head: FrameHead = { t: "req", id, to, kind: "http", url, method, redirect, headers: [...s.headers] };
-    if (entrypoint) head.entrypoint = entrypoint;
+    const head: FrameHead = { t: "req", id, to, kind: "http", url, method, redirect, headers: [...s.headers], ...service };
     _sendBody(head, body);
   });
   try {

@@ -73,8 +73,22 @@ interface QueueMessage {
   type: unknown;
   body: string;
 }
-const _queueDecide = new WeakMap<object, (outcome: unknown) => void>();
-const _queueDecideAll = new WeakMap<object, (outcome: unknown) => void>();
+// A direct call through a service binding has no queue to store the messages in.
+const _queueArgs = (name: unknown, messages: unknown): [string, QueueMessage[]] => {
+  if (typeof name !== "string") throw new TypeError("Failed to execute 'queue' on 'Fetcher': parameter 1 is not of type 'string'.");
+  if (!Array.isArray(messages)) throw new TypeError("Failed to execute 'queue' on 'Fetcher': parameter 2 is not of type 'Array'.");
+  return [name, messages.map(({ id, timestamp, attempts, body }) => {
+    const sent = timestamp instanceof Date ? timestamp.getTime() : timestamp;
+    if (typeof sent !== "number") throw new TypeError("Incorrect type for the 'timestamp' field on 'ServiceBindingQueueMessage': the provided value is not of type 'date'.");
+    if (!Number.isInteger(attempts)) throw new TypeError("The value cannot be converted because it is not an integer.");
+    if (body === undefined) throw new TypeError("Expected one of body or serializedBody for each message");
+    return { id: String(id), sent, attempts, type: "v8", body: _encode(body) };
+  })];
+};
+
+type QueueDecision = number | null;
+const _queueDecide = new WeakMap<object, (outcome: QueueDecision) => void>();
+const _queueDecideAll = new WeakMap<object, (outcome: QueueDecision) => void>();
 const _queueDelayOf = (options?: QueueSendOptions): number => options?.delaySeconds === undefined ? -1 : _delaySeconds(options.delaySeconds);
 
 class _QueueMessage {
@@ -82,7 +96,7 @@ class _QueueMessage {
   declare timestamp: Date;
   declare attempts: unknown;
   declare body: unknown;
-  constructor(message: QueueMessage, decide: (outcome: unknown) => void) {
+  constructor(message: QueueMessage, decide: (outcome: QueueDecision) => void) {
     this.id = message.id;
     this.timestamp = new Date(message.sent);
     this.attempts = message.attempts;
@@ -97,7 +111,7 @@ class _QueueBatch {
   declare queue: unknown;
   declare messages: _QueueMessage[];
   declare metadata: { metrics: { backlogCount: number; backlogBytes: number; oldestMessageTimestamp: Date } };
-  constructor(queue: unknown, messages: _QueueMessage[], decideAll: (outcome: unknown) => void) {
+  constructor(queue: unknown, messages: _QueueMessage[], decideAll: (outcome: QueueDecision) => void) {
     this.queue = queue;
     this.messages = messages;
     const oldest = messages.length > 0 ? messages[0].timestamp : new Date(0);
@@ -108,26 +122,41 @@ class _QueueBatch {
   retryAll(options?: QueueSendOptions): void { _queueDecideAll.get(this)?.(_queueDelayOf(options)); }
 }
 
-// Answers with what to do about each message, in order: null when it is done with, or the delay
-// before the next attempt, -1 for the consumer's own.
-_WORKER_EVENTS.queue = async (target?: unknown, queue?: unknown, sent?: unknown): Promise<unknown> => {
-  if (typeof (target as { queue?: unknown })?.queue !== "function") throw new Error("The main module has no queue handler");
-  // The first decision about a message stands; one with none follows the handler's outcome.
-  const outcomes: unknown[] = (sent as QueueMessage[]).map(() => undefined);
-  const decide = (i: number, outcome: unknown): void => { if (outcomes[i] === undefined) outcomes[i] = outcome; };
-  const messages = (sent as QueueMessage[]).map((message, i) => new _QueueMessage(message, (outcome) => { decide(i, outcome); }));
-  const batch = new _QueueBatch(queue, messages, (outcome) => {
-    for (let i = 0; i < outcomes.length; i++) decide(i, outcome);
-  });
+// The first decision about a message stands. One with none follows the handler's outcome.
+const _deliverQueue = async (target: WorkerHandlers | null | undefined, ctx: WorkerContext, queue: unknown, sent: QueueMessage[]) => {
+  if (typeof target?.queue !== "function") throw new Error("The main module has no queue handler");
+  const decisions: (QueueDecision | undefined)[] = sent.map(() => undefined);
+  let all: QueueDecision | undefined;
+  const messages = sent.map((message, i) => new _QueueMessage(message, (outcome) => {
+    if (all === undefined && decisions[i] === undefined) decisions[i] = outcome;
+  }));
+  const batch = new _QueueBatch(queue, messages, (outcome) => { if (all === undefined) all = outcome; });
   const waiting: unknown[] = [];
-  const ctx = { ..._workerContext, waitUntil(work: unknown): void { waiting.push(work); } };
-  let outcome: number | null = null;
+  ctx.waitUntil = (work) => { waiting.push(work); };
+  let failed = false;
   try {
-    await (target as { queue: (batch: _QueueBatch, env: Env, ctx: WorkerContext) => unknown }).queue(batch, _env, ctx);
+    await target.queue(batch, _env, ctx);
     await Promise.all(waiting);
   } catch (e) {
     console.error("Uncaught in queue", e);
-    outcome = -1;
+    failed = true;
   }
-  return outcomes.map((decided) => decided === undefined ? outcome : decided);
+  return { decisions, all, failed };
+};
+
+// The built-in queue needs one delay per message, null when done and -1 for its own delay.
+_WORKER_EVENTS.queue = async (target, ctx, queue, sent) => {
+  const { decisions, all, failed } = await _deliverQueue(target, ctx, queue, sent as QueueMessage[]);
+  const fallback = all === undefined ? (failed ? -1 : null) : all;
+  return decisions.map((decision) => decision === undefined ? fallback : decision);
+};
+
+// A service binding reports the decisions the handler made, including those for the whole batch.
+const _serviceQueue = async (target: WorkerHandlers | null | undefined, ctx: WorkerContext, queue: string, sent: QueueMessage[]) => {
+  const { decisions, all, failed } = await _deliverQueue(target, ctx, queue, sent);
+  const delay = (n: number) => n < 0 ? {} : { delaySeconds: n };
+  const retryBatch = typeof all === "number" ? { retry: true, ...delay(all) } : { retry: false };
+  const explicitAcks = sent.filter((_, i) => decisions[i] === null).map((message) => message.id);
+  const retryMessages = decisions.flatMap((n, i) => typeof n === "number" ? [{ msgId: sent[i].id, ...delay(n) }] : []);
+  return { outcome: failed ? "exception" : "ok", ackAll: all === null, retryBatch, explicitAcks, retryMessages };
 };

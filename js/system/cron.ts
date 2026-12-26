@@ -8,7 +8,7 @@ const _RERUN_MS = 60000;
 /// A planned cron run: when, which triggers, and how many tries it took.
 interface CronRun {
   at: number;
-  crons: string[];
+  crons: CronTrigger[];
   tries: number;
 }
 _SYSTEM.$Cron = class $Cron extends DurableObject {
@@ -17,17 +17,17 @@ _SYSTEM.$Cron = class $Cron extends DurableObject {
     // The triggers may have changed since the run was planned.
     ctx.blockConcurrencyWhile(async (): Promise<void> => {
       const planned = ctx.storage.kv.get("run") as { triggers?: unknown } | null;
-      if (planned?.triggers !== JSON.stringify((_config as AppConfig).crons) || await ctx.storage.getAlarm() === null) await this._plan();
+      if (planned?.triggers !== JSON.stringify(_config.crons) || await ctx.storage.getAlarm() === null) await this._plan();
     });
   }
 
   async _plan(): Promise<void> {
     const { storage } = this.ctx;
     const now = Date.now();
-    const next = (_config as AppConfig).crons.map((cron) => ({ cron, at: _nextRun(_parseCron(cron), now) }));
+    const next = _config.crons.map((trigger) => ({ trigger, at: _nextRun(_parseCron(trigger.cron), now) }));
     if (next.length === 0) return await storage.deleteAlarm();
     const at = Math.min(...next.map((run) => run.at as number));
-    storage.kv.put("run", { at, crons: next.filter((run) => run.at === at).map((run) => run.cron), tries: 0, triggers: JSON.stringify((_config as AppConfig).crons) });
+    storage.kv.put("run", { at, crons: next.filter((run) => run.at === at).map((run) => run.trigger), tries: 0, triggers: JSON.stringify(_config.crons) });
     await storage.setAlarm(at);
   }
 
@@ -38,7 +38,7 @@ _SYSTEM.$Cron = class $Cron extends DurableObject {
     run.tries++;
     storage.kv.put("run", run);
     await storage.setAlarm(Date.now() + _RERUN_MS);
-    const over = await Promise.all(run.crons.map((cron) => _callWorker("scheduled", cron, run.at).catch((e) => {
+    const over = await Promise.all(run.crons.map(({ to, cron }) => _callWorker(to, "scheduled", cron, run.at).catch((e) => {
       console.error("The cron trigger " + cron + " could not be run", e);
       return false;
     })));
