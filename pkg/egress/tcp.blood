@@ -404,7 +404,9 @@ pub fn Reactor.send_tx_credit(mut r: Reactor, e: Egress, idx: u64, bytes: u64) n
 
 priv fn Reactor.maybe_finish_conn(mut r: Reactor, e: Egress, idx: u64) -> bool needs { std.sys.Clock, std.sys.Net, std.sys.Poll } {
     let c = r.conns[idx]
-    if c.database && c.peer_eof { r.remove_conn(e, idx); return true }
+    // Only pooled Postgres may skip the drain: its buffers are always empty here, while a MySQL
+    // tunnel whose backend FINs while the client is credit-blocked still holds tail bytes.
+    if c.database && c.pg is .Some(_) && c.peer_eof { r.remove_conn(e, idx); return true }
     let tx_done = (c.tx_ended && c.tx_pending() == 0 && c.post_tx.is_empty()) || c.tx_cancelled
     let rx_done = (c.rx_ended || c.rx_cancelled) && c.rx_len() == 0
     if tx_done && rx_done {
