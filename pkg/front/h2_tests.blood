@@ -177,9 +177,14 @@ test "GOAWAY accepts no new streams but drains the upload and a window-blocked r
     c.go_away(2)
     assert std.enc.hex_str(c.output.view_of()) == "0000080700000000000000000300000000"
     c.sent(c.output.len(), 2)
-    let _ = peer.open_stream(request_fields(), true, mut c.input)?
+    let refused = peer.open_stream(request_fields(), true, mut c.input)?
     peer.send_data(id, "tail", true, mut c.input)?
     c.advance(h2_now())
+    // Drain mode dispatches nothing for the new stream: silent swallow would pass the
+    // pops below too, so pin the refusal explicitly.
+    for i in 0..c.frames.len() {
+        if c.frames.get(i) is .Some(f) { assert f.number("sid") != .Some(refused.to_u64()) }
+    }
     assert c.frames.pop_front() is .Some(data) && data.text("t") == .Some("data") && std.bytes.eq(data.payload, "tail")
     assert c.frames.pop_front() is .Some(end) && end.text("t") == .Some("end") && c.frames.is_empty()
     c.receive(wire.Frame { head: std.json.Value.parse("{\"t\":\"res\",\"id\":1,\"status\":200}")?, payload: [65, 66] }, h2_now())
