@@ -282,6 +282,16 @@ export default {
         const key = await crypto.subtle.importKey("raw", utf8("s"), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
         return crypto.subtle.exportKey("raw", key);
       });
+      out.exportHkdfNonExtractable = await attempt(async () => {
+        const key = await crypto.subtle.importKey("raw", new Uint8Array(16), "HKDF", false, ["deriveBits"]);
+        return crypto.subtle.exportKey("raw", key);
+      });
+      out.deriveSecretAsPublic = await attempt(async () => {
+        const pair = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveKey", "deriveBits"]);
+        return crypto.subtle.deriveKey({ name: "ECDH", public: pair.privateKey }, pair.privateKey, { name: "AES-GCM", length: 128 }, true, ["encrypt"]);
+      });
+      out.getRandomValuesFloat16 = attemptSync(() => crypto.getRandomValues(new Float16Array(4)));
+      out.getRandomValuesFloat16Long = attemptSync(() => crypto.getRandomValues(new Float16Array(40000)));
       return Response.json(out);
     }
 
