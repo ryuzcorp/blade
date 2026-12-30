@@ -24,6 +24,7 @@ blade build APP [--env NAME] [--out DIR]
 | `--max-subrequests N` | 10000 | Ceiling for calls per invocation, up to 10 million |
 | `--port N` | 8787 | |
 | `--host ADDR` | 127.0.0.1 | The IPv4 or IPv6 address to serve on, for example `::1` or `[::1]` |
+| `--trust-proxy CIDR` | none | Trust client addresses and schemes from this proxy network. Repeatable |
 | `--tls-cert FILE` | none | PEM certificate chain, server leaf first (CA certificates cannot be leaves). Requires `--tls-key` |
 | `--tls-key FILE` | none | Matching unencrypted PEM private key. Requires `--tls-cert` |
 | `--data DIR` | `APP/.blade` | Without a local app, `.blade` in the current directory |
@@ -36,7 +37,7 @@ blade build APP [--env NAME] [--out DIR]
 | `--mtls-cert ID=CERT.pem,KEY.pem` | none | Leaf-first client chain and matching unencrypted key for `mtls_certificates`. Repeat with distinct IDs |
 | `--email-endpoint URL` | none | Webhook for `send_email` bindings without a target service |
 | `--ai-endpoint URL` | none | Inference endpoint for Workers with an `ai` binding |
-| `--service DIR` | none | Another Worker. `services`, `script_name` and `tail_consumers` refer to the `name` in its config. Repeatable |
+| `--service DIR` | none | Another Worker. Its [routes](configuration.md#routes) can take public requests. `services`, `script_name` and `tail_consumers` refer to the `name` in its config. Repeatable |
 | `--bucket s3://NAME[/PREFIX]` | none | Keep all data in this bucket, and share it with every other node that uses it |
 | `--endpoint URL` | | Of the S3 server. Needed with `--bucket` |
 | `--region NAME` | `AWS_REGION`, or `auto` | |
@@ -56,6 +57,23 @@ The flag wins over the file. Without a bucket, `.dev.vars` overrides the file. I
 blade tries `CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_DB_POOL` for the binding `DB_POOL`
 in the environment or the file, then `localConnectionString` in the config. Neither fallback applies with a bucket.
 These variables never become Worker bindings.
+
+## Behind a proxy
+
+```sh
+blade serve app --service api --trust-proxy 127.0.0.1/32 --trust-proxy ::1/128
+```
+
+By default `CF-Connecting-IP` is the address of the TCP peer. The URL says `https` only with TLS.
+BLADE discards `X-Forwarded-*` from untrusted peers. It discards
+`True-Client-IP` from every peer.
+
+For a peer in a trusted network, BLADE takes a single IP from `CF-Connecting-IP`. Without one it reads
+`X-Forwarded-For` from the right, past trusted proxies, to the first untrusted address. A bad hop or
+no such address leaves the peer's IP. `X-Forwarded-Proto` sets the scheme only with one `http` or
+`https` value; multi-value chains fall back to the socket scheme.
+Trust only proxies that replace the headers a client could supply. Give each network its own option,
+for example `--trust-proxy 10.0.0.0/8 --trust-proxy fd00::/8`. Mapped IPv4 addresses use the IPv4 rules.
 
 ## Outbound client authentication and email
 

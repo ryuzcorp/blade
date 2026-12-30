@@ -39,7 +39,7 @@ priv enum State {
 }
 
 pub struct Client {
-    https: bool = false
+    ingress: Ingress
     h2: Vec<Multiplex> = []
     input: std.bytes.Bytes
     /// How far `input` was searched for the end of a head.
@@ -68,9 +68,9 @@ pub struct Client {
     active_ms: u64
 }
 
-pub fn Client.new(now_ms: u64) -> Client {
+pub fn Client.new(now_ms: u64, move ingress: Ingress) -> Client {
     Client {
-        input: std.bytes.Bytes.new(), scanned: 0, output: std.bytes.Bytes.new(), frames: std.VecDeque.new<wire.Frame>(),
+        ingress, input: std.bytes.Bytes.new(), scanned: 0, output: std.bytes.Bytes.new(), frames: std.VecDeque.new<wire.Frame>(),
         state: .Head, request: 0, upload: .Done, decoder: http.ChunkedDecoder.new(), credit: .None, uncredited: 0, head_only: false, http10: false,
         keep_alive: false, key: .None, message: [], fragmented: .None, active_ms: now_ms,
     }
@@ -140,7 +140,7 @@ pub fn Client.sent(mut c: Client, count: u64, now_ms: u64) {
 pub fn Client.advance(mut c: Client, now: http.Now) {
     if !c.h2.is_empty() {
         if c.output.is_empty() { c.active_ms = now.ms }
-        c.h2[0].ingest(c.input.view_of(), mut c.output, mut c.frames, now.ms)
+        c.h2[0].ingest(c.input.view_of(), c.ingress, mut c.output, mut c.frames, now.ms)
         c.input.clear()
         if c.h2[0].closed { c.state = .Closing }
         return
@@ -216,6 +216,7 @@ priv fn Client.start_request(mut c: Client, head: http.RequestHead, end: u64, da
     let lines = wire.header_text(rx[head.headers.off.to_u64()..head.headers.off.to_u64() + head.headers.len.to_u64()])
     let host = "localhost"
     let headers: Vec<str> = []
+    let forwarded = Forwarded {}
     c.key = .None
     for line in lines.lines() {
         let colon = line.find(":") ?? continue
@@ -226,12 +227,9 @@ priv fn Client.start_request(mut c: Client, head: http.RequestHead, end: u64, da
         let value = line[start..stop].clone()
         if name == "host" && !value.is_empty() { host = value.clone() }
         if name == "sec-websocket-key" && head.is_upgrade() { c.key = .Some(value.clone()) }
-        headers.push("[${std.json.encode<str>(name)},${std.json.encode<str>(value)}]")
+        forwarded.header(name, value, mut headers)
     }
-    let target = http.target(rx, head)
-    let url = if c.https && target.starts_with("/") { "https://${host}${target}" }
-        else if c.https && target.starts_with("http://") { "https://${target[7..target.len()]}" }
-        else if target.starts_with("/") { "http://${host}${target}" } else { target.clone() }
+    let fields = c.ingress.fields(forwarded, host, http.target(rx, head), if head.minor == 0 { "HTTP/1.0" } else { "HTTP/1.1" }, mut headers)
     c.head_only = head.method is .Head
     c.http10 = head.minor == 0
     c.keep_alive = head.keep_alive
@@ -242,7 +240,7 @@ priv fn Client.start_request(mut c: Client, head: http.RequestHead, end: u64, da
     let payload: Vec<u8> = if inline { rx[end..end + size].to_vec() } else { [] }
     let body = if !inline { ",\"body\":${c.request}" } else if size > 0 { ",\"body\":true" } else { "" }
     if !inline && !head.chunked { body.push(",\"bodyLength\":${size}") }
-    let frame = "{\"t\":\"req\",\"id\":${c.request},\"to\":\"worker\",\"kind\":\"http\",\"url\":${std.json.encode<str>(url)},\"method\":\"${http.method_name(head.method)}\",\"headers\":[${std.text.join(headers, ",")}]${body}}"
+    let frame = "{\"t\":\"req\",\"id\":${c.request},\"to\":\"ingress\",\"kind\":\"http\",${fields},\"method\":\"${http.method_name(head.method)}\"${body}}"
     if frame.len() > wire.MAX_HEAD { return c.reject(431, date) }
     c.input.consume(if inline { end + size } else { end })
     c.say(frame, payload)

@@ -1,0 +1,111 @@
+/// Only the socket can say whether to believe a proxy.
+namespace front
+
+@derive(Copy)
+pub struct ProxyNetwork { ip: http.Ip, bits: u64 }
+
+priv fn unmapped(ip: http.Ip) -> http.Ip {
+    if ip is .V6 { hi: 0, lo } && lo >> 32 == 0xffff { return .V4 { addr: (lo & 0xffff_ffff).to_u32() } }
+    ip
+}
+
+pub fn proxy_network(text: str) -> Option<ProxyNetwork> {
+    let slash = text.find("/") ?? return .None
+    let ip = http.parse_ip(text[0..slash])?
+    let width = text[slash + 1..text.len()]
+    let bits = std.num.parse_u64(width) ?? return .None
+    if width != "${bits}" || bits > 128 { return .None }
+    if ip is .V4 { .. } && bits > 32 { return .None }
+    if bits >= 96 && unmapped(ip) is .V4 { addr } {
+        return .Some(ProxyNetwork { ip: .V4 { addr }, bits: bits - 96 })
+    }
+    .Some(ProxyNetwork { ip, bits })
+}
+
+priv fn trusted(networks: [ProxyNetwork], ip: http.Ip) -> bool {
+    for net in networks {
+        let bits = net.bits
+        match unmapped(ip) {
+            .V4 { addr } => {
+                if net.ip is .V4 { addr: base } && (bits == 0 || (addr ^ base) >> (32 - bits).to_u32() == 0) { return true }
+            },
+            .V6 { hi, lo } => {
+                if net.ip is .V6 { hi: a, lo: b } {
+                    if bits == 0 || (bits <= 64 && (hi ^ a) >> (64 - bits) == 0) { return true }
+                    if bits > 64 && hi == a && (lo ^ b) >> (128 - bits) == 0 { return true }
+                }
+            },
+        }
+    }
+    false
+}
+
+pub struct Ingress {
+    peer: str
+    /// Empty unless the peer itself is trusted.
+    proxies: Vec<ProxyNetwork> = []
+    cipher: str = ""
+}
+
+priv fn ingress(peer: str, networks: [ProxyNetwork]) -> Ingress {
+    let i = Ingress { peer: peer.clone() }
+    if http.parse_ip(peer) is .Some(ip) && trusted(networks, ip) { i.proxies = networks.to_vec() }
+    i
+}
+
+/// Collected anew for each request, including each stream on a shared connection.
+pub struct Forwarded {
+    connecting: Vec<str> = []
+    chain: Vec<str> = []
+    proto: Vec<str> = []
+    other: Vec<str> = []
+}
+
+pub fn Forwarded.header(mut f: Forwarded, name: str, value: str, mut headers: Vec<str>) {
+    if name == "true-client-ip" { return }
+    if name == "cf-connecting-ip" { f.connecting.push(value.clone()) }
+    else if name == "x-forwarded-for" { f.chain.push(value.clone()) }
+    else if name == "x-forwarded-proto" { f.proto.push(value.clone()) }
+    else if name.starts_with("x-forwarded-") { f.other.push("[${std.json.encode<str>(name)},${std.json.encode<str>(value)}]") }
+    else { headers.push("[${std.json.encode<str>(name)},${std.json.encode<str>(value)}]") }
+}
+
+/// Stop at the first untrusted hop. An invalid hop gives no reason to trust anything to its left.
+pub fn Forwarded.client_ip(f: Forwarded, networks: [ProxyNetwork]) -> Option<str> {
+    if f.connecting.len() == 1 && http.parse_ip(f.connecting[0]) is .Some(_) { return .Some(f.connecting[0].clone()) }
+    let i = f.chain.len()
+    while i > 0 {
+        i -= 1
+        let hops = f.chain[i].split(",")
+        let j = hops.len()
+        while j > 0 {
+            j -= 1
+            let hop = hops[j].trim()
+            if !trusted(networks, http.parse_ip(hop)?) { return .Some(hop.clone()) }
+        }
+    }
+    .None
+}
+
+/// What goes in the frame besides the method and body. A proxy changes the URL, never the TLS facts.
+pub fn Ingress.fields(i: Ingress, f: Forwarded, host: str, target: str, protocol: str, mut headers: Vec<str>) -> str {
+    let ip = i.peer.clone()
+    let scheme = if i.cipher.is_empty() { "http" } else { "https" }
+    if !i.proxies.is_empty() {
+        if f.client_ip(i.proxies) is .Some(client) {
+            ip = client
+            if !f.chain.is_empty() { headers.push("[\"x-forwarded-for\",\"${ip}\"]") }
+        }
+        if f.proto.len() == 1 && (f.proto[0] == "http" || f.proto[0] == "https") {
+            scheme = f.proto[0].clone()
+            headers.push("[\"x-forwarded-proto\",\"${scheme}\"]")
+        }
+        for h in f.other { headers.push(h.clone()) }
+    }
+    headers.push("[\"cf-connecting-ip\",\"${ip}\"]")
+    let url = if target.starts_with("/") { "${scheme}://${host}${target}" }
+        else if (try target.find("://")) is .Ok(colon) { "${scheme}${target[colon..target.len()]}" }
+        else { "${scheme}://${host}/${target}" }
+    let tls = if i.cipher.is_empty() { "" } else { ",\"tlsVersion\":\"TLSv1.3\",\"tlsCipher\":\"${i.cipher}\"" }
+    "\"url\":${std.json.encode<str>(url)},\"headers\":[${std.text.join(headers, ",")}],\"cf\":{\"httpProtocol\":\"${protocol}\"${tls}}"
+}

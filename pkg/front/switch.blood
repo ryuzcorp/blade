@@ -326,7 +326,8 @@ priv fn Switch.destination(mut s: Switch, from: u64, f: wire.Frame, now_ms: u64)
     // The operator cell listing goes to the fleet process, which owns the bucket the listing
     // walks. Only front writes this target: clients address workers, loaders and objects.
     if target == "fleet" { return .Ok(wire.fleet_port(s.cells)) }
-    if target == "worker" || target.starts_with("service:") || target == "oidc" {
+    // Only the listener can ask a cell to choose a Worker by URL. A binding names its own target.
+    if target == "worker" || target.starts_with("service:") || target == "oidc" || (target == "ingress" && from >= FIRST_CLIENT && f.text("kind") == .Some("http")) {
         for _ in 0..s.cells {
             s.turn = (s.turn + 1) % s.cells
             if s.links[s.turn].ready { break }

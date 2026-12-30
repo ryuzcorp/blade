@@ -29,12 +29,22 @@ pub const REVERT: u8 = 64
 
 /// Implemented in handover.c.
 pub extern service Descriptors {
+    fn blade_accept_client(listener: i32, mut ip: [u8]) -> i32 fails { std.os.Errno } = "blade_accept_client";
     fn blade_lockdown() -> i32 fails { std.os.Errno } = "blade_lockdown";
     fn blade_inherit(fd: i32) -> i32 fails { std.os.Errno } = "blade_inherit";
     fn blade_give(link: i32, what: u8, fd: i32) -> i32 fails { std.os.Errno } = "blade_give";
     fn blade_take(link: i32) -> i64 fails { std.os.Errno } = "blade_take";
     fn blade_unread_terminal() -> i32 fails { std.os.Errno } = "blade_unread_terminal";
     fn blade_limit_threads(max: u64) -> i32 fails { std.os.Errno } = "blade_limit_threads";
+}
+
+/// Like Net.accept_nonblocking, with the numeric address of the TCP peer.
+pub fn accept_client(listener: std.os.Fd) -> (std.os.Fd, str) needs { Descriptors } fails { std.os.Errno } {
+    let ip: [u8; 46] = [0; 46]
+    let raw = Descriptors.blade_accept_client(listener.borrow().raw_fd(), mut ip)?
+    let end: u64 = 0
+    while end < ip.len() && ip[end] != 0 { end += 1 }
+    (std.os.from_raw(raw), std.text.from_utf8_lossy(ip[0..end]))
 }
 
 /// Implemented in handover.c.

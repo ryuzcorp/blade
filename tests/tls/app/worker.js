@@ -10,6 +10,10 @@ export class Counter extends DurableObject {
 export default {
   async fetch(request, env) {
     const path = new URL(request.url).pathname;
+    if (path === "/client") {
+      const { httpProtocol, tlsVersion, tlsCipher } = request.cf;
+      return Response.json([request.headers.get("cf-connecting-ip"), new URL(request.url).protocol, httpProtocol, tlsVersion, tlsCipher]);
+    }
     if (path === "/ws") {
       const { 0: client, 1: server } = new WebSocketPair();
       server.accept();

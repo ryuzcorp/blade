@@ -27,6 +27,7 @@ pub struct Options {
     services: Vec<ServiceApp>
     /// The IP address and the port to serve HTTP on.
     address: std.sys.IpAddr
+    trust_proxy: Vec<str> = []
     port: u16
     cells: u64
     /// What one object may keep, and all of them.
@@ -161,6 +162,7 @@ priv fn front_jail(o: Options) -> Jailed {
         if nodes { "replicated" } else { "local" }, "${o.ceilings.cpu_ms}",
         if o.ai_endpoint.is_empty() { "no-ai" } else { "ai" },
     ]
+    args.append_move(o.trust_proxy.clone())
     Jailed { role: .Front { nodes }, memory: NETWORK_MEMORY_BYTES, max_file: 0, binds, args, env: ["BLADE_QUEUE_TOKEN=${o.queue_token}", "BLADE_DATA_TOKEN=${o.data_token}", "BLADE_ARTIFACTS_MAX_PUSH_BYTES=${o.artifacts_max_push}", "BLADE_ARTIFACTS_WEBHOOK_URL=${o.webhook_url}", "BLADE_ARTIFACTS_WEBHOOK_SECRET=${o.webhook_secret}"] }
 }
 
@@ -182,7 +184,7 @@ priv fn cell_jail(o: Options, shard: u64, checking: bool) -> Jailed {
     for i in 0..o.services.len() {
         o.services[i].code.bind(mut binds, "/services/${i}")
         if o.services[i].assets is .Some(d) { d.bind(mut binds, "/service-assets/${i}") }
-        args.push("/services/${i}")
+        args.push(o.services[i].environment.clone())
     }
     for partition in 0..wire.PARTITIONS {
         if checking || partition % o.cells != shard { continue }

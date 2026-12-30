@@ -144,19 +144,19 @@ test "the data plane needs its own token, then routes by store" {
     let s = Switch.new(1, false, false, false, false)
     s.set_ready(0)
     // Without a token the paths are not there.
-    s.accept(FIRST_CLIENT, frame(r#"{"t":"req","id":1,"kind":"http","to":"worker","method":"POST","url":"https://example.org/_blade/admin/v1/d1/main/query","body":4,"headers":[]}"#), 0)?
+    s.accept(FIRST_CLIENT, frame(r#"{"t":"req","id":1,"kind":"http","to":"ingress","method":"POST","url":"https://example.org/_blade/admin/v1/d1/main/query","body":4,"headers":[]}"#), 0)?
     assert s.out.pop_front() is .Some(r) && r.port == FIRST_CLIENT && r.frame.number("status") == .Some(404)
     while s.out.pop_front().is_some() {}
     s.data_token = "data-token"
     // A wrong token, a second bearer and a GET all fail before any routing.
-    let base = r#"{"t":"req","id":2,"kind":"http","to":"worker","method":"POST","url":"https://example.org/_blade/admin/v1/d1/main/query","body":4,"headers":"#
+    let base = r#"{"t":"req","id":2,"kind":"http","to":"ingress","method":"POST","url":"https://example.org/_blade/admin/v1/d1/main/query","body":4,"headers":"#
     s.accept(FIRST_CLIENT, frame("${base}[[\"authorization\",\"Bearer wrong\"]]}"), 1)?
     assert s.out.pop_front() is .Some(r) && r.port == FIRST_CLIENT && r.frame.number("status") == .Some(401)
     while s.out.pop_front().is_some() {}
     s.accept(FIRST_CLIENT, frame("${base}[[\"authorization\",\"Bearer data-token\"],[\"authorization\",\"Bearer data-token\"]]}"), 2)?
     assert s.out.pop_front() is .Some(r) && r.port == FIRST_CLIENT && r.frame.number("status") == .Some(401)
     while s.out.pop_front().is_some() {}
-    s.accept(FIRST_CLIENT, frame(r#"{"t":"req","id":3,"kind":"http","to":"worker","method":"GET","url":"https://example.org/_blade/admin/v1/d1/main/query","headers":[["authorization","Bearer data-token"]]}"#), 3)?
+    s.accept(FIRST_CLIENT, frame(r#"{"t":"req","id":3,"kind":"http","to":"ingress","method":"GET","url":"https://example.org/_blade/admin/v1/d1/main/query","headers":[["authorization","Bearer data-token"]]}"#), 3)?
     assert s.out.pop_front() is .Some(r) && r.port == FIRST_CLIENT && r.frame.number("status") == .Some(405)
     while s.out.pop_front().is_some() {}
     // An admitted call names the owning object and keeps the body, without the token.
@@ -166,7 +166,7 @@ test "the data plane needs its own token, then routes by store" {
     assert call.frame.head.encode().contains("\"cls\":\"$$D1\"") && call.frame.head.encode().contains(wire.name_id("$$D1", "main"))
     assert !call.frame.head.encode().contains("data-token") && call.frame.number("body").is_some()
     // Unknown actions are not data-plane calls: they fall through to the app.
-    s.accept(FIRST_CLIENT, frame(r#"{"t":"req","id":5,"kind":"http","to":"worker","method":"POST","url":"https://example.org/_blade/admin/v1/d1/main/vacuum","headers":[["authorization","Bearer data-token"]]}"#), 5)?
+    s.accept(FIRST_CLIENT, frame(r#"{"t":"req","id":5,"kind":"http","to":"ingress","method":"POST","url":"https://example.org/_blade/admin/v1/d1/main/vacuum","headers":[["authorization","Bearer data-token"]]}"#), 5)?
     let .Some(plain) = s.out.pop_front() else { assert false; return }
     assert plain.port == 0 && plain.frame.text("url") == .Some("https://example.org/_blade/admin/v1/d1/main/vacuum")
 }
@@ -176,11 +176,11 @@ test "kv and r2 each reach their own object" {
     s.set_ready(0)
     s.data_token = "data-token"
     let auth = r#", "headers":[["authorization","Bearer data-token"]]}"#
-    s.accept(FIRST_CLIENT, frame("{\"t\":\"req\",\"id\":6,\"kind\":\"http\",\"to\":\"worker\",\"method\":\"POST\",\"url\":\"https://example.org/_blade/admin/v1/kv/session/get\",\"body\":7${auth}"), 6)?
+    s.accept(FIRST_CLIENT, frame("{\"t\":\"req\",\"id\":6,\"kind\":\"http\",\"to\":\"ingress\",\"method\":\"POST\",\"url\":\"https://example.org/_blade/admin/v1/kv/session/get\",\"body\":7${auth}"), 6)?
     let .Some(kv) = s.out.pop_front() else { assert false; return }
     assert kv.port == 0 && kv.frame.text("url") == .Some("http://admin/kv/get")
     assert kv.frame.head.encode().contains("\"cls\":\"$$KV\"") && kv.frame.head.encode().contains(wire.name_id("$$KV", "session"))
-    s.accept(FIRST_CLIENT, frame("{\"t\":\"req\",\"id\":7,\"kind\":\"http\",\"to\":\"worker\",\"method\":\"POST\",\"url\":\"https://example.org/_blade/admin/v1/r2/blobs/put?key=a\",\"body\":8${auth}"), 7)?
+    s.accept(FIRST_CLIENT, frame("{\"t\":\"req\",\"id\":7,\"kind\":\"http\",\"to\":\"ingress\",\"method\":\"POST\",\"url\":\"https://example.org/_blade/admin/v1/r2/blobs/put?key=a\",\"body\":8${auth}"), 7)?
     let .Some(r2) = s.out.pop_front() else { assert false; return }
     assert r2.port == 0 && r2.frame.text("url") == .Some("http://admin/r2/put?key=a")
     assert r2.frame.head.encode().contains("\"cls\":\"$$R2\"") && r2.frame.number("body").is_some()
@@ -192,7 +192,7 @@ test "the listing goes to the fleet process, its body cancelled unread" {
     s.set_ready(wire.fleet_port(1))
     s.data_token = "data-token"
     // The listing goes to the fleet process, which owns the bucket; its body is cancelled unread.
-    s.accept(FIRST_CLIENT, frame("{\"t\":\"req\",\"id\":8,\"kind\":\"http\",\"to\":\"worker\",\"method\":\"POST\",\"url\":\"https://example.org/_blade/admin/v1/cells?limit=3\",\"body\":9,\"headers\":[[\"authorization\",\"Bearer data-token\"]]}"), 8)?
+    s.accept(FIRST_CLIENT, frame("{\"t\":\"req\",\"id\":8,\"kind\":\"http\",\"to\":\"ingress\",\"method\":\"POST\",\"url\":\"https://example.org/_blade/admin/v1/cells?limit=3\",\"body\":9,\"headers\":[[\"authorization\",\"Bearer data-token\"]]}"), 8)?
     let .Some(cancel) = s.out.pop_front() else { assert false; return }
     assert cancel.port == FIRST_CLIENT && cancel.frame.text("t") == .Some("cancel") && cancel.frame.number("sid") == .Some(9)
     let .Some(cells) = s.out.pop_front() else { assert false; return }
@@ -204,7 +204,7 @@ test "the cell listing needs a bucket behind the fleet process" {
     let s = Switch.new(1, false, false, false, false)
     s.set_ready(0)
     s.data_token = "data-token"
-    s.accept(FIRST_CLIENT, frame(r#"{"t":"req","id":9,"kind":"http","to":"worker","method":"POST","url":"https://example.org/_blade/admin/v1/cells","headers":[["authorization","Bearer data-token"]]}"#), 9)?
+    s.accept(FIRST_CLIENT, frame(r#"{"t":"req","id":9,"kind":"http","to":"ingress","method":"POST","url":"https://example.org/_blade/admin/v1/cells","headers":[["authorization","Bearer data-token"]]}"#), 9)?
     assert s.out.pop_front() is .Some(r) && r.port == FIRST_CLIENT && r.frame.number("status") == .Some(503)
 }
 
@@ -212,7 +212,7 @@ test "only one bearer header admits a queue request and no token leaves front" {
     let s = Switch.new(1, false, false, false, false)
     s.set_ready(0)
     s.queue_token = "test-token"
-    let request = r#"{"t":"req","id":9,"kind":"http","to":"worker","method":"POST","url":"https://example.org/queues/jobs/messages/pull","body":4,"headers":"#
+    let request = r#"{"t":"req","id":9,"kind":"http","to":"ingress","method":"POST","url":"https://example.org/queues/jobs/messages/pull","body":4,"headers":"#
     let bearer = r#"["authorization","Bearer test-token"]"#
     s.accept(FIRST_CLIENT, frame("${request}[${bearer},${bearer}]}"), 0)?
     assert s.out.pop_front() is .Some(r) && r.port == FIRST_CLIENT && r.frame.number("status") == .Some(401)
@@ -222,4 +222,42 @@ test "only one bearer header admits a queue request and no token leaves front" {
     assert call.port == 0 && call.frame.text("url") == .Some("http://queue/pull")
     assert !call.frame.head.encode().contains("test-token") && call.frame.number("body").is_some()
     assert call.frame.head.encode().contains(wire.name_id("$$Queue", "jobs"))
+}
+
+test "only clients dispatch by URL and bindings keep their target" {
+    let s = Switch.new(2, false, false, false, false)
+    s.set_ready(0)
+    s.set_ready(1)
+    let request = frame(r#"{"t":"req","kind":"http","id":1,"to":"ingress","url":"https://api.example.com/v1/x"}"#)
+    s.accept(FIRST_CLIENT, request.clone(), 0)?
+    let .Some(out) = s.out.pop_front() else { assert false; return }
+    assert out.port == 1 && out.frame.text("to") == .Some("ingress") && out.frame.text("url") == request.text("url")
+    s.accept(0, move request, 0)?
+    assert s.out.pop_front() is .Some(refusal) && refusal.port == 0 && refusal.frame.head.get_view("error").is_some()
+    s.accept(1, frame(r#"{"t":"req","kind":"http","id":2,"to":"service:other","url":"https://api.example.com/v1/x","cf":{"x":1}}"#), 0)?
+    let .Some(call) = s.out.pop_front() else { assert false; return }
+    assert call.port == 0 && call.frame.text("to") == .Some("service:other") && call.frame.head.encode().contains(r#""cf":{"x":1}"#)
+}
+
+test "OIDC discovery keeps its reserved target on public ingress" {
+    let s = Switch.new(2, false, false, false, false)
+    s.set_ready(0)
+    s.set_ready(1)
+    s.accept(FIRST_CLIENT, frame(r#"{"t":"req","id":1,"kind":"http","to":"ingress","method":"GET","url":"https://api.example.com/_blade/oidc/accounts/test/.well-known/openid-configuration","body":2}"#), 0)?
+    let .Some(cancel) = s.out.pop_front() else { assert false; return }
+    assert cancel.port == FIRST_CLIENT && cancel.frame.text("t") == .Some("cancel") && cancel.frame.number("sid") == .Some(2)
+    let .Some(call) = s.out.pop_front() else { assert false; return }
+    assert call.port == 1 && call.frame.text("to") == .Some("oidc") && call.frame.number("body").is_none()
+}
+
+test "Artifacts git keeps its namespace target on public ingress" {
+    let s = Switch.new(1, false, false, false, false)
+    s.set_ready(0)
+    s.data_token = "data-token"
+    s.accept(FIRST_CLIENT, frame(r#"{"t":"req","id":1,"kind":"http","to":"ingress","method":"POST","url":"https://api.example.com/git/test/repo.git/git-receive-pack","body":2,"headers":[["authorization","Bearer data-token"]]}"#), 0)?
+    let .Some(call) = s.out.pop_front() else { assert false; return }
+    assert call.port == 0 && call.frame.text("url") == .Some("http://artifacts/git/repo/receive-pack")
+    assert call.frame.head.encode().contains(wire.name_id("$$D1", "artifacts/test"))
+    assert call.frame.head.encode().contains("x-blade-artifacts-operator") && !call.frame.head.encode().contains("data-token")
+    assert call.frame.number("body").is_some()
 }

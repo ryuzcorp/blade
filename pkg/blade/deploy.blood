@@ -95,16 +95,10 @@ priv fn describe_upload(workers: [config.Source], total_bytes: u64) needs { std.
 pub fn deploy(o: keeper.Options, data: str) -> u8 needs { keeper.KeeperServices, std.os.Libc, std.sys.Dns, std.sys.TlsRoots, std.tasks.Tasks } fails { config.AppError, keeper.StartError, std.sys.IoError } {
     let .Some(b) = o.bucket else { return usage() }
     if o.services.len() > config.MAX_SERVICES { fail config.AppError { message: "Too many services" } }
-    // The OIDC descriptors before `prepare` moves the apps into the stage.
+    // The main Worker identity before `prepare` moves it into the stage.
     let app_options = config.select(config.read_file(o.app.code.dir)?, o.app.environment)?
     let (uses_tokens, uses_federated) = config.binding_uses(app_options.clone())
     let script = config.text_of(app_options, "name")
-    for i in 0..o.services.len() {
-        let service_options = config.select(config.read_file(o.services[i].code.dir)?, o.services[i].environment)?
-        let (tokens, federated) = config.binding_uses(service_options)
-        uses_tokens = uses_tokens || tokens
-        uses_federated = uses_federated || federated
-    }
     // A deploy beside a running blade must leave its bundled files alone.
     let nonce = std.sys.Random.bytes(16) ?? fail config.AppError { message: "No random source" }
     let stage = "${data}/deploy-${std.enc.hex_str(nonce)}"
@@ -113,19 +107,25 @@ pub fn deploy(o: keeper.Options, data: str) -> u8 needs { keeper.KeeperServices,
     let app = prepare(o.app, data, "${stage}/app", true)?
     let services: Vec<str> = []
     let prepared: Vec<keeper.ServiceApp> = []
+    let environments: Vec<str> = [app.environment.clone()]
     let assets: Vec<Option<keeper.Directory>> = [app.assets.clone()]
     for i in 0..o.services.len() {
         let service = prepare(o.services[i], data, "${stage}/${i}", true)?
+        let service_options = config.select(config.read_file(service.code.dir)?, service.environment)?
+        let (tokens, federated) = config.binding_uses(service_options)
+        uses_tokens = uses_tokens || tokens
+        uses_federated = uses_federated || federated
         prepared.push(service.clone())
+        environments.push(service.environment)
         services.push(service.code.dir)
         assets.push(service.assets)
     }
     let dirs = [match a { .Some(d) => d.dir.clone(), .None => "" } for a in assets]
-    let (files, mounts, migrations) = cell.sources(app.code.dir, services, dirs, app.environment)?
+    let (files, mounts, migrations) = cell.sources(app.code.dir, services, dirs, environments)?
     for i in 0..files.len() {
         if assets[i] is .Some(dir) {
             let options = config.read_file(if i == 0 { app.code.dir } else { services[i - 1] })?
-            let relative = config.assets_of(config.select(options, if i == 0 { app.environment } else { "" })?)? ?? ""
+            let relative = config.assets_of(config.select(options, environments[i])?)? ?? ""
             add_assets(dir, relative, "", mounts[i].ignore, mut files[i])?
         }
     }

@@ -72,6 +72,11 @@ interval of a cell's measurements.
 
 ## Inbound connections
 
+`front` takes the peer address with `accept4`. HTTP/1.1 and HTTP/2 use the same rules for
+[proxy headers](cli.md#behind-a-proxy). Each request gets one `CF-Connecting-IP` and a fresh `cf`
+with `httpProtocol`. Only a TLS connection adds `tlsVersion` and `tlsCipher`, from the handshake.
+A forwarded scheme changes the URL alone. A service call carries the caller's `cf`.
+
 Without TLS the poller reads and writes HTTP/1.1 directly. With `--tls-cert` and `--tls-key`, keeper opens both
 files, checks the leaf-first certificate chain and matching private key, and passes a signing socket over the
 descriptor link before the listener. The key must be outside the app, service projects, esbuild workspaces
@@ -114,6 +119,10 @@ those into the partition directories, with their logs first, before any process 
 Every cell also has a worker VM, and one for each `--service`. `front` hands their requests to the cells in turn. A
 service shares the process of the app, as it does on Cloudflare, but not the VM: it has its own globals, `env` and
 classes. KV, D1 and R2 with the same id are the same store in both.
+
+Only a client port can send to `ingress`. The switch picks a cell as usual. The cell matches the
+URL against the [routes](configuration.md#routes) it read when it linked the app. A request held
+while a cell changes versions thus takes the routes, code and files of the same version.
 
 In a Durable Object binding, `script_name` names the Worker that exports the class. It need have no binding for it
 itself. Two Workers cannot own classes of the same name. Neither the name on disk nor a request for the object
@@ -270,7 +279,7 @@ A VM collects its garbage after its answer is on the way: once nothing has come 
 collections take for granted what the VM still shares with the program and look only at the rest, in about 0.1 ms. One in 16
 looks at everything, for what a program lets go of that it had from the start.
 
-Before bundling, `config.select` resolves the main app's `--env`, discarding the other environments. It inherits what
+Before bundling, `config.select` resolves each Worker's `--env`, discarding the other environments. It inherits what
 Wrangler does, and takes bindings, queues, vars and defines only from the selected section. Unbundled cells select
 again when reading the local source. Deploy writes the resolved JSON into the archive even for unbundled apps.
 Nodes read the limits from that archive and apply their own ceilings. Both effective limits enter the snapshot key.
@@ -821,7 +830,7 @@ The sender of a `req` picks `id`, unique among its own unanswered requests on th
 its own numbers. `front` gives a request it passes on an id of its own. In a fleet `since` is the time of day, in ms, at which the
 client's request came that led to this one.
 
-`to` is `"worker"`, `"service:<name>"`, `"net"`, `"cap"` or `{cls, obj, name}`: the class, the hex id, and the name the id was
+`to` is `"ingress"`, `"worker"`, `"service:<name>"`, `"net"`, `"cap"` or `{cls, obj, name}`: the class, the hex id, and the name the id was
 made from or `null`. A call through `ctx.exports` goes to the Worker of the calling VM, also from one of its objects.
 
 A request to a Worker may carry `props`, a structured clone. The binding takes a copy when it is made, and every

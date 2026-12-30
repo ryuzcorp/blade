@@ -38,6 +38,7 @@ pub struct StartError { pub message: str }
 
 pub linear struct Front {
     cells: u64
+    proxies: Vec<ProxyNetwork>
     max_cpu_ms: u64
     /// To the process that started this one.
     keeper: std.os.Fd
@@ -252,7 +253,8 @@ priv fn Front.take_from_process(mut f: Front, i: u64, port: u64, frame: wire.Fra
 
 priv fn Front.accept_clients(mut f: Front) needs { FrontServices } {
     while f.peers.len() < MAX_CLIENTS && !f.listener.is_empty() {
-        let fd = match move (try std.sys.Net.accept_nonblocking(f.listener[0])) { .Ok(fd) => fd, .Err(_) => return }
+        let accepted = match move (try handover.accept_client(f.listener[0])) { .Ok(pair) => pair, .Err(_) => return }
+        let (fd, ip) = move accepted
         let port = f.next_client
         f.next_client += 1
         let watched = try std.sys.Poll.register_fd(mut f.poller, fd.borrow(), std.sys.Token { raw: port }, watch(true, false))
@@ -260,12 +262,12 @@ priv fn Front.accept_clients(mut f: Front) needs { FrontServices } {
             std.sys.Net.close_quiet(move fd)
             continue
         }
-        f.add_client(move fd, port)
+        f.add_client(move fd, port, ip)
     }
 }
 
-priv fn Front.add_client(mut f: Front, move fd: std.os.Fd, port: u64) needs { std.sys.Random, std.sys.Net } {
-    let peer = Peer { port, fd: move fd, secure: Vec.new_linear<Secure>(), client: Client.new(f.now.ms), reads: true, writes: false, ended: false }
+priv fn Front.add_client(mut f: Front, move fd: std.os.Fd, port: u64, ip: str) needs { std.sys.Random, std.sys.Net } {
+    let peer = Peer { port, fd: move fd, secure: Vec.new_linear<Secure>(), client: Client.new(f.now.ms, ingress(ip, f.proxies)), reads: true, writes: false, ended: false }
     if !f.servers.is_empty() {
         let bytes = std.sys.Random.bytes(32) ?? return Peer.close(move peer)
         defer std.crypto.Wipe.wipe_in_place(mut bytes)
@@ -496,7 +498,7 @@ pub fn Front.all_ready(f: Front) -> bool {
 
 /// The `blade front` process, over the link `keeper`. `fetch_ok`, `connect_ok`, `replicated` and `ai_ok`
 /// say whether those capabilities are active.
-pub fn run(keeper: i32, cells: u64, fetch_ok: bool, connect_ok: bool, replicated: bool, max_cpu_ms: u64, ai_ok: bool, queue_token: str, data_token: str, max_push_raw: str, webhook_url: str, webhook_secret: str) -> u8 needs { FrontServices } fails { StartError, std.sys.IoError } requires cells > 0 && cells <= wire.PARTITIONS {
+pub fn run(keeper: i32, cells: u64, fetch_ok: bool, connect_ok: bool, replicated: bool, max_cpu_ms: u64, ai_ok: bool, queue_token: str, data_token: str, max_push_raw: str, webhook_url: str, webhook_secret: str, trusted_proxies: [str]) -> u8 needs { FrontServices } fails { StartError, std.sys.IoError } requires cells > 0 && cells <= wire.PARTITIONS {
     // A bad push cap or a half webhook pair refuses the boot before anything listens.
     let max_push = match artifact.parse_push_cap(if max_push_raw.is_empty() { .None } else { .Some(max_push_raw.clone()) }) {
         .Ok(cap) => cap,
@@ -507,8 +509,10 @@ pub fn run(keeper: i32, cells: u64, fetch_ok: bool, connect_ok: bool, replicated
     }
     let date = http.DateCache.new()
     let now = date.now()
+    let proxies: Vec<ProxyNetwork> = []
+    for cidr in trusted_proxies { proxies.push(proxy_network(cidr) ?? fail StartError { message: "Invalid --trust-proxy CIDR" }) }
     let f = Front {
-        cells, max_cpu_ms, keeper: std.os.from_raw(keeper), listener: Vec.new_linear<std.os.Fd>(), admin: Vec.new_linear<std.os.Fd>(), probes: Vec.new_linear<Probe>(), switch: Switch.new(cells, fetch_ok, connect_ok, replicated, ai_ok), fleet: Fleet.new(),
+        cells, proxies, max_cpu_ms, keeper: std.os.from_raw(keeper), listener: Vec.new_linear<std.os.Fd>(), admin: Vec.new_linear<std.os.Fd>(), probes: Vec.new_linear<Probe>(), switch: Switch.new(cells, fetch_ok, connect_ok, replicated, ai_ok), fleet: Fleet.new(),
         poller: move std.sys.Poll.open()?, date, processes: Vec.new_linear<Process>(), peers: Vec.new_linear<Peer>(),
         signer: Vec.new_linear<Socket>(), servers: Vec.new_linear<keyless.TlsServer>(), generation: 0,
         places: Map.new<u64, u64>(), next_client: FIRST_CLIENT, now, pinged_ms: 0, serving: false, rollout: .Idle,

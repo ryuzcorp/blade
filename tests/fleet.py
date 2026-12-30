@@ -686,6 +686,7 @@ def deployments():
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("SECRET_ASSET_BYTES")
     (service / "wrangler.json").write_text('{"name":"auth"}')
+    (service / "public").mkdir()
     (app / "src/main.js").write_text("""
 import { DurableObject } from "cloudflare:workers";
 import { version } from "./version.js";
@@ -721,6 +722,7 @@ export default {
     async fetch(request, env) {
         const [, method, name, value] = new URL(request.url).pathname.split("/");
         if (method === "up") return new Response(version);
+        if (method === "v1" || method === "v2") return new Response("main " + version);
         if (method === "environment") return new Response(env.LABEL + ":" + BUILD);
         if (method === "flow") {
             if (name === "create") return new Response((await env.JOBS.create({ id: "deploy" })).id);
@@ -746,6 +748,12 @@ export default {
     def deploy(version, extra="", check_secrets=False):
         (app / "src/version.js").write_text(f'export const version = "{version}"; ' + extra)
         (app / "public/version.txt").write_text(f"file {version}")
+        (service / "wrangler.json").write_text(json.dumps({
+            "name": "auth", "main": "worker.js", "assets": {"directory": "public"},
+            "env": {"prod": {"routes": ["/auth/*", f"/v{version}/*"]}},
+        }))
+        (service / "public/auth").mkdir(exist_ok=True)
+        (service / "public/auth/file.txt").write_text(f"auth file {version}")
         (service / "worker.js").write_text('const version = "' + str(version) + '";\n' + """
 import { WorkerEntrypoint, WorkflowEntrypoint } from "cloudflare:workers";
 export class Later extends WorkflowEntrypoint {
@@ -757,6 +765,7 @@ export class Later extends WorkflowEntrypoint {
 }
 export default class extends WorkerEntrypoint {
     version() { return version; }
+    fetch() { return new Response("auth " + version); }
     async inspect(instance) {
         if (this.env.JOBS || this.ctx.exports.Later) throw new Error("unbound workflow");
         if (Reflect.set(instance, "id", "other")) throw new Error("mutable workflow instance id");
@@ -840,6 +849,8 @@ export default class extends WorkerEntrypoint {
     local.stop()
     check("deploying the same files gives the same digest", deploy(1), first)
     nodes = [Node(i, app=None, prefix="deploy") for i in [6, 7]]
+    check("both nodes route to the deployed service", [n.get("v1/user") for n in nodes], ["auth 1"] * 2)
+    check("with its own file", [n.get("auth/file.txt") for n in nodes], ["auth file 1"] * 2)
     check("both nodes boot from the bucket", [n.get("up") for n in nodes], ["1", "1"])
     check("with the files", [n.get("version.txt") for n in nodes], ["file 1", "file 1"])
     check("a workflow bound across scripts", nodes[0].get("flow/create"), "deploy")
@@ -889,6 +900,9 @@ export default class extends WorkerEntrypoint {
     finally:
         stop.set()
         for thread in threads: thread.join()
+    check("both nodes take the new route", [n.get("v2/user") for n in nodes], ["auth 2"] * 2)
+    check("the retired route falls back to the app", [n.get("v1/user") for n in nodes], ["main 2"] * 2)
+    check("and the new service file", [n.get("auth/file.txt") for n in nodes], ["auth file 2"] * 2)
     ws_code = ws.receive()
     check("websocket closes with 1012 during deploy", (ws_code[0], ws_code[1][:2]), (8, b"\x03\xf4"))
     check(f"{len(writes)} concurrent calls through the change", (errors, len(writes) > 4), ([], True))

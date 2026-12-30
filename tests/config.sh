@@ -115,6 +115,21 @@ service "a missing class in the service" '{ "name": "other" }' 'Error: The main 
 echo '{ "queues": { "consumers": [{ "queue": "jobs" }] } }' >"$app/wrangler.json"
 service "two consumers of one queue" '{ "name": "other", "queues": { "consumers": [{ "queue": "jobs" }] } }' 'two consumers for the queue "jobs"'
 echo 'export default { fetch: () => new Response("ok") };' >"$app/worker.js"
+echo '{ "route": { "pattern": "API.example.com", "custom_domain": true } }' >"$app/wrangler.json"
+service "a custom domain and the same route on a service" '{ "name": "other", "routes": ["/v1/*", "api.example.com/*"] }' 'Duplicate route "api.example.com/*"'
+echo '{ "name": "other", "routes": ["https://api.example.com/*", "api.example.com/", "/v1/*"] }' >"$other/wrangler.json"
+check "overlapping routes with different schemes or paths" ok --service "$other"
+echo '{ "route": { "pattern": "api.example.com/v1/*", "custom_domain": true } }' >"$app/wrangler.json"
+check "a custom domain cannot have a path" 'blade: wrangler.json: a custom domain cannot have a scheme or path'
+echo '{ "route": { "pattern": "https://api.example.com", "custom_domain": true } }' >"$app/wrangler.json"
+check "a custom domain cannot have a scheme" 'blade: wrangler.json: a custom domain cannot have a scheme or path'
+echo '{ "route": "*example.com/*" }' >"$app/wrangler.json"
+check "a wildcard host needs a dot" 'blade: wrangler.json: invalid route pattern "*example.com/*"'
+echo '{ "name": "app" }' >"$app/wrangler.json"
+mkdir "$app/third"
+echo 'export default {};' >"$app/third/worker.js"
+echo '{ "name": "third", "route": "*/v1/*" }' >"$app/third/wrangler.json"
+check "the same route on two services" 'blade: Duplicate route "*/v1/*"' --service "$other" --service "$app/third"
 echo '{ "name": "app" }' >"$app/wrangler.json"
 service "a service missing its own binding" '{ "name": "other", "services": [{ "binding": "X", "service": "missing" }] }' 'service "other": wrangler.json binds the service "missing": give its directory with --service'
 

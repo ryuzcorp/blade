@@ -3,7 +3,7 @@ Package {
     name: "handover"
     ffi: Ffi {
         symbols: ["blade_inherit", "blade_give", "blade_take", "blade_unread_terminal", "blade_limit_threads", "blade_thread_ns",
-            "blade_lockdown", "blade_open_beneath"]
+            "blade_lockdown", "blade_open_beneath", "blade_accept_client"]
         linux: Link { c_sources: ["handover.c", "jail.c", "partition.c"] }
     }
 }

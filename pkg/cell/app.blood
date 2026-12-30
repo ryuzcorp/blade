@@ -36,6 +36,7 @@ priv struct App {
     /// Every Worker program: the main app first, then any `--service` Workers.
     programs: Vec<WorkerProgram>
     migrations: config.Plan
+    routes: Vec<Vec<config.Route>>
     runtime: str
     /// The program of the built-in objects behind the other bindings.
     system: str
@@ -111,9 +112,9 @@ pub fn Sources.add(mut s: Sources, at: u64, file: str, bytes: [u8]) fails { conf
 }
 
 /// Link exactly as a cell would, without running any of the program.
-pub fn sources(dir: str, services: [str], asset_dirs: [str], environment: str) -> (Vec<config.Source>, Vec<AssetMount>, config.Plan) needs { std.sys.Clock, std.sys.Fs } fails { config.AppError } {
+pub fn sources(dir: str, services: [str], asset_dirs: [str], environments: [str]) -> (Vec<config.Source>, Vec<AssetMount>, config.Plan) needs { std.sys.Clock, std.sys.Fs } fails { config.AppError } {
     let inputs = Sources.new(true)
-    let app = load_app(dir, services, asset_dirs, environment, config.Limits {}, false, false, "{}", "{}", mut inputs)?
+    let app = load_app(dir, services, asset_dirs, environments, config.Limits {}, false, false, "{}", "{}", mut inputs)?
     for program in app.programs {
         if program.source.len() > MAX_SOURCE_BYTES { fail config.AppError { message: "The program is too large" } }
         let rt = bless.rt_new()
@@ -270,7 +271,7 @@ priv fn link_worker(spec: WorkerSpec, at: u64, runtime: str, to: str, ai_rest: b
 /// Reads the app in `dir`, then the Workers in `service_dirs`. With secrets the build carries
 /// their hash, so a snapshot only loads where they still hold. It travels only with snapshots:
 /// whoever can read it can already read the heap beside it, secrets and all.
-priv fn load_app(dir: str, service_dirs: [str], asset_dirs: [str], environment: str, ceilings: config.Limits, ai_rest: bool, email_webhook: bool, bindings: str, catalog: str, mut inputs: Sources) -> App needs { std.sys.Fs } fails { config.AppError } {
+priv fn load_app(dir: str, service_dirs: [str], asset_dirs: [str], environments: [str], ceilings: config.Limits, ai_rest: bool, email_webhook: bool, bindings: str, catalog: str, mut inputs: Sources) -> App needs { std.sys.Fs } fails { config.AppError } {
     let databases = std.json.Value.parse(catalog) ?? fail config.AppError { message: "Invalid database bindings" }
     let secrets = std.json.Value.parse(bindings) ?? fail config.AppError { message: "Invalid secret bindings" }
     // Without secrets the plain build keeps snapshots moving between nodes, as on main.
@@ -282,16 +283,24 @@ priv fn load_app(dir: str, service_dirs: [str], asset_dirs: [str], environment: 
     // Every Worker's OIDC descriptors, for the serve-time feature gate below.
     let uses_tokens = false
     let uses_federated = false
+    let route_owners = Map.new<str, u64>()
     for at in 0..service_dirs.len() + 1 {
         let from = if at == 0 { dir } else { service_dirs[at - 1] }
         let assets = if inputs.keep { asset_dirs[at].clone() } else if at == 0 { "/assets" } else { "/service-assets/${at - 1}" }
-        let spec = match try read_worker(from, assets, if at == 0 { environment } else { "" }, at == 0, secrets, databases, mut inputs) {
+        let spec = match try read_worker(from, assets, environments[at], at == 0, secrets, databases, mut inputs) {
             .Ok(spec) => spec,
             .Err(config.AppError { message }) => fail config.AppError { message: if at == 0 { message } else { "--service number ${at}: ${message}" } },
         }
         if at != 0 && spec.name.is_empty() { fail config.AppError { message: "--service number ${at} needs a \"name\" in its wrangler.json" } }
         for other in specs {
             if other.name == spec.name { fail config.AppError { message: "two Workers have the name \"${spec.name}\"" } }
+        }
+        for route in spec.config.routes {
+            let pattern = route.pattern()
+            if route_owners.lookup(pattern) is .Some(owner) && owner != at {
+                fail config.AppError { message: "Duplicate route ${std.json.encode<str>(pattern)}" }
+            }
+            route_owners.insert(pattern, at)
         }
         spec.config.limits = spec.config.limits.capped(ceilings)
         let (tokens, federated) = config.binding_uses(spec.options.clone())
@@ -362,5 +371,6 @@ priv fn load_app(dir: str, service_dirs: [str], asset_dirs: [str], environment: 
         programs[i].build = if tag_builds { std.enc.hex_32(std.crypto.sha256("${plain}\n${bindings}")) } else { plain }
     }
     let system_build = std.enc.hex_32(std.crypto.sha256("${HOST_BUILD}\n${ENGINE_PIN}\n${intl.DATA_PIN}\n${system}"))
-    App { programs, migrations, runtime, system, classes, system_build }
+    let routes = [spec.config.routes.clone() for spec in specs]
+    App { programs, migrations, routes, runtime, system, classes, system_build }
 }

@@ -380,7 +380,8 @@ export const cases = [
   { name: "headers-set-cookie", fixture: "fetchapi", path: "/headers/set-cookie" },
   { name: "headers-immutable-redirect", fixture: "fetchapi", path: "/headers/immutable-redirect" },
   { name: "headers-forbidden-request-names", fixture: "fetchapi", path: "/headers/forbidden-request-names" },
-  { name: "headers-incoming-immutable", fixture: "fetchapi", requests: [{ path: "/headers/incoming-immutable", headers: { "x-sent": "one" } }] },
+  // Standalone workerd needs the peer header that BLADE sets on ingress. Compare the whole list.
+  { name: "headers-incoming-immutable", fixture: "fetchapi", requests: [{ path: "/headers/incoming-immutable", headers: { "x-sent": "one", "cf-connecting-ip": "127.0.0.1" } }] },
   { name: "request-method", fixture: "fetchapi", path: "/request/method" },
   { name: "request-options", fixture: "fetchapi", path: "/request/options" },
   { name: "request-signal-abort", fixture: "fetchapi", path: "/request/signal-abort" },
@@ -408,8 +409,8 @@ export const cases = [
     name: "incoming-request",
     fixture: "fetchapi",
     requests: [
-      { method: "GET", path: "/incoming/request?without=cfKeysSorted", body: ["g=1"] },
-      { method: "GET", path: "/incoming/request?without=cfKeysSorted" },
+      { method: "GET", path: "/incoming/request?without=cfKeysSorted", headers: { "cf-connecting-ip": "127.0.0.1" }, body: ["g=1"] },
+      { method: "GET", path: "/incoming/request?without=cfKeysSorted", headers: { "cf-connecting-ip": "127.0.0.1" } },
     ],
   },
   { name: "response-status", fixture: "fetchapi", path: "/response/status" },

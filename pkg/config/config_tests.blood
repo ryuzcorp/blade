@@ -537,3 +537,42 @@ test "Hyperdrive grants are scoped and the resolved config never carries local c
     assert reading(r#"{"hyperdrive":[{"binding":"DB"}]}"#).contains("needs a binding and id")
     assert reading(r#"{"hyperdrive":[{"binding":"DB","id":"x","localConnectionString":1}]}"#).contains("must be a string")
 }
+
+test "a route and routes inherit and replace each other" {
+    let root = std.json.Value.parse(r#"{"route":"*.example.com/*","env":{"dev":{},"prod":{"routes":[{"pattern":"app.example.com","custom_domain":true,"zone_id":"z"},"/api/*"]},"off":{"routes":[]}}}"#)?
+    let dev = read(select(root, "dev")?)?.routes
+    let prod = read(select(root, "prod")?)?.routes
+    assert dev.len() == 1 && dev[0].suffix
+    assert prod.len() == 2 && prod[0].prefix && prod[0].host == "app.example.com"
+    assert read(select(root, "off")?)?.routes.is_empty()
+    let other = std.json.Value.parse(r#"{"routes":["/api/*"],"env":{"prod":{"route":{"pattern":"api.example.com/v1/*","zone_name":"example.com"}}}}"#)?
+    assert read(select(other, "prod")?)?.routes[0].path == "/v1/"
+    for bad in [r#"{"route":{"pattern":"app.example.com/v1/*","custom_domain":true}}"#,
+        r#"{"route":{"pattern":"https://app.example.com","custom_domain":true}}"#] {
+        assert reading(bad).contains("a custom domain cannot have a scheme or path")
+    }
+    for bad in [r#"{"route":{}}"#, r#"{"routes":"a/*"}"#, r#"{"route":"a/*/b"}"#, r#"{"route":"a/?q"}"#,
+        r#"{"route":"a/*","routes":[]}"#, r#"{"route":{"pattern":"a","custom_domain":1}}"#,
+        r#"{"route":"*example.com/*"}"#] {
+        assert reading(bad).starts_with("wrangler.json:")
+    }
+}
+
+test "routes compare the host first, then the path, and fall back to the app" {
+    let routes = [
+        read(std.json.Value.parse(r#"{"route":"api.example.com/private/*"}"#)?)?.routes,
+        read(std.json.Value.parse(r#"{"routes":["*.example.com/auth/*","/public/*","*.example.com/v1/deep/*"]}"#)?)?.routes,
+        read(std.json.Value.parse(r#"{"routes":["API.example.com/v1/*","*.example.com/auth/new/*","https://example.com/secure"]}"#)?)?.routes,
+        read(std.json.Value.parse(r#"{"route":"api.example.com/*"}"#)?)?.routes,
+    ]
+    assert route_worker(routes, "http://API.EXAMPLE.COM:8080/v1/deep/x?y") == 2
+    assert route_worker(routes, "http://api.example.com/private/a") == 0
+    assert route_worker(routes, "http://api.example.com/V1/a") == 3
+    assert route_worker(routes, "http://x.example.com/auth/new/a") == 2
+    assert route_worker(routes, "http://x.example.com/auth/") == 1
+    assert route_worker(routes, "http://example.com/auth/") == 0
+    assert route_worker(routes, "http://elsewhere/public/a") == 1
+    assert route_worker(routes, "https://example.com/secure") == 2
+    assert route_worker(routes, "http://example.com/secure") == 0
+    assert route_worker(routes, "https://example.com/secure?q") == 0
+}

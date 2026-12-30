@@ -22,10 +22,44 @@ priv fn request_fields() -> Vec<http.H2Field> {
 priv fn h2_now() -> http.Now { http.Now { ms: 1, date: http.date_header(std.time.Timestamp { ns: 0 }) } }
 
 priv fn h2_client() -> Client {
-    let c = Client.new(0)
-    c.https = true
+    let c = Client.new(0, Ingress { peer: "127.0.0.1", cipher: "AEAD-AES128-GCM-SHA256" })
     c.h2.push(Multiplex.new(mut c.output, 0))
     c
+}
+
+test "HTTP/2 uses the proxy scheme per stream and TLS metadata for the connection" {
+    let c = h2_client()
+    c.ingress.proxies = [network("127.0.0.1/32")?]
+    let peer = http.H2Conn.open(.Client, http.H2Config { mode: .Streaming }, mut c.input)
+    let fields = request_fields()
+    fields.push(http.H2Field.new("x-forwarded-proto", "http"))
+    fields.push(http.H2Field.new("x-forwarded-host", "spoof.example"))
+    fields.push(http.H2Field.new("cf-connecting-ip", "2001:db8::1"))
+    let _ = peer.open_stream(fields, true, mut c.input)?
+    let _ = peer.open_stream(request_fields(), true, mut c.input)?
+    c.advance(h2_now())
+    let .Some(first) = c.frames.pop_front() else { assert false; return }
+    assert first.text("url") == .Some("http://www.example.com/")
+    assert first.head.encode().contains(r#"["cf-connecting-ip","2001:db8::1"]"#)
+    assert first.head.encode().contains(r#"["x-forwarded-host","spoof.example"]"#)
+    assert first.head.encode().contains(r#""httpProtocol":"HTTP/2","tlsVersion":"TLSv1.3""#)
+    let .Some(second) = c.frames.pop_front() else { assert false; return }
+    assert second.text("url") == .Some("https://www.example.com/")
+    assert second.head.encode().contains(r#"["cf-connecting-ip","127.0.0.1"]"#)
+}
+
+test "HTTP/2 discards True-Client-IP from an untrusted peer" {
+    let c = h2_client()
+    let peer = http.H2Conn.open(.Client, http.H2Config { mode: .Streaming }, mut c.input)
+    let fields = request_fields()
+    fields.push(http.H2Field.new("true-client-ip", "192.0.2.1"))
+    fields.push(http.H2Field.new("x-forwarded-host", "spoof.example"))
+    let _ = peer.open_stream(fields, true, mut c.input)?
+    c.advance(h2_now())
+    let .Some(f) = c.frames.pop_front() else { assert false; return }
+    assert !f.head.encode().contains("true-client-ip") && !f.head.encode().contains("192.0.2.1")
+    assert !f.head.encode().contains("x-forwarded-host") && !f.head.encode().contains("spoof.example")
+    assert f.head.encode().contains(r#"["cf-connecting-ip","127.0.0.1"]"#)
 }
 
 test "HTTP/2 joins fragmented input, encodes Huffman, routes by stream and cancels just one" {

@@ -24,6 +24,7 @@ pub struct Config {
     limits: Limits
     defines: Map<str, str>
     rules: Vec<ModuleRule>
+    routes: Vec<Route>
     loaders: Vec<str>
     classes: Vec<str>
     migrations: Vec<Migration>
@@ -39,15 +40,15 @@ pub struct Config {
 }
 
 /// What BLADE reads at the top level.
-priv const TOP_LEVEL: [str; 30] = [
+priv const TOP_LEVEL: [str; 32] = [
     "hyperdrive", "mtls_certificates", "send_email", "ratelimits", "unsafe", "version_metadata", "analytics_engine_datasets",
-    "main", "assets", "ai", "vars", "durable_objects", "kv_namespaces", "d1_databases", "r2_buckets", "queues", "triggers",
+    "main", "route", "routes", "assets", "ai", "vars", "durable_objects", "kv_namespaces", "d1_databases", "r2_buckets", "queues", "triggers",
     "worker_loaders", "services", "workflows", "tail_consumers", "oidc_tokens", "federated_credentials", "artifacts",
     "compatibility_date", "compatibility_flags", "migrations", "rules", "define", "limits",
 ]
 /// Only about how Wrangler builds, deploys or serves a program: without them it does the same.
-priv const HARMLESS: [str; 25] = [
-    "$$schema", "name", "account_id", "workers_dev", "preview_urls", "previews", "route", "routes", "placement", "logpush",
+priv const HARMLESS: [str; 23] = [
+    "$$schema", "name", "account_id", "workers_dev", "preview_urls", "previews", "placement", "logpush",
     "observability", "send_metrics", "dependencies_instrumentation", "dev", "upload_source_maps", "minify", "keep_names",
     "keep_vars", "no_bundle", "base_dir", "find_additional_modules", "preserve_file_names", "tsconfig", "jsx_factory", "jsx_fragment",
 ]
@@ -239,6 +240,8 @@ pub fn select_local(root: std.json.Value, name: str) -> std.json.Value fails { A
         if !section.is_object() { fail refused("env.${name} must be an object") }
         section.to_owned()
     }
+    // A single route and a list are two spellings of the same setting.
+    let replaces_routes = overrides.get_view("route").is_some() || overrides.get_view("routes").is_some()
     // What Wrangler does not let an environment inherit.
     let scoped: [str; 22] = [
         "hyperdrive", "mtls_certificates", "send_email", "ratelimits", "unsafe", "version_metadata", "analytics_engine_datasets",
@@ -248,6 +251,7 @@ pub fn select_local(root: std.json.Value, name: str) -> std.json.Value fails { A
     let out = std.json.object()
     for i in 0..keys.len() {
         let key = keys[i]
+        if replaces_routes && (key == "route" || key == "routes") { continue }
         if key == "env" || (!name.is_empty() && holds(scoped, key)) || overrides.get_view(key) is .Some(_) { continue }
         out.keys.push(key.clone())
         out.values.push(values[i].clone())
@@ -934,7 +938,7 @@ pub fn read_with_databases(config: std.json.Value, databases: std.json.Value) ->
     let mode = if node_of(config) == .AsyncContext { ",\"als\":true" } else if node_of(config) == .All && !v2 { ",\"legacyNode\":true" } else { "" }
     let registry = if modern_registry(config) { ",\"modern\":true" } else { "" }
     let json = "{\"bindings\":[${std.text.join(bindings, ",")}]${registry}${mode}${assets_json}${flags_json}${date_json}${node_json(config)}}"
-    Config { json, limits: limits_of(config)?, defines: defines_of(config)?, rules, loaders, classes, migrations, services: bound, workflows, tail_consumers, certificates, hyperdrive, mail_targets, ai_egress, consumers, crons }
+    Config { json, routes: routes_of(config)?, limits: limits_of(config)?, defines: defines_of(config)?, rules, loaders, classes, migrations, services: bound, workflows, tail_consumers, certificates, hyperdrive, mail_targets, ai_egress, consumers, crons }
 }
 
 priv fn is_letter(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }

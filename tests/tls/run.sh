@@ -46,6 +46,11 @@ grep -q "listening on https://" "$work/log" || { cat "$work/log"; exit 1; }
 url="https://127.0.0.1:$port"
 check "curl h2 and HTTPS URL" "$(curl --noproxy '*' -ksSf --max-time 10 --http2 -w ' %{http_version}' "$url/probe")" "$url/probe 2"
 check "TLS 1.3 HTTP/1.1" "$(curl --noproxy '*' -ksSf --max-time 10 --tlsv1.3 --http1.1 -w ' %{http_version}' "$url/probe")" "$url/probe 1.1"
+for protocol in 1.1 2; do
+    info=$(curl --noproxy '*' -ksSf --max-time 10 "--http$protocol" -H "CF-Connecting-IP: 1.2.3.4" -H "X-Forwarded-Proto: http" "$url/client")
+    check "TLS HTTP/$protocol peer and cf" "$(jq -c '.[0:4]' <<<"$info")" "[\"127.0.0.1\",\"https:\",\"HTTP/$protocol\",\"TLSv1.3\"]"
+    check "TLS HTTP/$protocol cipher" "$(jq -r '.[4] | startswith("AEAD-")' <<<"$info")" true
+done
 check "HTTPS without ALPN" "$(curl --noproxy '*' -ksSf --max-time 10 --no-alpn -w ' %{http_version}' "$url/probe")" "$url/probe 1.1"
 if curl --noproxy '*' -ksSf --max-time 5 --tls-max 1.2 "$url/probe" >/dev/null 2>&1; then
     echo "FAIL  accepted TLS before 1.3"

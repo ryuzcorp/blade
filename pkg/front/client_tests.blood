@@ -3,7 +3,7 @@ namespace front
 test "a stream of another length cannot start a second answer" {
     let now = http.Now { ms: 1, date: [0u8; 37] }
     for n in 1..4 {
-        let c = Client.new(0)
+        let c = Client.new(0, ingress("127.0.0.1", []))
         c.keep_alive = true
         c.receive(wire.Frame { head: std.json.Value.parse("{\"t\":\"res\",\"status\":200,\"body\":1,\"length\":${n}}")?, payload: [] }, now)
         let before = c.output.len()
@@ -12,5 +12,60 @@ test "a stream of another length cannot start a second answer" {
         assert c.output.len() == before + (if n < 2 { 0 } else { 2 })
         assert (c.state is .Head) == (n == 2)
         assert (c.state is .Closing) == (n != 2)
+    }
+}
+
+priv fn network(cidr: str) -> ProxyNetwork fails { std.Malformed } { proxy_network(cidr) ?? fail std.Malformed { at: 0 } }
+priv fn address(ip: str) -> http.Ip fails { std.Malformed } { http.parse_ip(ip) ?? fail std.Malformed { at: 0 } }
+
+test "trust-proxy keeps address families separate and recognizes mapped IPv4" {
+    let networks: Vec<ProxyNetwork> = [network("127.0.0.1/32")?, network("fd00::/8")?, network("::1/128")?,
+        network("::ffff:10.0.0.0/104")?, network("2001:db8:1::/65")?]
+    for ip in ["127.0.0.1", "::ffff:7f00:1", "fd45::1", "::1", "10.8.7.6", "::ffff:10.0.0.2", "2001:db8:1::f"] {
+        assert trusted(networks, address(ip)?)
+    }
+    for ip in ["127.0.0.2", "::ffff:127.0.0.2", "fc00::1", "::", "11.1.1.1", "2001:db8:1:0:8000::"] {
+        assert !trusted(networks, address(ip)?)
+    }
+    assert trusted([network("::/0")?], address("abcd::1")?)
+    assert !trusted([network("::/0")?], address("0.0.0.1")?)
+    assert trusted([network("0.0.0.0/0")?], address("1.2.3.4")?)
+    for bad in ["localhost/8", "::1", "::/129", "1.2.3.4/33", "10.0.0.0/-1", "10.0.0.0/8/8", "10.0/8"] {
+        assert proxy_network(bad) is .None
+    }
+}
+
+test "one chain across repeated fields, with no trust past a bad hop" {
+    let nets: Vec<ProxyNetwork> = [network("10.0.0.0/8")?]
+    let f = Forwarded { chain: ["1.2.3.4, 192.0.2.8", "10.1.1.1, ::ffff:10.1.1.2"] }
+    assert f.client_ip(nets) == .Some("192.0.2.8")
+    f.chain.push("unknown, 10.1.1.1")
+    assert f.client_ip(nets) is .None
+    f.connecting.push("2001:db8::1")
+    assert f.client_ip(nets) == .Some("2001:db8::1")
+    f.connecting.push("1.2.3.4")
+    assert f.client_ip(nets) is .None
+}
+
+test "the socket decides which headers can change the address and scheme" {
+    let nets: Vec<ProxyNetwork> = [network("127.0.0.1/32")?]
+    for ip in ["127.0.0.1", "127.0.0.2"] {
+        let c = Client.new(0, ingress(ip, nets))
+        c.input.push_str("GET /p HTTP/1.1\r\nHost: test\r\nCF-Connecting-IP: 1.2.3.4\r\nTrue-Client-IP: 192.0.2.1\r\nX-Forwarded-Proto: https\r\nX-Forwarded-For: 5.6.7.8\r\nX-Forwarded-Host: spoof.example\r\n\r\n")
+        c.advance(http.Now { ms: 1, date: [0u8; 37] })
+        let .Some(f) = c.frames.pop_front() else { assert false; return }
+        assert f.text("to") == .Some("ingress")
+        assert f.head.encode().contains(r#""cf":{"httpProtocol":"HTTP/1.1"}"#)
+        assert !f.head.encode().contains("true-client-ip") && !f.head.encode().contains("192.0.2.1")
+        if ip == "127.0.0.1" {
+            assert f.text("url") == .Some("https://test/p")
+            assert f.head.encode().contains(r#"["cf-connecting-ip","1.2.3.4"]"#)
+            assert f.head.encode().contains(r#"["x-forwarded-host","spoof.example"]"#)
+        } else {
+            assert f.text("url") == .Some("http://test/p")
+            assert f.head.encode().contains(r#"["cf-connecting-ip","127.0.0.2"]"#)
+            assert !f.head.encode().contains("forwarded") && !f.head.encode().contains("1.2.3.4")
+            assert !f.head.encode().contains("spoof.example")
+        }
     }
 }

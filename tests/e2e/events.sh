@@ -46,7 +46,11 @@ for path in pathlib.Path(sys.argv[1]).glob("part-*/$Queue/*.sqlite"):
             db.execute("ALTER TABLE messages DROP COLUMN " + column)
 PY
 echo 'BLADE_QUEUE_TOKEN=test-token' >"$work/secrets"
-start tests/apps/queues --cells 4 --secrets "$work/secrets"
+mkdir "$work/service"
+cp tests/services/routed.js "$work/service/worker.js"
+echo '{"name":"api","main":"worker.js","route":"/queues/*","vars":{"NAME":"api"}}' >"$work/service/wrangler.json"
+start tests/apps/queues --cells 4 --secrets "$work/secrets" --service "$work/service" --trust-proxy 127.0.0.1/32
+check "the service owns /queues/* except for pull and ack" "$(get queues/other)" api
 check "the queue token stays out of env" "$(get secret)" undefined
 python3 tests/apps/queues/pull.py "$port" || failed=1
 check_app queues concurrent

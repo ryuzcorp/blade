@@ -1,0 +1,93 @@
+/// A Worker route has at most two stars, before the host and after the path.
+namespace config
+
+pub struct Route {
+    scheme: str
+    host: str
+    suffix: bool
+    path: str
+    prefix: bool
+}
+
+priv fn route(value: std.json.Value) -> Route fails { AppError } {
+    let pattern = value.as_str() ?? ""
+    let custom = false
+    if value.is_object() {
+        check_fields(value, "route", ["pattern", "custom_domain", "zone_id", "zone_name"])?
+        pattern = text_of(value, "pattern")
+        if value.get_view("custom_domain") is .Some(v) { custom = v.as_bool() ?? fail refused("route.custom_domain must be a boolean") }
+        for key in ["zone_id", "zone_name"] {
+            if value.get_view(key) is .Some(v) && v.as_str() is .None { fail refused("route.${key} must be a string") }
+        }
+    }
+    let bad = refused("invalid route pattern ${value.encode()}")
+    if pattern.is_empty() || pattern.contains("?") || pattern.contains("#") || pattern.contains("\\") { fail bad }
+    for b in std.bytes.of_str(pattern) { if b <= 32 || b == 127 { fail bad } }
+    let scheme = if pattern.starts_with("https://") { "https" } else if pattern.starts_with("http://") { "http" } else { "" }
+    let start = if scheme.is_empty() { 0u64 } else { scheme.len() + 3 }
+    let rest = pattern[start..pattern.len()]
+    let slash = rest.find("/") ?? rest.len()
+    let host = std.text.ascii_lower_str(rest[0..slash].clone())
+    if custom && (!scheme.is_empty() || slash < rest.len()) { fail refused("a custom domain cannot have a scheme or path") }
+    let suffix = host.is_empty() || host.starts_with("*")
+    if (!scheme.is_empty() && host.is_empty()) || (custom && suffix) { fail bad }
+    if host.starts_with("*") {
+        host = host[1..host.len()].clone()
+        if !host.is_empty() && !host.starts_with(".") { fail bad }
+    }
+    if host.contains("*") || host.contains("@") || host.contains(":") || host == "." { fail bad }
+    let path = if slash < rest.len() { rest[slash..rest.len()].clone() } else if custom { "/*" } else { "/" }
+    let prefix = path.ends_with("*")
+    if prefix { path = path[0..path.len() - 1].clone() }
+    if path.contains("*") { fail bad }
+    Route { scheme, host, suffix, path, prefix }
+}
+
+priv fn routes_of(options: std.json.Value) -> Vec<Route> fails { AppError } {
+    if options.get_view("route") is .Some(one) {
+        if options.get_view("routes") is .Some(_) { fail refused("use either route or routes") }
+        return [route(one)?]
+    }
+    let routes: Vec<Route> = []
+    for value in list_of(options, "", "routes")? { routes.push(route(value)?) }
+    routes
+}
+
+pub fn Route.pattern(r: Route) -> str {
+    let scheme = if r.scheme.is_empty() { "" } else { "${r.scheme}://" }
+    let before = if r.suffix { "*" } else { "" }
+    let after = if r.prefix { "*" } else { "" }
+    "${scheme}${before}${r.host}${r.path}${after}"
+}
+
+priv fn Route.matches(r: Route, url: std.url.Url) -> bool {
+    if !r.scheme.is_empty() && r.scheme != url.scheme { return false }
+    if r.suffix {
+        if !url.host.ends_with(r.host) { return false }
+    } else if url.host != r.host { return false }
+    if r.prefix { url.path.starts_with(r.path) } else { url.path == r.path && url.query is .None }
+}
+
+priv fn Route.beats(r: Route, other: Route) -> bool {
+    if r.suffix != other.suffix { return !r.suffix }
+    if r.host.len() != other.host.len() { return r.host.len() > other.host.len() }
+    if r.path.len() != other.path.len() { return r.path.len() > other.path.len() }
+    if r.prefix != other.prefix { return !r.prefix }
+    !r.scheme.is_empty() && other.scheme.is_empty()
+}
+
+/// The main Worker is first and takes every request that matched nothing.
+pub fn route_worker(routes: [Vec<Route>], text: str) -> u64 {
+    let url = std.url.parse(text) ?? return 0
+    let best: Option<Route> = .None
+    let owner: u64 = 0
+    for i in 0..routes.len() {
+        for r in routes[i] {
+            if !r.matches(url) { continue }
+            if best is .Some(other) && !r.beats(other) { continue }
+            best = .Some(r.clone())
+            owner = i
+        }
+    }
+    owner
+}

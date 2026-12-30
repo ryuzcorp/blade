@@ -77,6 +77,39 @@ Each environment needs its own `hyperdrive` list. The operator supplies the URL 
 For local development an entry may also have `"localConnectionString": "postgres://app@localhost/books"`.
 Blade strips it before bundling or deploying. It accepts `caching` but does not cache query results.
 
+## Routes
+
+To give a `--service` Worker public requests, put `route` or `routes` in its own `wrangler.json`.
+
+```json
+{
+  "name": "api",
+  "routes": [
+    "api.example.com/v1/*",
+    { "pattern": "*.example.com/auth/*", "zone_name": "example.com" },
+    { "pattern": "shop.example.org", "custom_domain": true },
+    "/api/*"
+  ]
+}
+```
+
+For one pattern, `"route": "/api/*"` suffices. A path alone goes by any host. A custom domain takes
+every path on that host. `zone_name` and `zone_id` have no effect here.
+
+The host ignores case and the port. `*.example.com` leaves out `example.com` itself. An exact host
+wins over a suffix, then the longer suffix wins. On the same host the longer path wins. Case matters
+in the path. End a pattern with `*` to include longer paths and query strings. Start it with `http://`
+or `https://` to match just that scheme.
+
+Two Workers cannot declare the same route. For example, the custom domain `shop.example.org`
+conflicts with `SHOP.example.org/*` on another Worker.
+
+The app takes whatever matches nothing, even when it has routes of its own. The chosen Worker serves
+its own files and handles WebSocket upgrades. A service binding still goes straight to the Worker it names.
+
+BLADE handles the [queue pull and ack endpoints](cli.md#pulling-messages) before matching Worker
+routes. Without a queue token those endpoints return 404.
+
 ## Client certificates and mail
 
 Use `env.MY_CERT.fetch(url, init)` for HTTPS. The operator supplies `cert-1` with
@@ -302,7 +335,8 @@ creation and deletion events ride along best-effort.
 ## Environments, constants and limits
 
 Both `blade serve app --env prod` and `blade deploy app --env prod --bucket … --endpoint …` select `env.prod`.
-A missing environment stops the command. Each `--service` directory uses its own top-level config.
+The app must have that environment. Each `--service` uses its own `env.prod` if present, or its top-level config.
+An environment inherits the routes unless it sets `route` or `routes`. Use `"routes": []` to clear them.
 
 ```json
 {

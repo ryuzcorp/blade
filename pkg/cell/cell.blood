@@ -854,7 +854,11 @@ priv fn Cell.handle_request(mut c: Cell, f: wire.Frame) needs { handover.ThreadT
             c.open_object(head_text(to, "cls"), head_text(to, "obj"), head_text(to, "name"))
         } else {
             let target = to.as_str() ?? ""
-            if target == "worker" { c.open_worker(WORKER) }
+            if target == "ingress" {
+                // A request may have waited while this shard was replaced. Use the routes of the code that will run it.
+                let owner = if c.app.programs.len() == 1 { WORKER } else { config.route_worker(c.app.routes, f.text("url") ?? "") }
+                c.open_worker(owner)
+            } else if target == "worker" { c.open_worker(WORKER) }
             else if target.starts_with("service:") { c.open_service(target[8..target.len()]) }
             else if target.starts_with("dynamic:") { c.dynamic_target(target, f.number("parent") ?? 0) }
             else { .Err(wire.NO_OBJECT) }
@@ -1591,13 +1595,13 @@ priv fn bytes_below(dir: str) -> u64 needs { std.sys.Fs } {
 
 /// The `blade cell` process: shard `shard` of `cells`, over its link to `front`.
 /// `replicated` ones own only the objects that `front` gives them.
-pub fn run(link_fd: i32, dir: str, data: str, shard: u64, cells: u64, replicated: bool, max_object_bytes: u64, max_data_bytes: u64, ceilings: config.Limits, environment: str, ai_rest: bool, email_webhook: bool, bindings: str, catalog: str, service_dirs: Vec<str>, oidc_account: str, oidc_issuer: str) -> u8 needs { std.os.Libc, handover.ThreadTime, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio } {
+pub fn run(link_fd: i32, dir: str, data: str, shard: u64, cells: u64, replicated: bool, max_object_bytes: u64, max_data_bytes: u64, ceilings: config.Limits, environment: str, ai_rest: bool, email_webhook: bool, bindings: str, catalog: str, service_envs: Vec<str>, oidc_account: str, oidc_issuer: str) -> u8 needs { std.os.Libc, handover.ThreadTime, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio } {
     let link = std.os.from_raw(link_fd)
     let inbox = std.sync.Shared.new_mutex<Inbox>(Inbox { input: std.bytes.Bytes.new(), waiting: std.VecDeque.new<wire.Frame>() })
     let pages = std.sync.Shared.new_mutex<bsqlite.PagedFiles>(bsqlite.PagedFiles.new())
     // Also where no page is ever missing: with a second set of files, all of Bless and SQLite would be compiled twice.
     let done = provide { PageProvider.Link(link, inbox), bsqlite.PagedFs(pages) } {
-        try run_shard(link, inbox, pages, dir, data, shard, cells, replicated, max_object_bytes, max_data_bytes, ceilings, environment, ai_rest, email_webhook, bindings, catalog, service_dirs, oidc_account, oidc_issuer)
+        try run_shard(link, inbox, pages, dir, data, shard, cells, replicated, max_object_bytes, max_data_bytes, ceilings, environment, ai_rest, email_webhook, bindings, catalog, service_envs, oidc_account, oidc_issuer)
     }
     std.sync.Shared.release_mutex(move inbox)
     std.sync.Shared.release_mutex(move pages)
@@ -1606,9 +1610,12 @@ pub fn run(link_fd: i32, dir: str, data: str, shard: u64, cells: u64, replicated
     if done.is_ok() { 0 } else { 1 }
 }
 
-priv fn run_shard(link: std.os.Fd, inbox: std.sync.Shared<std.sync.Mutex<Inbox>>, pages: std.sync.Shared<std.sync.Mutex<bsqlite.PagedFiles>>, dir: str, data: str, shard: u64, cells: u64, replicated: bool, max_object_bytes: u64, max_data_bytes: u64, ceilings: config.Limits, environment: str, ai_rest: bool, email_webhook: bool, bindings: str, catalog: str, service_dirs: [str], oidc_account: str, oidc_issuer: str) needs { std.os.Libc, handover.ThreadTime, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio } fails { config.AppError } {
+priv fn run_shard(link: std.os.Fd, inbox: std.sync.Shared<std.sync.Mutex<Inbox>>, pages: std.sync.Shared<std.sync.Mutex<bsqlite.PagedFiles>>, dir: str, data: str, shard: u64, cells: u64, replicated: bool, max_object_bytes: u64, max_data_bytes: u64, ceilings: config.Limits, environment: str, ai_rest: bool, email_webhook: bool, bindings: str, catalog: str, service_envs: [str], oidc_account: str, oidc_issuer: str) needs { std.os.Libc, handover.ThreadTime, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio } fails { config.AppError } {
     let inputs = Sources.new(false)
-    let app = load_app(dir, service_dirs, [], environment, ceilings, ai_rest, email_webhook, bindings, catalog, mut inputs)?
+    let service_dirs = ["/services/${i}" for i in 0..service_envs.len()]
+    let environments: Vec<str> = [environment.clone()]
+    environments.append_move(service_envs.to_vec())
+    let app = load_app(dir, service_dirs, [], environments, ceilings, ai_rest, email_webhook, bindings, catalog, mut inputs)?
     let num_workers = app.programs.len()
     let index: Vec<bsqlite.Database> = Vec.new_linear<bsqlite.Database>()
     let alarms: Map<str, i64> = Map.new<str, i64>()

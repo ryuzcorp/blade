@@ -1,3 +1,6 @@
+echo "# inbound TLS"
+PORT="$port" tests/tls/run.sh || failed=1
+
 # Outbound mTLS and the environment-scoped bindings.
 echo "# client TLS and bindings"
 . tests/tcp/cert.sh

@@ -153,6 +153,7 @@ const _assetGlob = (pattern: string, path: string): boolean => {
 const _routeAsset = (config: AssetConfig, request: Request, worker: boolean): Response | null => {
   const first = config.run_worker_first;
   if (first === true || (worker && request.method !== "GET" && request.method !== "HEAD")) return null;
+  if (worker && request.headers.get("upgrade")?.toLowerCase() === "websocket") return null;
   const url = new URL(request.url);
   if (Array.isArray(first)) {
     // An exclusion wins even over a more specific inclusion.

@@ -82,6 +82,13 @@ check "blade deploy" "$(AWS_ACCESS_KEY_ID=key AWS_SECRET_ACCESS_KEY=secret ./bin
 check "blade deploy applies the app's migrations" "$(curl -fsS "localhost:$((port + 10))/test/blood/migrations.json" | jq -c .tags)" '["v1"]'
 check "blade deploy --json prints no OIDC identity for an app without OIDC bindings" "$(AWS_ACCESS_KEY_ID=key AWS_SECRET_ACCESS_KEY=secret ./bin/blade deploy "$app" --bucket s3://test/blood --endpoint "http://127.0.0.1:$((port + 10))" --json 2>/dev/null | jq -c '{uses, identity}')" '{"uses":[],"identity":null}'
 
+jq '.routes = ["blood.example.com/*", "/users/*"]' "$app/wrangler.json" >"$work/routes.json"
+mv "$work/routes.json" "$app/wrangler.json"
+fresh tests/fleet --service "$app"
+check "a Blood service by host" "$(curl -fsS -H 'Host: blood.example.com' "localhost:$port/")" "Hello, World!"
+check "a Blood service by path and the main Worker by default" "$(get users/7) $(get up)" "user 7 up"
+check "a routed Blood service applies its migrations" "$(jq -c .tags "$work/data/migrations.json")" '["v1"]'
+
 check "blade build wants Blood" "$(./bin/blade build tests/apps/context --out "$work/no" 2>&1)" 'blade: blade build is for Workers in Blood, and "main" is no .blood file'
 check "a missing compiler" "$(BLADE_BLOOD=/none ./bin/blade build "$app" --out "$work/no" 2>&1 | grep -o "needs the compiler")" "needs the compiler"
 # The last ones, as they break the app.

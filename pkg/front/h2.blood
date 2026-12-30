@@ -139,26 +139,27 @@ priv fn Multiplex.upload(mut h: Multiplex, id: u32, move bytes: Vec<u8>, end: bo
     if end { emit(mut frames, "{\"t\":\"end\",\"sid\":${id}}", []) }
 }
 
-priv fn Multiplex.request(mut h: Multiplex, id: u32, fields: Vec<http.H2Field>, end: bool, mut out: std.bytes.Bytes, mut frames: std.VecDeque<wire.Frame>, now: u64) {
+priv fn Multiplex.request(mut h: Multiplex, id: u32, fields: Vec<http.H2Field>, end: bool, ingress: Ingress, mut out: std.bytes.Bytes, mut frames: std.VecDeque<wire.Frame>, now: u64) {
     let method = ""
     let host = ""
     let target = ""
     let headers: Vec<str> = []
+    let forwarded = Forwarded {}
     let cookies: Vec<str> = []
     for field in fields {
         let name = std.text.from_utf8_lossy(field.name)
         let value = std.text.from_utf8_lossy(field.value)
         if name == ":method" { method = value }
         else if name == ":path" { target = value }
-        else if name == ":authority" || name == "host" { host = value }
+        else if name == ":authority" || (name == "host" && host.is_empty()) { host = value }
         else if name == "cookie" { cookies.push(value) }
-        else if !name.starts_with(":") { headers.push("[${std.json.encode<str>(name)},${std.json.encode<str>(value)}]") }
+        else if !name.starts_with(":") && name != "host" { forwarded.header(name, value, mut headers) }
     }
     headers.push("[\"host\",${std.json.encode<str>(host)}]")
     if !cookies.is_empty() { headers.push("[\"cookie\",${std.json.encode<str>(std.text.join(cookies, "; "))}]") }
-    let url = "https://${host}${target}"
+    let incoming = ingress.fields(forwarded, host, target, "HTTP/2", mut headers)
     let body = if end { "" } else { ",\"body\":${id}" }
-    let head = "{\"t\":\"req\",\"id\":${id},\"to\":\"worker\",\"kind\":\"http\",\"url\":${std.json.encode<str>(url)},\"method\":${std.json.encode<str>(method)},\"headers\":[${std.text.join(headers, ",")}]${body}}"
+    let head = "{\"t\":\"req\",\"id\":${id},\"to\":\"ingress\",\"kind\":\"http\",${incoming},\"method\":${std.json.encode<str>(method)}${body}}"
     if head.len() > wire.MAX_HEAD || h.streams.len() >= MAX_H2_STREAMS.to_u64() {
         h.conn.reset(id, .EnhanceYourCalm, mut out)
         return
@@ -168,7 +169,7 @@ priv fn Multiplex.request(mut h: Multiplex, id: u32, fields: Vec<http.H2Field>, 
     emit(mut frames, head, [])
 }
 
-pub fn Multiplex.ingest(mut h: Multiplex, src: [u8], mut out: std.bytes.Bytes, mut frames: std.VecDeque<wire.Frame>, now: u64) {
+pub fn Multiplex.ingest(mut h: Multiplex, src: [u8], ingress: Ingress, mut out: std.bytes.Bytes, mut frames: std.VecDeque<wire.Frame>, now: u64) {
     if now >= h.period_ms + 1000 { h.period_ms = now; h.controls = 0 }
     let at: u64 = 0
     while at < src.len() && !h.closed {
@@ -189,7 +190,7 @@ pub fn Multiplex.ingest(mut h: Multiplex, src: [u8], mut out: std.bytes.Bytes, m
             },
             .Ok(.None) => break,
             .Ok(.Some(e)) => match move e {
-                .Headers { stream, headers, end_stream } => h.request(stream, headers, end_stream, mut out, mut frames, now),
+                .Headers { stream, headers, end_stream } => h.request(stream, headers, end_stream, ingress, mut out, mut frames, now),
                 .Data { stream, bytes, end_stream } => {
                     h.upload(stream, move bytes, end_stream, mut out, mut frames, now)
                 },

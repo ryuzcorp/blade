@@ -11,9 +11,6 @@ echo "# tcp"
 crash
 PORT="$port" tests/tcp/run.sh || failed=1
 
-echo "# inbound TLS"
-PORT="$port" tests/tls/run.sh || failed=1
-
 echo "# binding sockets"
 fresh tests/apps/network
 check_app "binding sockets" ""
@@ -38,12 +35,21 @@ done
 check "EventSource releases all streams" "$stats" 5/4
 kill "$server"
 server=
+probe_client() { curl --noproxy '*' -fsS --max-time 10 "$@" "http://127.0.0.1:$port/client"; }
+forwarded=(-H "CF-Connecting-IP: 1.2.3.4" -H "X-Forwarded-Proto: https")
+fresh tests/tls/app
+check "ignore untrusted headers" "$(probe_client "${forwarded[@]}")" '["127.0.0.1","http:","HTTP/1.1",null,null]'
+fresh tests/tls/app --trust-proxy 127.0.0.1/32 --trust-proxy fd00::/8
+check "trusted client and scheme" "$(probe_client "${forwarded[@]}")" '["1.2.3.4","https:","HTTP/1.1",null,null]'
+check "rightmost untrusted hop" "$(probe_client -H 'X-Forwarded-For: 1.2.3.4, 192.0.2.1, fd00::2')" '["192.0.2.1","http:","HTTP/1.1",null,null]'
+check "bad hop" "$(probe_client -H 'X-Forwarded-For: 1.2.3.4, unknown')" '["127.0.0.1","http:","HTTP/1.1",null,null]'
 
 echo "# IPv6"
 if ipv6_available; then
     fresh tests/tls/app --host ::1
     url="http://[::1]:$port"
     check "IPv6 HTTP/1.1 Host" "$(curl --noproxy '*' -fsS --http1.1 --max-time 10 "$url/probe")" "$url/probe"
+    check "IPv6 peer" "$(curl --noproxy '*' -fsS "${forwarded[@]}" "$url/client")" '["::1","http:","HTTP/1.1",null,null]'
     timeout -k 2 15 node tests/ipv6.mjs --inbound "$url" || failed=1
     . tests/tcp/cert.sh
     mkfifo "$work/ports"

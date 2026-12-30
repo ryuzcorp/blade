@@ -1145,8 +1145,7 @@ const routes = {
  // -------------------------------------------------------------- incoming
   "/incoming/request": (request) => {
     const base = new URL(request.url).origin;
- // `?without=cfKeysSorted` drops the edge-metadata keys: BLADE hardcodes
- // `cf` to `{}`, so the key lists can never agree by construction.
+    // The two listeners supply different connection metadata in `cf`.
     const without = new URL(request.url).searchParams.get("without");
     const out = {
       url: request.url.replace(base, "<base>"),

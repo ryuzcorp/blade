@@ -61,7 +61,11 @@ priv fn Secure.open(mut s: Secure, port: u64, mut c: Client, mut requests: std.b
             },
             .Ok(.Established { session, peer }) => {
                 s.session.push_linear(move session)
-                c.https = true
+                c.ingress.cipher = match peer.suite {
+                    .Aes128GcmSha256 => "AEAD-AES128-GCM-SHA256",
+                    .Aes256GcmSha384 => "AEAD-AES256-GCM-SHA384",
+                    .ChaCha20Poly1305Sha256 => "AEAD-CHACHA20-POLY1305-SHA256",
+                }
                 c.active_ms = now.ms
                 if peer.alpn == .Some("h2") { c.h2.push(Multiplex.new(mut c.output, now.ms)) }
             },

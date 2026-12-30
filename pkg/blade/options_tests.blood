@@ -54,6 +54,15 @@ test "only a local app selects an environment and only serve sets host ceilings"
     }
 }
 
+test "trust-proxy takes one network each time and only on serve" {
+    provide { std.sys.SystemEnv } {
+        let .Some(o) = parse_options(["serve", "app", "--trust-proxy", "127.0.0.1/32", "--trust-proxy", "fd00::/8"]) else { assert false; return }
+        assert o.trust_proxy == ["127.0.0.1/32", "fd00::/8"]
+        assert parse_options(["serve", "app", "--trust-proxy", "127.0.0.1/33"]) is .None
+        assert parse_options(["deploy", "app", "--bucket", "s3://test", "--endpoint", "http://localhost", "--trust-proxy", "::1/128"]) is .None
+    }
+}
+
 test "serve accepts literal addresses and advertises IPv6 with a port" {
     provide { std.sys.SystemEnv } {
         for host in ["::1", "[::1]", "::", "[::]", "2001:db8::1"] {

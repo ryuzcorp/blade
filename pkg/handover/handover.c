@@ -2,6 +2,7 @@
  * one to a process that runs, and open one again. A message is one byte that says what the descriptor is, and the
  * descriptor. */
 #define _GNU_SOURCE
+#include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
@@ -16,6 +17,29 @@
 union control { char bytes[CMSG_SPACE(sizeof(int))]; struct cmsghdr align; };
 
 int blade_inherit(int fd) { return fcntl(fd, F_SETFD, 0); }
+
+/* Take the address with the connection. No second system call in front's jail. */
+int blade_accept_client(int listener, uint8_t *ip, size_t size) {
+    struct sockaddr_storage peer;
+    socklen_t len = sizeof peer;
+    int fd = accept4(listener, (struct sockaddr *)&peer, &len, SOCK_NONBLOCK | SOCK_CLOEXEC);
+    if (fd < 0) return -1;
+    int family = peer.ss_family;
+    const void *addr;
+    if (family == AF_INET) {
+        addr = &((struct sockaddr_in *)&peer)->sin_addr;
+    } else {
+        const struct in6_addr *v6 = &((struct sockaddr_in6 *)&peer)->sin6_addr;
+        addr = v6;
+        if (IN6_IS_ADDR_V4MAPPED(v6)) {
+            family = AF_INET;
+            addr = v6->s6_addr + 12;
+        }
+    }
+    if (inet_ntop(family, addr, (char *)ip, size)) return fd;
+    close(fd);
+    return -1;
+}
 
 int blade_give(int link, uint8_t what, int fd) {
     union control control = {0};

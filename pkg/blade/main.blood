@@ -15,7 +15,7 @@ priv const MAX_STORAGE_LIMIT_BYTES: u64 = 1_099_511_627_776
 priv fn usage() -> u8 needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("usage: blade serve [APP_DIR] [--env NAME] [--port N] [--host ADDR] [--data DIR] [--cells N] [--max-object-bytes N] [--max-data-bytes N]")
     std.sys.Stdio.eprintln("                   [--admin ADDR:PORT] [--secrets FILE] [--tls-cert FILE --tls-key FILE] [--mtls-cert ID=CERT,KEY]... [--email-endpoint URL] [--max-cpu-ms N] [--max-subrequests N]")
-    std.sys.Stdio.eprintln("                   [--service DIR]... [--allow-fetch HOST]... [--allow-connect HOST:PORT]... [--ai-endpoint URL] [--hyperdrive ID=URL]...")
+    std.sys.Stdio.eprintln("                   [--service DIR]... [--trust-proxy CIDR]... [--allow-fetch HOST]... [--allow-connect HOST:PORT]... [--ai-endpoint URL] [--hyperdrive ID=URL]...")
     std.sys.Stdio.eprintln("                   [--bucket s3://NAME --endpoint URL [--region NAME] [--advertise ADDR:PORT] [--confirm bucket|peers]]")
     std.sys.Stdio.eprintln("       blade deploy APP_DIR [--env NAME] [--service DIR]... --bucket s3://NAME[/PREFIX] --endpoint URL [--region NAME] [--json]")
     std.sys.Stdio.eprintln("       blade build APP_DIR [--env NAME] [--out DIR]")
@@ -110,6 +110,10 @@ priv fn parse_options(raw: [str]) -> Option<keeper.Options> needs { std.sys.Env 
         else if args[i] == "--max-object-bytes" { o.max_object_bytes = number(value, MIN_STORAGE_LIMIT_BYTES, MAX_STORAGE_LIMIT_BYTES) ?? return .None }
         else if args[i] == "--max-data-bytes" { o.max_data_bytes = number(value, MIN_STORAGE_LIMIT_BYTES, MAX_STORAGE_LIMIT_BYTES) ?? return .None }
         else if args[i] == "--service" { o.services.push(worker(value)) }
+        else if args[i] == "--trust-proxy" {
+            if front.proxy_network(value) is .None { return .None }
+            o.trust_proxy.push(value.clone())
+        }
         else if args[i] == "--allow-fetch" { o.allowed.push(value.clone()) }
         else if args[i] == "--hyperdrive" {
             let at = value.find("=") ?? return .None
@@ -154,7 +158,7 @@ priv fn run_jailed(role: str, link: i32, args: Vec<str>) -> u8 needs { std.os.Li
     if (try handover.Descriptors.blade_lockdown()) is .Err(_) {
         fail front.StartError { message: "Cannot restrict the jailed process with seccomp" }
     }
-    if role == "front" && args.len() == 6 { return front.run(link, std.num.parse_u64(args[0]) ?? 1, args[1] == "fetch", args[2] == "connect", args[3] == "replicated", std.num.parse_u64(args[4]) ?? 1000, args[5] == "ai", std.sys.Env.var("BLADE_QUEUE_TOKEN") ?? "", std.sys.Env.var("BLADE_DATA_TOKEN") ?? "", std.sys.Env.var("BLADE_ARTIFACTS_MAX_PUSH_BYTES") ?? "", std.sys.Env.var("BLADE_ARTIFACTS_WEBHOOK_URL") ?? "", std.sys.Env.var("BLADE_ARTIFACTS_WEBHOOK_SECRET") ?? "")? }
+    if role == "front" && args.len() >= 6 { return front.run(link, std.num.parse_u64(args[0]) ?? 1, args[1] == "fetch", args[2] == "connect", args[3] == "replicated", std.num.parse_u64(args[4]) ?? 1000, args[5] == "ai", std.sys.Env.var("BLADE_QUEUE_TOKEN") ?? "", std.sys.Env.var("BLADE_DATA_TOKEN") ?? "", std.sys.Env.var("BLADE_ARTIFACTS_MAX_PUSH_BYTES") ?? "", std.sys.Env.var("BLADE_ARTIFACTS_WEBHOOK_URL") ?? "", std.sys.Env.var("BLADE_ARTIFACTS_WEBHOOK_SECRET") ?? "", args[6..args.len()])? }
     if role == "cell" && args.len() >= 12 {
         let max_object_bytes = std.num.parse_u64(args[5]) ?? DEFAULT_MAX_OBJECT_BYTES
         let max_data_bytes = std.num.parse_u64(args[6]) ?? DEFAULT_MAX_DATA_BYTES
@@ -209,6 +213,14 @@ priv fn run(args: Vec<str>) -> u8 needs { std.os.Libc, handover.Partitions, hand
         if o.secrets is .Some(file) { let _ = o.private_path(file, "--secrets")? }
     }
     keeper.check_tools()?
+    if !o.app.environment.is_empty() {
+        for i in 0..o.services.len() {
+            let root = config.read_file(o.services[i].code.dir)?
+            if root.get_view("env") is .Some(env) && env.get_view(o.app.environment).is_some() {
+                o.services[i].environment = o.app.environment.clone()
+            }
+        }
+    }
     if args[0] == "deploy" { return deploy(o, data)? }
     startup_bindings(mut o)?
     // The egress process the federated exchanges need starts with the
