@@ -220,7 +220,7 @@ async function sourceTests(origin, denied, test) {
       };
       source.onmessage = event => {
         seen.push([event.data, event.origin, event.lastEventId, event instanceof MessageEvent]);
-        if (event.data === "reconnected") {
+        if (event.data === "7") {
           source.close();
           source.close();
           seen.push(["closed", source.readyState]);
@@ -231,7 +231,8 @@ async function sourceTests(origin, denied, test) {
     });
     equal(events, [
       ["open", 1], ["café\nline two", origin, "42-☃", true], ["update", "2", "42-☃"],
-      ["retry", 0], ["open", 1], ["reconnected", origin, "42-☃", true], ["closed", 2],
+      ["go", origin, "7", true],
+      ["retry", 0], ["open", 1], ["7", origin, "7", true], ["closed", 2],
     ]);
   });
   await test("leave an active source for invocation cleanup", async () => {

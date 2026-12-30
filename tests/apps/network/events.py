@@ -20,14 +20,16 @@ class Events(BaseHTTPRequestHandler):
             # Split a UTF-8 character, a CRLF and an event across reads.
             for piece in (b"\xef\xbb\xbf: hello\r\nretry: 10\rid: 42-\xe2\x98\x83\r\ndata: caf\xc3",
                           b"\xa9\r", b"\ndata: line two\r\n\r", b"\nevent: update\ndata: 2\n\n",
+                          b"id: 7\r\ndata: go\r\n\r",
                           b"id: incomplete\ndata: missing terminator"):
                 self.wfile.write(piece)
                 time.sleep(0.02)
             return
         try:
-            # The client can only send an ASCII id back (Headers values are ByteStrings);
-            # the reconnect still proves the id below was seen, since only /stream resumes.
-            self.wfile.write(b"data: reconnected\n\ndata: after close\n\n")
+            # Latin-1 up and back is the byte round trip; UTF-8 decodes like the wire,
+            # so lone octets become U+FFFD exactly as they do on the way in.
+            last = self.headers.get("Last-Event-ID", "none").encode("latin-1").decode("utf-8")
+            self.wfile.write(f"data: {last}\n\ndata: after close\n\n".encode())
             for _ in range(250):
                 time.sleep(0.02)
                 self.wfile.write(b": alive\n\n")

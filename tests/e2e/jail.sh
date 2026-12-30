@@ -23,10 +23,12 @@ head -c 5000000 /dev/urandom >"$work/bytes"
 curl -s -D "$work/head" -H 'x-sent: yes' --data-binary @"$work/bytes" "localhost:$port/echo" -o "$work/back"
 check "5 MB of bytes round trip" "$(cmp "$work/bytes" "$work/back" && echo same)" same
 check "status and headers" "$(tr -d '\r' <"$work/head" | grep -icE '^(HTTP/1.1 202|x-got: yes|transfer-encoding: chunked|content-length)')" 3
-curl -s -D "$work/head" -H $'x-sent: a\x80\xff\xc3\xa9z' --data 'echo' "localhost:$port/echo" -o /dev/null
-# Like workerd, field values decode as UTF-8: lone octets become U+FFFD, so the
-# echo carries the replacement bytes, not the raw ones.
-check "header octets round trip" "$(LC_ALL=C grep -aiFx $'x-got: a\xef\xbf\xbd\xef\xbf\xbd\xc3\xa9z\r' "$work/head" | wc -l)" 1
+curl -s -D "$work/head" -H $'x-sent: a\xc3\xa9z' --data 'echo' "localhost:$port/echo" -o /dev/null
+# Like workerd, field values decode as UTF-8: valid sequences round-trip byte-identical.
+# (Lone octets become U+FFFD on the way in and can no longer be set as a field value,
+# so no echo can carry them; that loss is pinned live by the workerd corpus case
+# header-non-ascii-bytes instead.)
+check "header octets round trip" "$(LC_ALL=C grep -aiFx $'x-got: a\xc3\xa9z\r' "$work/head" | wc -l)" 1
 get poison >/dev/null; sleep 2.5
 check "an alarm that never returns is stopped" "$(get poisoned)" 0
 
