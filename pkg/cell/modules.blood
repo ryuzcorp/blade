@@ -125,7 +125,7 @@ pub struct Bundle {
 
 priv fn bundle_start(runtime: str, options: std.json.Value) -> Bundle {
     let modern = config.modern_registry(options)
-    let named_wasm = config.enabled(options, "wasm_source_url_support", "no_wasm_source_url_support", "2026-12-01")
+    let named_wasm = config.enabled(options, "wasm_source_url_support")
     let builtins: Vec<str> = []
     if config.node_of(options) == .All { builtins = NODE_CORE.to_vec() }
     else if options.get_view("compatibility_flags") is .Some(.List { items }) {

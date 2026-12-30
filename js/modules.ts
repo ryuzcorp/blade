@@ -100,7 +100,7 @@ const _moduleRegistry = (entries: ModuleTable, main: string, config: AppConfig) 
           Object.assign(ns, { version });
           proc.versions.node = version.slice(1);
         }
-        if (config.node && config.node.date >= "2025-04-01") Object.assign(proc.env, config.node.env);
+        if (config.node && _compatibilityFlags.nodejs_compat_populate_process_env) Object.assign(proc.env, config.node.env);
         const getBuiltinModule = (id: string) => {
           if (typeof id !== "string") throw new TypeError("The id must be a string");
           const name = id.startsWith("node:") ? id : "node:" + id;

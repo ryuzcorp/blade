@@ -134,6 +134,40 @@ test "the program learns its flags, each once" {
     assert out.contains(",\"flags\":[\"fetch_redirect_error\"]")
 }
 
+test "compatibility pairs conflict in either order" {
+    for flag in compatibility_flags() {
+        if flag.disable_flag.is_empty() { continue }
+        let expected = "wrangler.json: compatibility flags \"${flag.enable_flag}\" and \"${flag.disable_flag}\" cannot be used together"
+        assert reading("{\"compatibility_flags\":[\"${flag.enable_flag}\",\"${flag.disable_flag}\"]}") == expected
+        assert reading("{\"compatibility_flags\":[\"${flag.disable_flag}\",\"${flag.enable_flag}\"]}") == expected
+    }
+}
+
+test "compatibility dates and explicit overrides use the same table" {
+    for flag in compatibility_flags() {
+        let early = std.json.Value.parse("{\"compatibility_date\":\"2000-01-01\"}") ?? .Null
+        assert !flag_enabled(early, flag)
+        let on = std.json.Value.parse("{\"compatibility_date\":\"2000-01-01\",\"compatibility_flags\":[\"${flag.enable_flag}\"]}") ?? .Null
+        assert flag_enabled(on, flag)
+        if !flag.default_on_date.is_empty() {
+            let date = std.json.Value.parse("{\"compatibility_date\":\"${flag.default_on_date}\"}") ?? .Null
+            assert flag_enabled(date, flag)
+        }
+        if !flag.disable_flag.is_empty() {
+            let off = std.json.Value.parse("{\"compatibility_date\":\"2099-12-31\",\"compatibility_flags\":[\"${flag.disable_flag}\"]}") ?? .Null
+            assert !flag_enabled(off, flag)
+        }
+    }
+}
+
+test "the runtime receives resolved date defaults and explicit overrides" {
+    assert reading("{\"compatibility_date\":\"2026-11-23\"}").contains("\"nodejs_process_version_24\":false")
+    assert reading("{\"compatibility_date\":\"2026-11-24\"}").contains("\"nodejs_process_version_24\":true")
+    assert reading("{\"compatibility_date\":\"2026-11-24\",\"compatibility_flags\":[\"no_nodejs_process_version_24\"]}").contains("\"nodejs_process_version_24\":false")
+    assert reading("{\"compatibility_flags\":[\"nodejs_compat_populate_process_env\"]}").contains("\"nodejs_compat_populate_process_env\":true")
+    assert reading("{\"compatibility_flags\":[\"no_webcrypto_ed25519_spec_verify\"]}") == "wrangler.json: compatibility flag \"no_webcrypto_ed25519_spec_verify\" is not supported"
+}
+
 test "ignore patterns are relative to the asset root or match a basename" {
     let rules = ignore_rules("# ignored\n\n/root\ncache/\n*.txt\n!keep.txt\nsrc/**/test*.js\nfiles/*/a\n") ?? []
     assert ignored(rules, ["root"], false)

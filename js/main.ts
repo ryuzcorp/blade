@@ -32,6 +32,7 @@ interface AppConfig {
   released?: string[];
   date?: string;
   flags?: string[];
+  compatibility?: Record<string, boolean>;
   capabilities?: { name: string; stub: Binding }[];
   resources?: { name: string; binding: ConfigBinding }[];
   outbound?: Binding | null;
@@ -176,24 +177,22 @@ const _start = (modules: ModuleTable, main: string, config: AppConfig, to: strin
   for (const flag of config.flags ?? []) _flags.add(flag);
   _compatDate = config.date ?? "";
   for (const name of classes) _objectClasses.add(name);
-  for (const flag of _flags) _compatibilityFlags[flag] = true;
-  _compatibilityFlags.rpc_dispose_cancels_call = _rpcDisposeCancels();
-  const flag = (name: string, since: string, off = `no_${name}`): boolean =>
-    _compatibilityFlags[name] = _flags.has(name) || (_compatDate >= since && !_flags.has(off));
+  Object.assign(_compatibilityFlags, config.compatibility);
+  // Undated, unflagged apps keep their compact config and their boolean globals.
+  for (const name of ["enable_nodejs_global_timers", "enable_nodejs_perf_hooks_module", "enable_global_performance_classes",
+    "rpc_dispose_cancels_call", "wasm_source_url_support", "nodejs_process_version_24",
+    "web_socket_auto_reply_to_close", "global_navigator", "enable_navigator_language",
+    "writable_stream_spec_compliant_writer", "encoder_stream_spec_compliant_backpressure", "pipe_to_backward_propagation"]) {
+    _compatibilityFlags[name] ??= false;
+  }
   _compatibilityFlags.new_module_registry = !!config.modern;
-  flag("wasm_source_url_support", "2026-12-01");
-  flag("nodejs_process_version_24", "2026-11-24");
-  const nodeFlag = (name: string, since: string, off: string): boolean =>
-    _compatibilityFlags[name] = _flags.has(name) || (!!config.node && _compatDate >= since && !_flags.has(off));
-  nodeFlag("enable_nodejs_global_timers", "2026-02-10", "no_nodejs_global_timers");
-  const hooks = nodeFlag("enable_nodejs_perf_hooks_module", "2026-03-17", "disable_nodejs_perf_hooks_module");
-  if (nodeFlag("enable_global_performance_classes", "2026-03-17", "disable_global_performance_classes") || hooks) {
+  Object.assign(_Cloudflare.compatibilityFlags, _compatibilityFlags);
+  if (_compatibilityFlags.enable_global_performance_classes || _compatibilityFlags.enable_nodejs_perf_hooks_module) {
     _defineGlobals({ performance: _performance, Performance, PerformanceEntry, PerformanceMeasure, PerformanceMark,
       PerformanceResourceTiming, PerformanceObserver, PerformanceObserverEntryList });
   }
-  flag("web_socket_auto_reply_to_close", "2026-04-07", "web_socket_manual_reply_to_close");
-  const globalNavigator = flag("global_navigator", "2022-03-21");
-  const language = flag("enable_navigator_language", "2025-05-19", "disable_navigator_language");
+  const globalNavigator = _compatibilityFlags.global_navigator;
+  const language = _compatibilityFlags.enable_navigator_language;
   if (globalNavigator || (!_compatDate && !_flags.has("no_global_navigator"))) {
     _installNavigator(language || (!_compatDate && !_flags.has("disable_navigator_language")));
   } else {
@@ -204,11 +203,11 @@ const _start = (modules: ModuleTable, main: string, config: AppConfig, to: strin
       delete _globalThis[name];
     }
   }
-  const writer = flag("writable_stream_spec_compliant_writer", "2026-03-24");
+  const writer = !!_compatibilityFlags.writable_stream_spec_compliant_writer;
   _configureStreams(
     writer,
-    flag("encoder_stream_spec_compliant_backpressure", "2026-03-24"),
-    flag("pipe_to_backward_propagation", "2026-11-17"),
+    !!_compatibilityFlags.encoder_stream_spec_compliant_backpressure,
+    !!_compatibilityFlags.pipe_to_backward_propagation,
     writer || !_compatDate, // Undated apps have always allowed each tee branch to cancel independently.
   );
   const bind = (name: string, value: unknown) => Object.defineProperty(_env, name, { value, writable: true, enumerable: true, configurable: true });

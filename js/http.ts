@@ -257,7 +257,7 @@ const _validateRedirect = (raw: unknown): string => {
   const s = String(raw);
   const lower = s.toLowerCase();
   if (lower === "follow" || lower === "manual") return lower;
-  if (_flags.has("fetch_redirect_error")) {
+  if (_compatibilityFlags.fetch_redirect_error) {
     if (s === "error") return s;
     throw new TypeError('Invalid redirect value, must be one of "follow", "manual", or "error".');
   }
@@ -578,7 +578,7 @@ const _networkFailure = (error: Error): void => {
   if (why === _REDIRECT_ERROR) throw new TypeError(_REDIRECT_ERROR);
   if (why === "the redirect goes nowhere") throw new TypeError(_BAD_LOCATION);
   if (why === "the connection broke" || why === "the body is shorter than Content-Length") throw new Error("Network connection lost.");
-  const typed = _flags.has("fetch_invalid_response_type_error");
+  const typed = !!_compatibilityFlags.fetch_invalid_response_type_error;
   if (why === "invalid HTTP header" || why === "invalid HTTP status-code") {
     const message = `Server returned invalid HTTP response: The headers sent by the server are not valid. (client error (SendRequest): ${why} parsed)`;
     throw typed ? new TypeError(message) : new Error(message);

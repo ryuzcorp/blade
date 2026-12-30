@@ -75,7 +75,7 @@ const _rpcNames = (Class: ObjectClass): string[] | null => {
 };
 
 const _compatibilityFlags: Record<string, boolean> = {};
-const _Cloudflare = { compatibilityFlags: _compatibilityFlags };
+const _Cloudflare: { compatibilityFlags: Record<string, boolean> } = { compatibilityFlags: {} };
 const _globalEvents = new EventTarget();
 // The global object is the receiver even though dispatch uses a private target.
 // Reuse each wrapper so duplicate registration and removal keep their identity.
@@ -99,7 +99,7 @@ const _removeEventListener = (type: string, callback: unknown, options?: boolean
 };
 
 const _rpcDisposeCancels = (): boolean =>
-  _flags.has("rpc_dispose_cancels_call") && !_flags.has("no_rpc_dispose_cancels_call");
+  !!_compatibilityFlags.rpc_dispose_cancels_call;
 const _hasExtraHandlers = (): boolean => _flags.has("service_binding_extra_handlers");
 
 const _DISPOSES_NOTHING = { value: (): void => {}, configurable: true };

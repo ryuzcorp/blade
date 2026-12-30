@@ -151,7 +151,11 @@ for (const name of ["generateKey", "importKey", "deriveKey", "unwrapKey"] as con
 _cloneHost.copy = (object) => {
   const error = _exceptions.get(object);
   if (error) return Reflect.construct(_webRecords.DOMException, [error.message, error.name]);
-  return object instanceof CryptoKey ? _exposeKey(_copyKey(object)) : undefined;
+  if (object instanceof CryptoKey) {
+    try { _keyAttributes[0].get.call(object); } catch { return undefined; }
+    throw new DOMException('Could not serialize object of type "CryptoKey". This type does not support serialization.', "DataCloneError");
+  }
+  return undefined;
 };
 const _cryptoProto = Object.getPrototypeOf(crypto);
 const _subtle = crypto.subtle;

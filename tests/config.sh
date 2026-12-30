@@ -155,6 +155,16 @@ echo '{"main": "worker.js", "compatibility_flags": ["nodejs_als"]}' >"$app/wrang
 check "nodejs_als is not for all of them" 'blade: worker.js imports util, which needs "nodejs_compat" in compatibility_flags'
 echo '{"main": "worker.js", "compatibility_flags": ["nodejs_compat"]}' >"$app/wrangler.json"
 check "and with it" '["[ 1 ]"]'
+echo 'import process from "node:process"; import { env } from "cloudflare:workers"; export default { fetch: (_, bindings) => Response.json([process.env.WORD, typeof env, bindings.WORD]) };' >"$app/worker.js"
+echo '{"main":"worker.js","compatibility_date":"2024-01-01","compatibility_flags":["nodejs_compat","nodejs_compat_populate_process_env"],"vars":{"WORD":"here"}}' >"$app/wrangler.json"
+check "process env enabled before its date" '["here","object","here"]'
+echo '{"main":"worker.js","compatibility_date":"2026-11-24","compatibility_flags":["nodejs_compat_do_not_populate_process_env"],"vars":{"WORD":"here"}}' >"$app/wrangler.json"
+check "process env disabled after its date" '[null,"object","here"]'
+echo '{"main":"worker.js","compatibility_date":"2026-11-24","compatibility_flags":["disallow_importable_env"],"vars":{"WORD":"here"}}' >"$app/wrangler.json"
+check "imported env disabled without losing fetch bindings" '["here","undefined","here"]'
+echo '{"main":"worker.js","compatibility_flags":["global_navigator","no_global_navigator"]}' >"$app/wrangler.json"
+check "conflicting flags refuse startup" 'blade: wrangler.json: compatibility flags "global_navigator" and "no_global_navigator" cannot be used together'
+echo '{"main":"worker.js","compatibility_flags":["nodejs_compat"]}' >"$app/wrangler.json"
 echo 'import { z } from "zod"; export default {};' >"$app/worker.js"
 check "a package without esbuild" "blade: worker.js imports zod: for packages, install esbuild in the app (npm i -D esbuild)"
 cat >"$app/wrangler.json" <<'EOF'

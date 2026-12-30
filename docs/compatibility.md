@@ -152,9 +152,18 @@ order: 2
 
 ## Compatibility dates
 
+Supported flags and their date defaults share one table. An explicit flag overrides the date;
+setting both the enable and disable flags refuses the config, whatever their order.
+
 `global_navigator` enables `Navigator` and `navigator` from 2022-03-21. The user agent is
 `Cloudflare-Workers`. `enable_navigator_language` adds `language` and `languages` from 2025-05-19.
 Use `no_global_navigator` or `disable_navigator_language` to opt out.
+
+`nodejs_compat_populate_process_env` adds text bindings to `process.env` from 2025-04-01
+when Node compatibility is enabled. `nodejs_compat_do_not_populate_process_env` opts out.
+`disallow_importable_env` makes `env` imported from `cloudflare:workers` unavailable.
+`nodejs_process_version_24` selects the Node 24 version strings from 2026-11-24;
+`no_nodejs_process_version_24` keeps the older strings.
 
 From 2026-12-01, `wasm_source_url_support` gives imported WebAssembly modules percent-encoded
 `file:///bundle/` source names in stack traces under the new module registry. Without the flag
@@ -178,6 +187,7 @@ the names stay as they were: the legacy registry uses the module path, the new o
 - Of Workers AI: search, WebSockets and batch jobs. Of Worker Loaders: streaming tails and per-entrypoint limits.
 - RSA key generation outside 2048 through 4096 bits in steps of 128, or with another exponent than 65537.
   `node:crypto` has no encrypted private keys, JWK for RSA-PSS or separate digest for MGF1.
+- Modern WebCrypto algorithms and `KeyObject.from`. Ed25519 uses the native verifier; no flag enables legacy verification.
 - A `fetch` redirect cannot repeat a body after more than 8 MiB have gone out.
 - Config for anything else, and most compatibility flags.
 - `TextDecoder` for Chinese, Japanese and Korean encodings other than Unicode.

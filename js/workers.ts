@@ -207,7 +207,11 @@ const withEnv = (newEnv: unknown, fn: () => unknown): unknown => {
   _envScoped = true;
   return _envScope.run(newEnv === _importedEnv ? _currentEnv() : newEnv, fn);
 };
-const _WORKERS_MODULE = { DurableObject, WorkerEntrypoint, WorkflowEntrypoint, RpcTarget, env: _importedEnv, withEnv, waitUntil: _waitUntil };
+const _WORKERS_MODULE = {
+  DurableObject, WorkerEntrypoint, WorkflowEntrypoint, RpcTarget,
+  get env() { return _compatibilityFlags.disallow_importable_env ? undefined : _importedEnv; },
+  withEnv, waitUntil: _waitUntil,
+};
 
 const _ENTRYPOINT_HANDLERS = ["constructor", "fetch", "connect", "scheduled", "queue", "tail", "trace", "email", "test"];
 

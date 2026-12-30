@@ -124,6 +124,11 @@ compression-trailer-split
 compression-trailing-bytes
 compression-truncated-close
 console methods
+crypto-aes-gcm
+crypto-modern-off
+crypto-operations
+crypto-validation
+crypto-values
 ctx.exports, ctx.props
 d1-batch
 d1-bind-types

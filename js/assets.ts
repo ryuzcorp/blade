@@ -161,7 +161,7 @@ const _routeAsset = (config: AssetConfig, request: Request, worker: boolean): Re
     if (!excluded && first.some(rule => _assetGlob(rule, url.pathname))) return null;
   }
   const navigation = request.headers.get("sec-fetch-mode") === "navigate" &&
-    (_flags.has("assets_navigation_prefers_asset_serving") || (_compatDate >= "2025-04-01" && !_flags.has("assets_navigation_has_no_effect")));
+    !!_compatibilityFlags.assets_navigation_prefers_asset_serving;
   const answer = _serveAsset(config, request, url, !worker || Array.isArray(first) || navigation);
   return answer ?? (worker ? null : new Response(null, { status: 404 }));
 };

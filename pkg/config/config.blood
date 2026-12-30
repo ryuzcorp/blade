@@ -52,41 +52,65 @@ priv const HARMLESS: [str; 23] = [
     "observability", "send_metrics", "dependencies_instrumentation", "dev", "upload_source_maps", "minify", "keep_names",
     "keep_vars", "no_bundle", "base_dir", "find_additional_modules", "preserve_file_names", "tsconfig", "jsx_factory", "jsx_fragment",
 ]
-/// Flags for what BLADE does anyway, does when it is set, or has none of. `node:` modules are refused where they are imported.
-priv const FLAGS: [str; 50] = [
-    "enable_nodejs_global_timers", "no_nodejs_global_timers", "enable_global_performance_classes", "disable_global_performance_classes",
-    "enable_nodejs_perf_hooks_module", "disable_nodejs_perf_hooks_module",
-    "fetch_invalid_response_type_error", "assets_navigation_prefers_asset_serving", "assets_navigation_has_no_effect",
-    "writable_stream_spec_compliant_writer", "no_writable_stream_spec_compliant_writer",
-    "encoder_stream_spec_compliant_backpressure", "no_encoder_stream_spec_compliant_backpressure",
-    "pipe_to_backward_propagation", "no_pipe_to_backward_propagation",
-    "nodejs_process_version_24", "no_nodejs_process_version_24",
-    "wasm_source_url_support", "no_wasm_source_url_support", "global_navigator", "no_global_navigator",
-    "enable_navigator_language", "disable_navigator_language", "web_socket_auto_reply_to_close", "web_socket_manual_reply_to_close",
-    "new_module_registry", "legacy_module_registry", "export_commonjs_namespace", "require_returns_namespace",
-    "enable_top_level_await_in_require", "disable_top_level_await_in_require", "enable_nodejs_fs_module", "disable_nodejs_fs_module",
-    "python_workers", "python_workers_20250116", "python_workflows",
-    "nodejs_compat", "nodejs_compat_v2", "no_nodejs_compat", "no_nodejs_compat_v2", "nodejs_als",
-    "formdata_parser_supports_files", "streams_enable_constructors", "offpeak_location_hint", "fetch_redirect_error",
-    "rpc_dispose_cancels_call", "no_rpc_dispose_cancels_call", "service_binding_extra_handlers",
-    "websocket_standard_url_and_extensions", "websocket_legacy_url_and_extensions",
-]
-/// Those that js/ looks at.
-priv const RUNTIME_FLAGS: [str; 40] = [
-    "enable_nodejs_global_timers", "no_nodejs_global_timers", "enable_global_performance_classes", "disable_global_performance_classes",
-    "enable_nodejs_perf_hooks_module", "disable_nodejs_perf_hooks_module",
-    "fetch_invalid_response_type_error", "assets_navigation_prefers_asset_serving", "assets_navigation_has_no_effect",
-    "writable_stream_spec_compliant_writer", "no_writable_stream_spec_compliant_writer",
-    "encoder_stream_spec_compliant_backpressure", "no_encoder_stream_spec_compliant_backpressure",
-    "pipe_to_backward_propagation", "no_pipe_to_backward_propagation",
-    "nodejs_process_version_24", "no_nodejs_process_version_24",
-    "wasm_source_url_support", "no_wasm_source_url_support", "global_navigator", "no_global_navigator",
-    "enable_navigator_language", "disable_navigator_language", "web_socket_auto_reply_to_close", "web_socket_manual_reply_to_close",
-    "new_module_registry", "legacy_module_registry", "export_commonjs_namespace", "require_returns_namespace",
-    "enable_top_level_await_in_require", "disable_top_level_await_in_require", "enable_nodejs_fs_module", "disable_nodejs_fs_module",
-    "offpeak_location_hint", "fetch_redirect_error", "rpc_dispose_cancels_call", "no_rpc_dispose_cancels_call",
-    "service_binding_extra_handlers", "websocket_standard_url_and_extensions", "websocket_legacy_url_and_extensions",
-]
+/// One definition for accepted names, conflicting pairs and date defaults.
+priv struct CompatibilityFlag {
+    enable_flag: str
+    disable_flag: str = ""
+    default_on_date: str = ""
+    runtime: bool = true
+}
+
+priv fn compatibility_flags() -> Vec<CompatibilityFlag> {
+    [
+        CompatibilityFlag { enable_flag: "fetch_invalid_response_type_error", disable_flag: "fetch_invalid_response_legacy_error" },
+        CompatibilityFlag { enable_flag: "assets_navigation_prefers_asset_serving", disable_flag: "assets_navigation_has_no_effect", default_on_date: "2025-04-01" },
+        CompatibilityFlag { enable_flag: "writable_stream_spec_compliant_writer", disable_flag: "no_writable_stream_spec_compliant_writer", default_on_date: "2026-03-24" },
+        CompatibilityFlag { enable_flag: "encoder_stream_spec_compliant_backpressure", disable_flag: "no_encoder_stream_spec_compliant_backpressure", default_on_date: "2026-03-24" },
+        CompatibilityFlag { enable_flag: "pipe_to_backward_propagation", disable_flag: "no_pipe_to_backward_propagation", default_on_date: "2026-11-17" },
+        CompatibilityFlag { enable_flag: "nodejs_process_version_24", disable_flag: "no_nodejs_process_version_24", default_on_date: "2026-11-24" },
+        CompatibilityFlag { enable_flag: "wasm_source_url_support", disable_flag: "no_wasm_source_url_support", default_on_date: "2026-12-01" },
+        CompatibilityFlag { enable_flag: "global_navigator", disable_flag: "no_global_navigator", default_on_date: "2022-03-21" },
+        CompatibilityFlag { enable_flag: "enable_navigator_language", disable_flag: "disable_navigator_language", default_on_date: "2025-05-19" },
+        CompatibilityFlag { enable_flag: "web_socket_auto_reply_to_close", disable_flag: "web_socket_manual_reply_to_close", default_on_date: "2026-04-07" },
+        CompatibilityFlag { enable_flag: "new_module_registry", disable_flag: "legacy_module_registry", default_on_date: "2026-11-17" },
+        CompatibilityFlag { enable_flag: "export_commonjs_default", disable_flag: "export_commonjs_namespace", default_on_date: "2022-10-31" },
+        CompatibilityFlag { enable_flag: "require_returns_default_export", disable_flag: "require_returns_namespace", default_on_date: "2026-01-22" },
+        CompatibilityFlag { enable_flag: "disable_top_level_await_in_require", disable_flag: "enable_top_level_await_in_require", default_on_date: "2024-12-02" },
+        CompatibilityFlag { enable_flag: "enable_nodejs_fs_module", disable_flag: "disable_nodejs_fs_module" },
+        CompatibilityFlag { enable_flag: "python_workers", runtime: false },
+        CompatibilityFlag { enable_flag: "python_workers_20250116", runtime: false },
+        CompatibilityFlag { enable_flag: "python_workflows", runtime: false },
+        CompatibilityFlag { enable_flag: "nodejs_compat", disable_flag: "no_nodejs_compat", default_on_date: "2026-08-04", runtime: false },
+        CompatibilityFlag { enable_flag: "nodejs_compat_v2", disable_flag: "no_nodejs_compat_v2", default_on_date: "2026-08-04", runtime: false },
+        CompatibilityFlag { enable_flag: "nodejs_als", runtime: false },
+        CompatibilityFlag { enable_flag: "formdata_parser_supports_files", default_on_date: "2021-11-03", runtime: false },
+        CompatibilityFlag { enable_flag: "streams_enable_constructors", default_on_date: "2022-11-30", runtime: false },
+        CompatibilityFlag { enable_flag: "offpeak_location_hint" },
+        CompatibilityFlag { enable_flag: "fetch_redirect_error", disable_flag: "no_fetch_redirect_error", default_on_date: "2026-12-22" },
+        CompatibilityFlag { enable_flag: "rpc_dispose_cancels_call", disable_flag: "no_rpc_dispose_cancels_call", default_on_date: "2027-01-12" },
+        CompatibilityFlag { enable_flag: "service_binding_extra_handlers" },
+        CompatibilityFlag { enable_flag: "websocket_standard_url_and_extensions", disable_flag: "websocket_legacy_url_and_extensions" },
+        CompatibilityFlag { enable_flag: "url_standard", default_on_date: "2022-10-31" },
+        CompatibilityFlag { enable_flag: "nodejs_compat_populate_process_env", disable_flag: "nodejs_compat_do_not_populate_process_env", default_on_date: "2025-04-01" },
+        CompatibilityFlag { enable_flag: "disallow_importable_env", disable_flag: "allow_importable_env" },
+        CompatibilityFlag { enable_flag: "webcrypto_ed25519_spec_verify" },
+        CompatibilityFlag { enable_flag: "enable_nodejs_global_timers", disable_flag: "no_nodejs_global_timers", default_on_date: "2026-02-10" },
+        CompatibilityFlag { enable_flag: "enable_nodejs_perf_hooks_module", disable_flag: "disable_nodejs_perf_hooks_module", default_on_date: "2026-03-17" },
+        CompatibilityFlag { enable_flag: "enable_global_performance_classes", disable_flag: "disable_global_performance_classes", default_on_date: "2026-03-17" },
+    ]
+}
+
+priv fn flag_enabled(options: std.json.Value, flag: CompatibilityFlag) -> bool {
+    if options.get_view("compatibility_flags") is .Some(.List { items }) {
+        for i in 0..items.len() {
+            let name = items[i].as_str() ?? ""
+            if name == flag.enable_flag { return true }
+            if !flag.disable_flag.is_empty() && name == flag.disable_flag { return false }
+        }
+    }
+    !flag.default_on_date.is_empty() && text_of(options, "compatibility_date") >= flag.default_on_date
+}
+
 priv const CONSUMER: [str; 8] = ["queue", "type", "max_batch_size", "max_batch_timeout", "max_concurrency", "max_retries", "retry_delay", "dead_letter_queue"]
 priv const PULL_CONSUMER: [str; 5] = ["queue", "type", "visibility_timeout_ms", "max_retries", "dead_letter_queue"]
 /// Without effect if the list is empty. Else BLADE would keep or lose data that the author did not mean to.
@@ -382,27 +406,21 @@ pub fn text_of(v: std.json.Value, key: str) -> str {
     match v.get_view(key) { .Some(field) => field.as_str() ?? "", .None => "" }
 }
 
-pub fn enabled(options: std.json.Value, flag: str, disabled: str, since: str) -> bool {
-    if options.get_view("compatibility_flags") is .Some(.List { items }) {
-        for i in 0..items.len() {
-            let name = items[i].as_str() ?? ""
-            if name == disabled { return false }
-            if name == flag { return true }
-        }
+pub fn enabled(options: std.json.Value, name: str) -> bool {
+    for flag in compatibility_flags() {
+        if flag.enable_flag == name { return flag_enabled(options, flag) }
     }
-    text_of(options, "compatibility_date") >= since
+    false
 }
 
 pub fn modern_registry(options: std.json.Value) -> bool {
-    let modern = text_of(options, "compatibility_date") >= "2026-11-17"
     if options.get_view("compatibility_flags") is .Some(.List { items }) {
         for i in 0..items.len() {
             let flag = items[i]
-            if flag.as_str() == .Some("legacy_module_registry") || flag.as_str() == .Some("python_workers") { return false }
-            if flag.as_str() == .Some("new_module_registry") { modern = true }
+            if flag.as_str() == .Some("python_workers") { return false }
         }
     }
-    modern
+    enabled(options, "new_module_registry")
 }
 
 /// Which `node:` modules an app may import, from its compatibility flags and date.
@@ -415,7 +433,7 @@ pub fn node_of(options: std.json.Value) -> Node {
         _ => [],
     }
     if holds(flags, "nodejs_compat") || holds(flags, "nodejs_compat_v2") { return .All }
-    if text_of(options, "compatibility_date") >= "2026-08-04" && !holds(flags, "no_nodejs_compat") && !holds(flags, "no_nodejs_compat_v2") { return .All }
+    if enabled(options, "nodejs_compat") && !holds(flags, "no_nodejs_compat_v2") { return .All }
     if holds(flags, "nodejs_als") { .AsyncContext } else { .None }
 }
 
@@ -476,8 +494,19 @@ priv fn check_config(config: std.json.Value) fails { AppError } {
     if config.get_view("compatibility_date") is .Some(v) && !is_date(v.as_str() ?? "") {
         fail refused("\"compatibility_date\" ${v.encode()} is not a real date (YYYY-MM-DD)")
     }
-    for flag in list_of(config, "", "compatibility_flags")? {
-        if !holds(FLAGS, flag.as_str() ?? "") { fail refused("compatibility flag ${flag.encode()} is not supported") }
+    let names = list_of(config, "", "compatibility_flags")?
+    let descriptors = compatibility_flags()
+    for value in names {
+        let name = value.as_str() ?? ""
+        if name.is_empty() || !descriptors.any(|flag: CompatibilityFlag| -> bool { name == flag.enable_flag || name == flag.disable_flag }) {
+            fail refused("compatibility flag ${value.encode()} is not supported")
+        }
+    }
+    for flag in descriptors {
+        if flag.disable_flag.is_empty() { continue }
+        let on = names.any(|value: std.json.Value| -> bool { (value.as_str() ?? "") == flag.enable_flag })
+        let off = names.any(|value: std.json.Value| -> bool { (value.as_str() ?? "") == flag.disable_flag })
+        if on && off { fail refused("compatibility flags \"${flag.enable_flag}\" and \"${flag.disable_flag}\" cannot be used together") }
     }
 }
 
@@ -924,11 +953,18 @@ pub fn read_with_databases(config: std.json.Value, databases: std.json.Value) ->
     let enabled_flags: Vec<str> = []
     for flag in list_of(config, "", "compatibility_flags")? {
         let name = flag.as_str() ?? ""
-        if holds(RUNTIME_FLAGS, name) && !enabled_flags.contains(name) { enabled_flags.push(name.clone()) }
+        if compatibility_flags().any(|flag: CompatibilityFlag| -> bool { flag.runtime && (flag.enable_flag == name || flag.disable_flag == name) }) && !enabled_flags.contains(name) { enabled_flags.push(name.clone()) }
     }
     let flags_json = if enabled_flags.is_empty() { "" } else {
         ",\"flags\":[${std.text.join([std.json.encode<str>(f) for f in enabled_flags], ",")}]"
     }
+    let resolved = std.json.object()
+    if !text_of(config, "compatibility_date").is_empty() || !enabled_flags.is_empty() {
+        for flag in compatibility_flags() {
+            if flag.runtime { resolved.push(flag.enable_flag.clone(), .Bool { value: flag_enabled(config, flag) }) }
+        }
+    }
+    let compatibility_json = if resolved.keys.len() == 0 { "" } else { ",\"compatibility\":${resolved.finish().encode()}" }
     let date_val = text_of(config, "compatibility_date")
     let date_json = if date_val.is_empty() { "" } else { ",\"date\":${std.json.encode<str>(date_val)}" }
     let assets_json = match config.get_view("assets") { .Some(a) => ",\"assets\":${a.encode()}", .None => "" }
@@ -937,7 +973,7 @@ pub fn read_with_databases(config: std.json.Value, databases: std.json.Value) ->
         || ((date_val.is_empty() || date_val >= "2024-09-23") && !node_flags.any(|v: std.json.Value| -> bool { v.as_str() == .Some("no_nodejs_compat_v2") }))
     let mode = if node_of(config) == .AsyncContext { ",\"als\":true" } else if node_of(config) == .All && !v2 { ",\"legacyNode\":true" } else { "" }
     let registry = if modern_registry(config) { ",\"modern\":true" } else { "" }
-    let json = "{\"bindings\":[${std.text.join(bindings, ",")}]${registry}${mode}${assets_json}${flags_json}${date_json}${node_json(config)}}"
+    let json = "{\"bindings\":[${std.text.join(bindings, ",")}]${registry}${mode}${assets_json}${flags_json}${compatibility_json}${date_json}${node_json(config)}}"
     Config { json, routes: routes_of(config)?, limits: limits_of(config)?, defines: defines_of(config)?, rules, loaders, classes, migrations, services: bound, workflows, tail_consumers, certificates, hyperdrive, mail_targets, ai_egress, consumers, crons }
 }
 
