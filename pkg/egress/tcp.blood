@@ -939,15 +939,21 @@ priv fn Reactor.check_deadlines(mut r: Reactor, e: Egress) needs { std.sys.Clock
     }
 }
 
-pub fn Egress.run_tcp_reactor(e: Egress, move poller: std.sys.Poller, move roots: keyless.TrustStore) needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } {
+pub fn Egress.run_tcp_reactor(e: Egress, move poller: std.sys.Poller, move roots: keyless.TrustStore) needs { http.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } {
     let r = Reactor {
         poller: move poller, conns: Vec.new_linear<TcpConn>(), by_token: Map.new<u64, u64>(),
         by_id: Map.new<u64, u64>(), by_tx: Map.new<u64, u64>(), by_rx: Map.new<u64, u64>(),
         next_token: 1, roots: move roots,
     }
     let events: Vec<std.sys.PollEvent> = []
+    let sweep = now_ms() + 1000
     loop {
-        let _ = try std.sys.Poll.wait(mut r.poller, mut events, if r.has_deadlines() { .Some(TICK_MS * 1_000_000) } else { .None })
+        let _ = try std.sys.Poll.wait(mut r.poller, mut events, .Some(if r.has_deadlines() { TICK_MS * 1_000_000 } else { 1_000_000_000 }))
+        let now = now_ms()
+        if now >= sweep {
+            e.expire(now)
+            sweep = now + 1000
+        }
         let is_over = false
         loop {
             let cmd = try { e.tcp_cmds.try_recv()? } catch { err => {

@@ -2,7 +2,11 @@
   "name": "sender",
   "main": "worker.js",
   "no_bundle": true,
-  "mtls_certificates": [{ "binding": "CERT", "certificate_id": "client" }, { "binding": "MISSING", "certificate_id": "missing" }],
+  "mtls_certificates": [
+    { "binding": "CERT", "certificate_id": "client" },
+    { "binding": "SECOND", "certificate_id": "second" },
+    { "binding": "MISSING", "certificate_id": "missing" }
+  ],
   "send_email": [
     { "name": "MAIL", "service": "inbox", "destination_address": "in@example.org", "allowed_destination_addresses": ["in@example.org"], "allowed_sender_addresses": ["out@example.org"] },
     { "name": "LOCAL" }

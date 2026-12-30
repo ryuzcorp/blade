@@ -1,0 +1,93 @@
+/// Idle HTTP/1.1 connections, oldest idle first. Taking one gives the caller sole ownership.
+namespace egress
+
+priv const MAX_IDLE: u64 = 64
+priv const MAX_PER_ORIGIN: u64 = 4
+priv const IDLE_MS: u64 = 30_000
+priv const AGE_MS: u64 = 60_000
+
+@derive(std.Eq)
+pub struct Origin {
+    scheme: http.Scheme
+    host: str
+    port: u16
+    certificate: str
+    operator_endpoint: bool
+}
+
+pub struct Idle<T> { origin: Origin, opened: u64, since: u64, connection: T }
+
+priv fn Idle.expired<T: ?Discard>(c: Idle<T>, now: u64) -> bool {
+    now >= c.since + IDLE_MS || now >= c.opened + AGE_MS
+}
+
+pub struct Pool<T> { idle: Vec<Idle<T>> }
+
+pub fn Pool.take<T: ?Discard>(mut p: Pool<T>, origin: Origin, now: u64) -> Option<Idle<T>> {
+    let i = p.idle.len()
+    while i > 0 {
+        i -= 1
+        if p.idle[i].origin == origin && !p.idle[i].expired(now) {
+            return (try p.idle.remove(i)).ok()
+        }
+    }
+    .None
+}
+
+/// Returns the connection to close, if any. Never do I/O under the lock.
+pub fn Pool.put<T: ?Discard>(mut p: Pool<T>, move c: Idle<T>) -> Option<Idle<T>> {
+    if c.expired(c.since) { return .Some(move c) }
+    let count: u64 = 0
+    let first: u64 = 0
+    for i in 0..p.idle.len() {
+        if p.idle[i].origin == c.origin {
+            if count == 0 { first = i }
+            count += 1
+        }
+    }
+    p.idle.push_linear(move c)
+    if count >= MAX_PER_ORIGIN { return (try p.idle.remove(first)).ok() }
+    if p.idle.len() > MAX_IDLE { return (try p.idle.remove(0)).ok() }
+    .None
+}
+
+pub fn Egress.expire(e: Egress, now: u64) needs { http.Tls, std.sys.Net, std.sys.Poll } {
+    let old = e.pool.with(|mut p: Pool<http.IdleConnection>| -> Vec<Idle<http.IdleConnection>> {
+        let out = Vec.new_linear<Idle<http.IdleConnection>>()
+        let i = p.idle.len()
+        while i > 0 {
+            i -= 1
+            if p.idle[i].expired(now) && move (try p.idle.remove(i)) is .Ok(c) { out.push_linear(move c) }
+        }
+        move out
+    })
+    Vec.drain_with(move old) { move c => c.connection.close() }
+}
+
+pub fn Egress.reuse(e: Egress, origin: Origin, req: http.ClientRequest, config: http.StreamConfig) -> (http.HttpStream, u64) from {}
+    needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FetchFailed } {
+    let idle = e.pool.with(|mut p: Pool<http.IdleConnection>| -> Option<Idle<http.IdleConnection>> { p.take(origin, now_ms()) })
+    if move idle is .Some(c) {
+        let Idle { opened, connection, .. } = move c
+        let result = try { connection.reopen(req, config)? } catch { err => fail failure(err) }
+        if move result is .Some(s) { return (move s, opened) }
+    }
+    // A stale connection gets one fresh lookup and dial. Never take a second idle one.
+    let opened = now_ms()
+    let s = try { http.HttpStream.open(req, config)? } catch { err => fail failure(err) }
+    (move s, opened)
+}
+
+pub fn Egress.recycle(e: Egress, move s: http.HttpStream, origin: Origin, opened: u64)
+    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let ready = s.release()
+    let old = e.pool.with(|mut p: Pool<http.IdleConnection>| -> Option<Idle<http.IdleConnection>> {
+        let .Some(connection) = move ready.take() else { return .None }
+        p.put(Idle { origin: origin.clone(), opened, since: now_ms(), connection: move connection })
+    })
+    if move ready is .Some(connection) { connection.close() }
+    if move old is .Some(c) {
+        let Idle { connection, .. } = move c
+        connection.close()
+    }
+}

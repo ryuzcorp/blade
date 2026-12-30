@@ -172,8 +172,18 @@ pub fn failure(e: http.ClientError) -> FetchFailed {
     } }
 }
 
+priv fn wants_close(headers: [(str, str)]) -> bool {
+    for (name, value) in headers {
+        if !std.text.eq_ignore_ascii_case(name, "connection") { continue }
+        for token in value.split(",") {
+            if std.text.eq_ignore_ascii_case(std.text.trim(token), "close") { return true }
+        }
+    }
+    false
+}
+
 /// Sends the request, following redirects as `f` says. Returns the response and the URL it is from.
-pub fn Egress.open(e: Egress, f: Fetch) -> (FetchStream, str) from {} needs { http.Tls, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { FetchFailed } {
+pub fn Egress.open(e: Egress, f: Fetch) -> (FetchStream, str, Option<(Origin, u64)>) from {} needs { http.Tls, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { FetchFailed } {
     defer { e.stop_upload(f.upload) }
     let upload = f.upload
     let replay = Replay { keep: f.redirect == "follow" || f.url.starts_with("https://") }
@@ -184,6 +194,7 @@ pub fn Egress.open(e: Egress, f: Fetch) -> (FetchStream, str) from {} needs { ht
     let advertised = false
     for (name, _) in headers { if std.text.eq_ignore_ascii_case(name, "accept-encoding") { advertised = true } }
     if !advertised { headers.push(("accept-encoding", "gzip, deflate, br, zstd")) }
+    let close = wants_close(headers)
     let send_body = !f.body.is_empty()
     for _ in 0..=MAX_REDIRECTS {
         let at = try { http.parse_url(url)? } catch { _ => fail FetchFailed { why: "the URL is invalid" } }
@@ -204,16 +215,20 @@ pub fn Egress.open(e: Egress, f: Fetch) -> (FetchStream, str) from {} needs { ht
         }
         if send_body { r = r.with_bytes_body(f.body.clone()) }
         let config = http.StreamConfig { allow_http: true, allow_private_ips: true, ..http.StreamConfig.default() }
+        let origin = Origin { scheme: at.scheme, host, port: at.port, certificate: f.certificate.clone(), operator_endpoint: f.operator_endpoint }
+        // A live upload cannot start over if an idle socket has gone away.
         // The operator's AI endpoint may be private. A redirect fails, so no other host gets this.
         // The loopback test mode connects federated requests to a local
         // stub: no other fetch can be both federated and loopback.
         let named = f.operator_endpoint || address_allowed(at.host, hosts) || (f.federated && is_loopback(at.host))
         let h2 = e.h2_open(r, f.certificate, named, upload, f.length, if send_body { f.body.view_of() } else { f.body[0..0] }, mut replay)?
-        let s = if h2 is .Some(response) { FetchStream.Http2(response) } else { provide { PublicLookup(named) } {
+        let (s, pooled): (FetchStream, Option<(Origin, u64)>) = if h2 is .Some(response) { (FetchStream.Http2(response), .None) } else { provide { PublicLookup(named) } {
             if upload is .Some(pipe) {
-                FetchStream.Http1(e.upload(pipe, move r, config, f.length, mut replay)?)
+                (FetchStream.Http1(e.upload(pipe, move r, config, f.length, mut replay)?), .None)
             } else {
-                FetchStream.Http1(try { http.HttpStream.open(r, config)? } catch { err => fail failure(err) })
+                if !close { let _ = try r.headers.append("connection", "keep-alive") }
+                let (stream, opened) = e.reuse(origin, r, config)?
+                (FetchStream.Http1(move stream), .Some((origin, opened)))
             }
         } }
         let status = s.status()
@@ -222,7 +237,7 @@ pub fn Egress.open(e: Egress, f: Fetch) -> (FetchStream, str) from {} needs { ht
             e.close_fetch(move s)
             fail FetchFailed { why: "Received a redirect response with redirect mode set to \"error\"." }
         }
-        if f.federated || f.redirect == "manual" || !http.is_redirect(status) || location is .None { return (move s, url) }
+        if f.federated || f.redirect == "manual" || !http.is_redirect(status) || location is .None { return (move s, url, pooled) }
         e.close_fetch(move s)
         if f.redirect != "follow" { fail FetchFailed { why: "the response is a redirect" } }
         let to = try { http.resolve_location(at, location ?? "")? } catch { _ => fail FetchFailed { why: "the redirect goes nowhere" } }
@@ -245,14 +260,11 @@ pub fn Egress.open(e: Egress, f: Fetch) -> (FetchStream, str) from {} needs { ht
 pub fn Egress.fetch(e: Egress, f: Fetch, me: u64) needs { http.Tls, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
     match move (try e.open(f)) {
         .Err(FetchFailed { why }) => e.refuse(f.id, why),
-        .Ok((s, url)) => {
-            e.respond(f, mut s, url, me)
-            e.close_fetch(move s)
-        },
+        .Ok((s, url, pooled)) => e.respond(f, move s, url, me, pooled),
     }
 }
 
-priv fn Egress.respond(e: Egress, f: Fetch, mut s: FetchStream, url: str, me: u64) needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+priv fn Egress.respond(e: Egress, f: Fetch, move s: FetchStream, url: str, me: u64, pooled: Option<(Origin, u64)>) needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let id = f.id
     let status = s.status()
     let headers: Vec<str> = []
@@ -275,12 +287,36 @@ priv fn Egress.respond(e: Egress, f: Fetch, mut s: FetchStream, url: str, me: u6
         }
     }
     let head = "{\"t\":\"res\",\"id\":${id},\"status\":${status},\"headers\":[${std.text.join(headers, ",")}],\"url\":${std.json.encode<str>(url)},\"redirected\":${url != f.url}${body}}"
-    if status < 200 || head.len() > wire.MAX_HEAD { return e.refuse(id, "the response is malformed") }
-    if !has_body { return e.send(head, []) }
+    if status < 200 || head.len() > wire.MAX_HEAD {
+        e.close_fetch(move s)
+        return e.refuse(id, "the response is malformed")
+    }
+    if !has_body {
+        e.rejoin(move s, pooled)
+        return e.send(head, [])
+    }
     e.serving.with(|mut serving: Map<u64, u64>| { serving.insert(id, me) })
     e.send(head, [])
-    e.stream_body(id, mut s, move decoding, e.notes[me])
+    let done = e.stream_body(id, mut s, move decoding, e.notes[me])
     e.serving.with(|mut serving: Map<u64, u64>| { let _ = serving.remove(id) })
+    if !done {
+        e.close_fetch(move s)
+        return
+    }
+    e.rejoin(move s, pooled)
+    e.send("{\"t\":\"end\",\"sid\":${id}}", [])
+}
+
+/// Returns a finished H1 stream to its pool when it came from one, else closes whatever it is.
+/// Never do I/O under the lock: `recycle` extracts under it and closes outside, like `put`.
+priv fn Egress.rejoin(e: Egress, move s: FetchStream, pooled: Option<(Origin, u64)>) needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    match pooled {
+        .Some((origin, opened)) => match move s {
+            .Http1(stream) => e.recycle(move stream, origin.clone(), opened),
+            .Http2(response) => e.h2_cancel(response.handle),
+        },
+        .None => e.close_fetch(move s),
+    }
 }
 
 /// Sends `bytes` in pieces of at most `wire.MAX_PIECE` as credit allows. `false` means the
@@ -307,27 +343,30 @@ priv fn Egress.send_pieces(e: Egress, id: u64, bytes: [u8], mut credit: u64, not
 }
 
 /// Sends the body as the program makes room for it, until it ends or is not wanted any more.
-pub fn Egress.stream_body(e: Egress, id: u64, mut s: FetchStream, move decoding: Option<Decoding>, notes: std.sync.Channel<Note>) needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+pub fn Egress.stream_body(e: Egress, id: u64, mut s: FetchStream, move decoding: Option<Decoding>, notes: std.sync.Channel<Note>) -> bool needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let credit = wire.STREAM_CREDIT
     let decoder = move decoding
     let out: Vec<u8> = []
     loop {
         let chunk = match try { e.next_chunk(mut s)? } catch {
-            err => return e.send("{\"t\":\"end\",\"sid\":${id},\"error\":${std.json.encode<str>(err.why)}}", []),
+            err => {
+                e.send("{\"t\":\"end\",\"sid\":${id},\"error\":${std.json.encode<str>(err.why)}}", [])
+                return false
+            },
         } {
             .Some(bytes) => bytes,
             .None => break,
         }
         if chunk.is_empty() { continue }
         let .Some(dec) = std.mem.replace(mut decoder, .None) else {
-            if !e.send_pieces(id, chunk.view_of(), mut credit, notes) { return }
+            if !e.send_pieces(id, chunk.view_of(), mut credit, notes) { return false }
             continue
         }
         let at: u64 = 0
         loop {
             out.clear()
             let .Some((next, done)) = decode_some(mut dec, chunk.view_of(), at, mut out) else { return e.send_malformed(id) }
-            if !e.send_pieces(id, out, mut credit, notes) { return }
+            if !e.send_pieces(id, out, mut credit, notes) { return false }
             if done { break }
             at = next
         }
@@ -337,13 +376,14 @@ pub fn Egress.stream_body(e: Egress, id: u64, mut s: FetchStream, move decoding:
         loop {
             out.clear()
             let .Some(done) = decode_rest(mut dec, mut out) else { return e.send_malformed(id) }
-            if !e.send_pieces(id, out, mut credit, notes) { return }
+            if !e.send_pieces(id, out, mut credit, notes) { return false }
             if done { break }
         }
     }
-    e.send("{\"t\":\"end\",\"sid\":${id}}", [])
+    true
 }
 
-priv fn Egress.send_malformed(e: Egress, id: u64) needs { std.sys.Net } {
+priv fn Egress.send_malformed(e: Egress, id: u64) -> bool needs { std.sys.Net } {
     e.send("{\"t\":\"end\",\"sid\":${id},\"error\":\"the response is malformed\"}", [])
+    false
 }

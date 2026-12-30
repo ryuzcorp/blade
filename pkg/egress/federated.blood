@@ -268,8 +268,10 @@ priv fn Egress.respond_federated(e: Egress, f: Fetch, mut s: FetchStream, report
     if !has_body { return e.send(head, []) }
     e.serving.with(|mut serving: Map<u64, u64>| { serving.insert(id, me) })
     e.send(head, [])
-    e.stream_body(id, mut s, move decoding, e.notes[me])
+    // `stream_body` reports but never ends: a finished federated body ends here like `respond` ends its own.
+    let done = e.stream_body(id, mut s, move decoding, e.notes[me])
     e.serving.with(|mut serving: Map<u64, u64>| { let _ = serving.remove(id) })
+    if done { e.send("{\"t\":\"end\",\"sid\":${id}}", []) }
 }
 
 /// Fetches with a federated binding: authorizes the request, exchanges (or
@@ -332,7 +334,7 @@ pub fn Egress.fetch_federated(e: Egress, fed: FedFetch, me: u64) needs { http.Tl
     let fetch = Fetch { id, certificate: "", url: transport, method: fed.fetch.method.clone(), headers: final_headers, redirect: "manual", body: fed.fetch.body.clone(), upload: fed.fetch.upload, length: fed.fetch.length, federated: true }
     match move (try e.open(fetch)) {
         .Err(FetchFailed { why }) => e.refuse(id, why),
-        .Ok((s, _)) => {
+        .Ok((s, _, _)) => {
             let status = s.status()
             e.respond_federated(fetch, mut s, report, me)
             e.close_fetch(move s)

@@ -43,6 +43,15 @@ fresh tests/tls/app --trust-proxy 127.0.0.1/32 --trust-proxy fd00::/8
 check "trusted client and scheme" "$(probe_client "${forwarded[@]}")" '["1.2.3.4","https:","HTTP/1.1",null,null]'
 check "rightmost untrusted hop" "$(probe_client -H 'X-Forwarded-For: 1.2.3.4, 192.0.2.1, fd00::2')" '["192.0.2.1","http:","HTTP/1.1",null,null]'
 check "bad hop" "$(probe_client -H 'X-Forwarded-For: 1.2.3.4, unknown')" '["127.0.0.1","http:","HTTP/1.1",null,null]'
+echo "# HTTP keep-alive"
+peer=$((port + 4))
+node tests/keepalive.mjs "$peer" "$work/pool-ready" &
+server=$!
+for _ in $(seq 100); do [[ -e "$work/pool-ready" ]] && break; sleep 0.05; done
+fresh tests/apps/network --allow-fetch 127.0.0.1 --ai-endpoint "http://127.0.0.1:$peer/ai"
+check_app "HTTP keep-alive" "pool?port=$peer"
+kill "$server"
+server=
 
 echo "# IPv6"
 if ipv6_available; then

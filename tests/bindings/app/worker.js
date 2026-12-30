@@ -121,9 +121,9 @@ export default {
         }
         return new Response(typeof result + ":" + rejected);
       }
-      if (["CERT", "MISSING", "plain", "denied"].includes(route)) {
+      if (["CERT", "SECOND", "MISSING", "plain", "denied"].includes(route)) {
         const host = route === "denied" ? "localhost" : "127.0.0.1";
-        const target = "https://" + host + ":" + url.searchParams.get("port") + "/";
+        const target = "https://" + host + ":" + url.searchParams.get("port") + (url.searchParams.has("bye") ? "/bye" : "/");
         const response = await (route === "plain" ? fetch(target) : env[route === "denied" ? "CERT" : route].fetch(target));
         return new Response(await response.text());
       }

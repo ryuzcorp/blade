@@ -1,0 +1,46 @@
+namespace egress
+
+priv fn test_origin() -> Origin {
+    Origin { scheme: .Https, host: "example.com", port: 443, certificate: "", operator_endpoint: false }
+}
+
+test "connections stay with one origin, certificate and address policy" {
+    let origin = test_origin()
+    let p = Pool<u64> { idle: [] }
+    assert p.put(Idle { origin: origin.clone(), opened: 0, since: 0, connection: 1u64 }) is .None
+    assert p.take(Origin { scheme: .Http, ..test_origin() }, 1) is .None
+    assert p.take(Origin { host: "other.example.com", ..test_origin() }, 1) is .None
+    assert p.take(Origin { port: 8443, ..test_origin() }, 1) is .None
+    assert p.take(Origin { certificate: "one", ..test_origin() }, 1) is .None
+    assert p.take(Origin { operator_endpoint: true, ..test_origin() }, 1) is .None
+    assert p.take(origin, 1) is .Some(c) && c.connection == 1
+    assert p.take(origin, 1) is .None
+}
+
+test "reuse never extends the original lookup past a minute" {
+    let origin = test_origin()
+    let p = Pool<u64> { idle: [] }
+    assert p.put(Idle { origin: origin.clone(), opened: 0, since: 1, connection: 1u64 }) is .None
+    assert p.take(origin, 30_001) is .None
+    assert p.put(Idle { origin: origin.clone(), opened: 0, since: 59_999, connection: 2u64 }) is .None
+    assert p.take(origin, 60_000) is .None
+    assert p.put(Idle { origin: origin.clone(), opened: 0, since: 60_000, connection: 3u64 }) is .Some(_)
+}
+
+test "the oldest idle connection makes room, for one origin first and then for all" {
+    let p = Pool<u64> { idle: [] }
+    for i in 0..MAX_IDLE {
+        let origin = Origin { port: (i / MAX_PER_ORIGIN + 1).to_u16(), ..test_origin() }
+        assert p.put(Idle { origin, opened: 0, since: i, connection: i }) is .None
+    }
+    let second = Origin { port: 2, ..test_origin() }
+    assert p.put(Idle { origin: second.clone(), opened: 0, since: 100, connection: 100u64 }) is .Some(c) && c.connection == MAX_PER_ORIGIN
+    assert p.put(Idle { origin: test_origin(), opened: 0, since: 101, connection: 101u64 }) is .Some(c) && c.connection == 0
+    assert p.idle.len() == MAX_IDLE
+    assert p.take(second, 102) is .Some(c) && c.connection == 100
+}
+
+test "close is a token on any Connection line" {
+    assert wants_close([("connection", "keep-alive"), ("Connection", "te, Close ")])
+    assert !wants_close([("connection", "keep-alive, not-close"), ("x-connection", "close")])
+}

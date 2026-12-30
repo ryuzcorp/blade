@@ -1,6 +1,7 @@
 {
   "name": "network",
   "main": "worker.js",
+  "ai": { "binding": "AI" },
   "compatibility_date": "2026-12-01",
   "durable_objects": { "bindings": [
     { "name": "ECHO", "class_name": "Echo" },

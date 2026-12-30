@@ -10,6 +10,11 @@ openssl req -newkey ec -pkeyopt ec_paramgen_curve:secp384r1 -nodes \
 openssl x509 -req -in "$work/client.csr" -CA "$work/ca.pem" -CAkey "$work/ca.key" -CAcreateserial \
     -out "$work/client.pem" -days 2 -extfile "$work/client.cnf" 2>/dev/null
 cat "$work/ca.pem" >>"$work/client.pem"
+openssl req -newkey ec -pkeyopt ec_paramgen_curve:secp384r1 -nodes \
+    -keyout "$work/second.key" -out "$work/second.csr" -subj "/CN=second-client" 2>/dev/null
+openssl x509 -req -in "$work/second.csr" -CA "$work/ca.pem" -CAkey "$work/ca.key" -CAcreateserial \
+    -out "$work/second.pem" -days 2 -extfile "$work/client.cnf" 2>/dev/null
+cat "$work/ca.pem" >>"$work/second.pem"
 app=tests/bindings/app
 service=tests/bindings/inbox
 refuse_client() {
@@ -36,7 +41,15 @@ node tests/bindings/server.mjs "$work" "$peer" &
 server=$!
 for _ in $(seq 100); do [[ -e "$work/ready" ]] && break; sleep 0.05; done
 SSL_CERT_FILE="$work/ca.pem" fresh "$app" --service "$service" --cells 3 --allow-fetch 127.0.0.1 \
-    --mtls-cert "client=$work/client.pem,$work/client.key"
+    --mtls-cert "client=$work/client.pem,$work/client.key" --mtls-cert "second=$work/second.pem,$work/second.key"
+shared=$((peer + 3))
+for round in 1 2; do
+    check "HTTPS keep-alive round $round" "$(get "plain?port=$shared")" "TLSv1.3:none:1"
+    check "first client round $round" "$(get "CERT?port=$shared")" "TLSv1.3:blade-client:2"
+    check "second client round $round" "$(get "SECOND?port=$shared")" "TLSv1.3:second-client:3"
+done
+check "idle TLS peer closes" "$(get "CERT?port=$shared&bye")" "TLSv1.3:blade-client:2"
+check "new handshake keeps the identity" "$(get "CERT?port=$shared")" "TLSv1.3:blade-client:4"
 check "client authentication" "$(get "CERT?port=$peer")" "TLSv1.3:blade-client"
 check "incompatible client signature scheme" "$(get "CERT?port=$((peer + 2))")" "TLSv1.3:none"
 for route in plain denied MISSING; do
@@ -108,6 +121,8 @@ start "$app" --service "$service" --email-endpoint "http://127.0.0.1:$((peer + 1
 check "limits reset with the process" "$(get RL)" '{"success":true}'
 check "webhook send" "$(get webhook)" sent
 check "webhook path and body" "$(cat "$work/received")" "/mail/ai/run/:out@example.org:in@example.org:body"
+check "second webhook send" "$(get webhook)" sent
+check "one webhook connection" "$(cat "$work/webhook-ports")" 1
 check "stable version after restart" "$(get version)" "$version"
 
 echo "# outbound HTTP/2 and mTLS sockets"
