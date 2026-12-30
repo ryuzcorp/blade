@@ -35,6 +35,32 @@ const _importUsages = (algorithm: unknown, usages: unknown): void => {
     }
   }
 };
+/// Algorithm names SubtleCrypto recognizes, uppercased. A key's algorithm is
+/// always one of them, so a requested name outside this set is NotSupportedError
+/// from the engine, never an InvalidAccessError mismatch with the key.
+const _knownAlgorithms: Record<string, true> = {
+  "AES-CBC": true, "AES-CTR": true, "AES-GCM": true, "AES-KW": true,
+  ECDH: true, ECDSA: true, ED25519: true,
+  HMAC: true, HKDF: true, PBKDF2: true, "RSA-OAEP": true, "RSA-PSS": true,
+  "RSASSA-PKCS1-V1_5": true, "SHA-1": true, "SHA-256": true, "SHA-384": true,
+  "SHA-512": true, X25519: true,
+};
+/// HKDF and PBKDF2 keys are not registered for the export operation, so the
+/// engine reports NotSupportedError for them before any extractable check.
+const _unexportable: Record<string, true> = { HKDF: true, PBKDF2: true };
+/// The KDF's public key, when it names one: only a real public CryptoKey
+/// passes. Anything else is the engine's to reject, except a real secret or
+/// private key, which the operation reports as InvalidAccessError before it
+/// validates anything derived from the call.
+const _derivedPublic = (algorithm: unknown): void => {
+  const params = (typeof algorithm === "object" && algorithm !== null ? algorithm : {}) as { public?: unknown };
+  if (!(params.public instanceof CryptoKey)) return;
+  let type: unknown;
+  try { type = _keyField(params.public, "type"); } catch { return; }
+  if (type !== undefined && type !== "public") {
+    throw _cryptoError("InvalidAccessError", `The provided key has type "${String(type)}", not "public"`);
+  }
+};
 
 // Algorithm, key, byte arguments, usage-list argument, algorithm dictionary.
 const _cryptoCalls: Record<string, readonly [number, number, readonly number[], number, string]> = {
@@ -70,7 +96,7 @@ for (const [method, [algorithmIndex, keyIndex, bytes, usagesIndex, dictionary]] 
         algorithm = "Ed25519";
         args[algorithmIndex] = algorithm;
       }
-      if (key && algorithmIndex >= 0) {
+      if (key && algorithmIndex >= 0 && _knownAlgorithms[_cryptoName(algorithm).toUpperCase()] === true) {
         const keyName = _cryptoName(_keyField(key, "algorithm"));
         if (_cryptoName(algorithm).toUpperCase() !== keyName.toUpperCase()) {
           throw _cryptoError("InvalidAccessError", `Requested algorithm "${name}" does not match this CryptoKey's algorithm "${keyName}".`);
@@ -81,7 +107,11 @@ for (const [method, [algorithmIndex, keyIndex, bytes, usagesIndex, dictionary]] 
         }
       }
       if (method === "exportKey" && key && !_keyField(key, "extractable")) {
-        throw _cryptoError("InvalidAccessError", `Attempt to export non-extractable ${_cryptoName(_keyField(key, "algorithm"))} key.`);
+        const keyAlgorithm = _cryptoName(_keyField(key, "algorithm"));
+        if (_unexportable[keyAlgorithm.toUpperCase()] === true) {
+          throw _cryptoError("NotSupportedError", `Unrecognized or unsupported export of "${keyAlgorithm}" requested.`);
+        }
+        throw _cryptoError("InvalidAccessError", `Attempt to export non-extractable ${keyAlgorithm} key.`);
       }
       if (method === "importKey") {
         const format = String(args[0]);
@@ -93,7 +123,10 @@ for (const [method, [algorithmIndex, keyIndex, bytes, usagesIndex, dictionary]] 
         }
         _importUsages(algorithm, args[4]);
       }
-      if (method === "deriveKey") _importUsages(args[2], args[4]);
+      if (method === "deriveKey") {
+        _derivedPublic(algorithm);
+        _importUsages(args[2], args[4]);
+      }
       if (normalized === "AES-GCM" && ["encrypt", "decrypt", "wrapKey", "unwrapKey"].includes(method)) {
         if (!algorithm || typeof algorithm !== "object" || !("iv" in algorithm)) {
           throw new TypeError('Missing field "iv" in "algorithm".');
@@ -139,7 +172,7 @@ const _nativeRandomValues = crypto.getRandomValues;
 Object.defineProperty(_cryptoProto, "getRandomValues", {
   value: function getRandomValues<T extends ArrayBufferView>(value: T): T {
     if (!ArrayBuffer.isView(value)) throw new TypeError("Failed to execute 'getRandomValues' on 'Crypto': parameter 1 is not of type 'ArrayBufferView'.");
-    if (value instanceof Float32Array || value instanceof Float64Array || value instanceof DataView) {
+    if (value instanceof Float32Array || value instanceof Float64Array || value instanceof Float16Array || value instanceof DataView) {
       throw _cryptoError("TypeMismatchError", "ArrayBufferView argument to getRandomValues() must be an integer-typed view.");
     }
     if (value.byteLength > 65536) throw _cryptoError("QuotaExceededError", `getRandomValues() only accepts buffers of size <= 64K but provided ${value.byteLength} bytes.`);
