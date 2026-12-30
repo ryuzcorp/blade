@@ -1,5 +1,78 @@
 namespace storage
 
+test "a cold facet reads a search path and writes only the leaf and header" {
+    provide { std.sys.Clock.Live, std.sys.SystemFs } {
+        let path = "/tmp/blade-cold-facet-${std.sys.Clock.now()}.sqlite"
+        let s = Store.open(path, .None, false)?
+        assert facet_sql(mut s, "CREATE TABLE t(k INTEGER PRIMARY KEY, label TEXT, payload BLOB)").contains("\"d\":true")
+        for i in 1..=1024 {
+            assert facet_sql(mut s, "INSERT INTO t VALUES (${i}, 'old', zeroblob(3000))").contains("\"w\":1")
+        }
+        let made = try s.commit()
+        assert facet_rows(mut s, "_blade_facet_pages", "a") > 1000
+        Store.close(move s)
+        made?
+
+        let s = Store.open(path, .None, false)?
+        let read = try {
+            assert facet_sql(mut s, "SELECT label FROM t WHERE k=971").contains("\"old\"")
+            let reads = s.facets[0].db.child_reads()
+            assert reads > 1 && reads < 16
+            assert facet_sql(mut s, "SELECT label FROM t WHERE k=971").contains("\"old\"")
+            assert s.facets[0].db.child_reads() == reads
+
+            // Count the actual replacements in the root. It can write and
+            // take a savepoint while the private connection is still open.
+            let _ = s.db.exec("SAVEPOINT check_pages; CREATE TABLE written(n INTEGER PRIMARY KEY)")?
+            let _ = s.db.exec("CREATE TRIGGER count_pages AFTER INSERT ON _blade_facet_pages BEGIN INSERT INTO written VALUES (new.page_no); END")?
+            let _ = s.db.exec("RELEASE check_pages")?
+            assert facet_sql(mut s, "UPDATE t SET label='new' WHERE k=971").contains("\"w\":1")
+            s.commit()?
+            let written = s.db.query("SELECT count(*), min(n) FROM written")?
+            assert cell_int(written, 0) == .Some(2) && cell_int(written, 1) == .Some(1)
+            assert facet_sql(mut s, "SELECT label FROM t WHERE k=971").contains("\"new\"")
+            assert facet_sql(mut s, "SELECT label FROM t WHERE k=17").contains("\"old\"")
+        }
+        Store.close(move s)
+        std.sys.Fs.remove(path)?
+        read?
+    }
+}
+
+test "a migrated facet reads a missing overflow tail as zeros and rejects a short page" {
+    provide { std.sys.Clock.Live, std.sys.SystemFs } {
+        let path = "/tmp/blade-sparse-facet-${std.sys.Clock.now()}.sqlite"
+        let old = bsqlite.Database.open_memory_rw()?
+        let made = try {
+            let _ = old.exec("CREATE TABLE t(v BLOB); INSERT INTO t VALUES (zeroblob(20000))")?
+            old.export_image(65536)?
+        }
+        bsqlite.Database.close(move old)
+        let image = made?
+        let tail = image.len() / FACET_PAGE
+        let s = Store.open(path, .None, false)?
+        let read = try {
+            let _ = s.db.exec("CREATE TABLE _blade_facets(path TEXT PRIMARY KEY, image BLOB)")?
+            s.db.exec_internal("INSERT INTO _blade_facets VALUES ('a', ?)", [.Blob(move image)])?
+            assert facet_sql(mut s, "SELECT v=zeroblob(20000) FROM t").contains("[[1]]")
+            s.commit()?
+            assert facet_rows(mut s, "_blade_facet_pages", "a") == tail.to_i64()
+
+            let _ = s.db.exec("DELETE FROM _blade_facet_pages WHERE page_no=${tail}")?
+            assert facet_sql(mut s, "SELECT v=zeroblob(20000) FROM t").contains("[[1]]")
+            s.commit()?
+            begin_store(mut s)?
+            put_facet_page(mut s.db, "a", tail, [0u8])?
+            assert facet_sql(mut s, "SELECT v=zeroblob(20000) FROM t").contains("corrupt page")
+            s.rollback()
+            assert facet_sql(mut s, "SELECT v=zeroblob(20000) FROM t").contains("[[1]]")
+        }
+        Store.close(move s)
+        std.sys.Fs.remove(path)?
+        read?
+    }
+}
+
 /// Instead of a bucket, a copy of the complete file. Record every page we had to ask for.
 priv layer PageProvider.Copy(original: Vec<u8>, asked: std.sync.Shared<std.sync.Mutex<Vec<u64>>>): bsqlite.PageProvider needs { std.sys.Fs } {
     fn ensure(key: str, page: u64) -> u64 {

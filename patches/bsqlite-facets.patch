@@ -1,64 +1,277 @@
-Record committed page numbers for private facet volumes during the pager successor walk.
+A private child reads its pages by primary key in the root transaction. Keep page one
+and the pages of unpublished commits in memory, and let the pool cache the rest.
 
 --- a/bsqlite/memory.blood
 +++ b/bsqlite/memory.blood
-@@ -4,7 +4,11 @@
+@@ -4,14 +4,80 @@
  /// opened image, laid out as its main file would be. Nothing else can name,
  /// lock, read or recover it, so a commit copies pages straight in: no
  /// journal, checksum, sync or read-back.
 -pub struct MemoryBase { priv bytes: std.bytes.Bytes = std.bytes.Bytes.new() }
 +pub struct MemoryBase {
 +    priv bytes: std.bytes.Bytes = std.bytes.Bytes.new()
-+    priv child: bool = false
-+    priv changed: Vec<u64> = []
++    priv child: Vec<ChildVolume> = []
++}
++
++/// A nested volume keeps page one in bytes. Its other clean pages live
++/// only in the pool. The root lends its pager for the duration of a call.
++priv struct ChildVolume {
++    priv tree: TreeSpec
++    priv path: str
++    priv size: u64
++    priv backing: u64
++    priv reads: u64 = 0
++    priv dirty: Map<u64, Vec<u8>> = Map.new<u64, Vec<u8>>()
++}
++
++priv const CHILD_PAGE: u64 = 4096
++
++/// Seek the two-column primary key in the root's current transaction.
++/// The cursor and its payload do not survive the lookup.
++priv fn ChildVolume.read(mut c: ChildVolume, mut root: Pager, page: u64, mut dst: std.bytes.Bytes) needs { std.sys.Fs } fails { Error } {
++    if c.dirty.get_view(page) is .Some(bytes) { dst.push_bytes(bytes.view_of()); return }
++    if page <= c.backing {
++        if !in_transaction(root) { fail Error.Transaction }
++        c.reads += 1
++        let key = std.bytes.Bytes.new()
++        put_record([OwnedVal.text(c.path), .Int(page.to_i64())], 0, [], mut key)?
++        let d = decode_new()
++        if mu_find(mut root, c.tree, .Record(key.view_of(), 2), mut d)? {
++            let row = d.bytes.view_of()
++            checked_record(row, row.len, mut d.left)?
++            if d.left.types.len() != 3 { fail Error.Corrupt }
++            let .Blob { off, len } = val_from_serial(row, d.left.types[2], d.left.offs[2])? else { fail Error.Corrupt }
++            if len.to_u64() != CHILD_PAGE { fail Error.Corrupt }
++            dst.push_bytes(row[off.to_u64()..row.len])
++            return
++        }
++    }
++    dst.resize(dst.len() + CHILD_PAGE, 0)
 +}
 
- pub fn MemoryBase.len(m: MemoryBase) -> u64 { m.bytes.len() }
+-pub fn MemoryBase.len(m: MemoryBase) -> u64 { m.bytes.len() }
++priv fn MemoryBase.resize(mut m: MemoryBase, total: u64) {
++    if m.child.is_empty() { m.bytes.resize(total, 0); return }
++    m.bytes.resize(std.num.min(total, CHILD_PAGE), 0)
++    if total < m.child[0].size {
++        let last = total / CHILD_PAGE
++        m.child[0].dirty.retain(|page: u64, _bytes: Vec<u8>| -> bool { page <= last })
++        m.child[0].backing = std.num.min(m.child[0].backing, last)
++    }
++    m.child[0].size = total
++}
++
++priv fn MemoryBase.write(mut m: MemoryBase, at: u64, page: [u8]) {
++    if m.child.is_empty() || at == 0 { m.bytes.copy_from_slice(at, page, 0, page.len) }
++    if !m.child.is_empty() { m.child[0].dirty.insert(at / CHILD_PAGE + 1, page.to_vec()) }
++}
++
++pub fn MemoryBase.len(m: MemoryBase) -> u64 {
++    if m.child.is_empty() { m.bytes.len() } else { m.child[0].size }
++}
 
-@@ -68,6 +72,28 @@
- @inline
- pub fn Database.open_memory_rw() -> Database needs { std.sys.Fs } fails { Error } {
-     Database.open_memory_rw_with_key(default_hash_key())?
-+}
-+
-+/// Open a nested private volume in this turn.
-+pub fn Database.open_child(db: Database, image: [u8]) -> Database needs { std.sys.Fs } fails { Error } {
-+    let child = Database.open_memory(image, .Exclusive)?
-+    child.session.pager.memory.child = true
-+    child.session.pager.deadline_ns = db.session.pager.deadline_ns
-+    child.session.pager.clock_wall_ns = db.session.pager.clock_wall_ns
-+    child
-+}
-+
-+/// The successor walk sees resident, spilled and header-only edits alike.
-+pub fn Database.child_changes(mut db: Database) -> Vec<u64> needs { std.sys.Fs } fails { Error } {
-+    if !db.session.pager.memory.child || db.session.pager.pool.geometry.size != 4096 { fail Error.Usage }
-+    if in_transaction(db.session.pager) { fail Error.Transaction }
-+    flush_memory(mut db.session.pager)?
-+    std.mem.replace(mut db.session.pager.memory.changed, [])
-+}
-+
-+pub fn Database.child_page(db: Database, page: u64) -> Vec<u8> fails { Error } {
-+    if page == 0 || page > db.session.pager.memory.len() / 4096 { fail Error.Corrupt }
-+    db.session.pager.memory.bytes.view_range((page - 1) * 4096, page * 4096).to_vec()
+ /// Replace `dst` with the `len` bytes at `at`, as a file read would.
+-fn MemoryBase.read(m: MemoryBase, at: u64, len: u64, mut dst: std.bytes.Bytes) fails { Error } {
+-    if at > m.bytes.len() || len > m.bytes.len() - at { fail Error.Truncated }
++fn MemoryBase.read(mut m: MemoryBase, mut parent: Vec<Pager>, at: u64, len: u64, mut dst: std.bytes.Bytes) needs { std.sys.Fs } fails { Error } {
++    if at > m.len() || len > m.len() - at { fail Error.Truncated }
+     dst.clear()
++    if !m.child.is_empty() {
++        if at % CHILD_PAGE != 0 || len % CHILD_PAGE != 0 { fail Error.Corrupt }
++        for i in 0..len / CHILD_PAGE {
++            let page = at / CHILD_PAGE + i + 1
++            if page == 1 { dst.push_bytes(m.bytes.view_of()) }
++            else { m.child[0].read(mut parent[0], page, mut dst)? }
++        }
++        return
++    }
+     dst.push_bytes(m.bytes.view_range(at, at + len))
  }
 
+@@ -70,6 +136,59 @@
+     Database.open_memory_rw_with_key(default_hash_key())?
+ }
+
++/// Open a volume written by this engine. Check its header and catalog,
++/// as for a trusted writer, without traversing its trees and freelist.
++pub fn Database.open_child(mut db: Database, table: str, path: str, pages: u64) -> Database needs { std.sys.Fs } fails { Error } {
++    if pages > MAX_DB_PAGES { fail Error.Corrupt }
++    let .Some(cat) = db.session.catalog else { fail Error.Corrupt }
++    let ti = ss_table(cat, table)?
++    let tree = cat.trees[cat.tables[ti].primary.raw]
++    if !(tree.kind is .Clustered) || tree.order.len() != 2 || tree.slots.len() != 3 { fail Error.Corrupt }
++    let p = acquire_memory([], .Exclusive)?
++    p.deadline_ns = db.session.pager.deadline_ns
++    p.clock_wall_ns = db.session.pager.clock_wall_ns
++    p.parent.push(opening_pager(":memory:", .Reader, "")?)
++    p.memory.child.push(ChildVolume {
++        tree: tree.clone(), path: path.clone(),
++        size: pages * CHILD_PAGE, backing: pages,
++    })
++    let facts = empty_evidence()
++    let catalog = try {
++        std.mem.swap(mut db.session.pager, mut p.parent[0])
++        defer { std.mem.swap(mut db.session.pager, mut p.parent[0]) }
++        if pages != 0 {
++            p.memory.child[0].read(mut p.parent[0], 1, mut p.memory.bytes)?
++            let head = decode_head(p.memory.bytes.view_of(), pages * CHILD_PAGE)?
++            if head.header.page_size != CHILD_PAGE || extent_pages(head) != pages { fail Error.Corrupt }
++            p.pool = pool_for(geometry(CHILD_PAGE, head.header.reserved)?, .Some(64), .Exclusive)?
++            p.snap.head = head
++            p.snap.base = .Main
++            p.snap.main_bytes = pages * CHILD_PAGE
++        }
++        admit_writer_catalog(mut p, mut facts, .Trusted, default_hash_key())?
++    } catch { e => { Pager.close(move p); fail e } }
++    let session = session_of(move p, move catalog, move facts)
++    session.trusted = true
++    session.facts.trusted = true
++    session.boundary = .Statement
++    Database { session, reads: [] }
++}
++
++pub fn Database.swap_child_root(mut child: Database, mut root: Database) {
++    std.mem.swap(mut root.session.pager, mut child.session.pager.parent[0])
++}
++
++pub fn Database.child_reads(db: Database) -> u64 { db.session.pager.memory.child[0].reads }
++
++/// Both spilled and resident changes pass through MemoryBase.write.
++pub fn Database.child_changes(mut db: Database) -> Map<u64, Vec<u8>> needs { std.sys.Fs } fails { Error } {
++    if db.session.pager.memory.child.is_empty() || db.session.pager.pool.geometry.size != CHILD_PAGE { fail Error.Usage }
++    if in_transaction(db.session.pager) { fail Error.Transaction }
++    flush_memory(mut db.session.pager)?
++    db.session.pager.memory.child[0].backing = page_count(db.session.pager)
++    std.mem.replace(mut db.session.pager.memory.child[0].dirty, Map.new<u64, Vec<u8>>())
++}
++
  /// Patch only the 12 header bytes that change on a counter/extent-only commit:
---- a/bsqlite/storage/versions/seal.blood
-+++ b/bsqlite/storage/versions/seal.blood
-@@ -686,6 +686,7 @@
-     // overwritten pages after a frame eviction, and .Window cursors key on stamp.
-     if private_main { p.io.proof_run = .None }
-     if header_only_page1 {
-+        if p.memory.child { p.memory.changed.push(1) }
-         let tag1 = Tag { page: PageId { raw: 1 }, version: .Main(p.snap.main_epoch) }
-         forget_proven(mut p.pool, tag1)
-         match resident(p.pool, tag1) {
-@@ -715,6 +716,7 @@
-     loop {
-         let .Some((page, entry)) = next_entry_raw(mut p.work, d, mut it)? else { break }
-         let .Head(v) = entry else { fail Error.Corrupt }
-+        if p.memory.child { p.memory.changed.push(page.raw.to_u64()) }
-         let mine = private_tag(page, v)
-         if keep_main {
-             let tag = Tag { page, version: .Main(p.snap.main_epoch) }
+ /// change_counter (24..28 BE), page_count (28..32 BE), and version-valid-for
+ /// (92..96 BE), matching `encode_head` when `h.rest.count is .Valid`.
+@@ -95,12 +214,12 @@
+     if e.raw != p.snap.main_epoch.raw || f0.tag.page.raw == 0 || f0.tag.page.raw.to_u64() > pages {
+         fail Error.Corrupt
+     }
+-    if p.memory.bytes.len() < total { p.memory.bytes.resize(total, 0) }
++    if p.memory.len() < total { p.memory.resize(total) }
+     let at = page_offset(g, f0.tag.page)?
+     if at > total || g.size > total - at { fail Error.Corrupt }
+     let page = slot_bytes(p.pool, slot)
+     if page.len != g.size { fail Error.Corrupt }
+-    p.memory.bytes.copy_from_slice(at, page, 0, g.size)
++    p.memory.write(at, page)
+     let f = f0
+     f.memory_dirty = false
+     p.pool.frames[idx] = .Some(f)
+@@ -114,7 +233,7 @@
+     let g = p.pool.geometry
+     let pages = extent_pages(p.snap.head)
+     let total = pages * g.size
+-    if p.memory.bytes.len() < total { p.memory.bytes.resize(total, 0) }
++    if p.memory.len() < total { p.memory.resize(total) }
+     let epoch = p.snap.main_epoch
+     for i in 0..p.pool.frames.len() {
+         let .Some(f0) = p.pool.frames[i] else { continue }
+@@ -127,7 +246,7 @@
+         if at > total || g.size > total - at { fail Error.Corrupt }
+         let page = slot_bytes(p.pool, FrameId { raw: i.to_u32() })
+         if page.len != g.size { fail Error.Corrupt }
+-        p.memory.bytes.copy_from_slice(at, page, 0, g.size)
++        p.memory.write(at, page)
+         let f = f0
+         f.memory_dirty = false
+         p.pool.frames[i] = .Some(f)
+@@ -151,7 +270,7 @@
+     check_batch(p, batch)?
+     let g = p.pool.geometry
+     let total = extent_pages(batch.to) * g.size
+-    p.memory.bytes.resize(total, 0)
++    p.memory.resize(total)
+     let d = p.edits.heads
+     let it = scan_dir(d)
+     let seen = 0u64
+@@ -164,12 +283,12 @@
+         if resident(p.pool, private_tag(id, v)) is .Some(t) {
+             let page = slot_bytes(p.pool, t.slot)
+             if page.len != g.size { fail Error.Corrupt }
+-            p.memory.bytes.copy_from_slice(at, page, 0, g.size)
++            p.memory.write(at, page)
+         } else {
+             let t = fetch(mut p, id, .Current, .Seek)?
+             let page = frame_view(p.pool, t)?
+             if page.len != g.size { fail Error.Corrupt }
+-            p.memory.bytes.copy_from_slice(at, page, 0, g.size)
++            p.memory.write(at, page)
+         }
+         seen += 1
+     }
+@@ -179,5 +298,6 @@
+             fail Error.Corrupt
+         }
+         patch_header_12(mut p.memory.bytes, batch.to)
++        if !p.memory.child.is_empty() { p.memory.child[0].dirty.insert(1, p.memory.bytes.view_of().to_vec()) }
+     }
+ }
+--- a/bsqlite/storage/pager.blood
++++ b/bsqlite/storage/pager.blood
+@@ -273,7 +273,7 @@
+     priv schema_epoch: Epoch,
+     priv io: IoBuffers,
+     /// A private volume's committed bytes; empty for a named database.
+-    priv memory: MemoryBase = MemoryBase {},
++    priv memory: MemoryBase, priv parent: Vec<Pager>,
+     pub sql: SqlState = SqlState {},
+     pub live_sql: Option<SqlState> = .None,
+     pub attempt: DmlAttempt = DmlAttempt {},
+@@ -926,7 +926,7 @@
+             shm: std.bytes.Bytes.new(), proof_run: .None,
+         },
+         hash_key: default_hash_key(),
+-        requests: 0, bytes_read: 0,
++        requests: 0, bytes_read: 0, memory: MemoryBase {}, parent: [],
+     }
+ }
+
+--- a/bsqlite/storage/pool/pages.blood
++++ b/bsqlite/storage/pool/pages.blood
+@@ -195,7 +195,7 @@
+     if stored.file is .None && p.pool.memory_dirty_count != 0 { flush_memory(mut p)? }
+     let stamp = tick(mut p.clock)?
+     if len > std.u64.MAX - p.bytes_read { fail Error.ResourceLimit }
+-    let read = try read_stored(p.memory, stored, len, mut p.io.read)
++    let read = try read_stored(mut p.memory, mut p.parent, stored, len, mut p.io.read)
+     finish_fill_read(mut p, read, len)?
+     ProofRun { first, offset: stored.offset, stride: stride.to_u32(), count: count.to_u32(), stamp }
+ }
+@@ -223,17 +223,17 @@
+ }
+
+ /// Replace `dst` with `len` stored bytes.
+-priv fn read_stored(memory: MemoryBase, at: Stored, len: u64, mut dst: std.bytes.Bytes) needs { std.sys.Fs } fails { Error } {
++priv fn read_stored(mut memory: MemoryBase, mut parent: Vec<Pager>, at: Stored, len: u64, mut dst: std.bytes.Bytes) needs { std.sys.Fs } fails { Error } {
+     match at.file {
+         .Some(file) => read_slot(file, at.offset, len, mut dst)?,
+-        .None => memory.read(at.offset, len, mut dst)?,
++        .None => memory.read(mut parent, at.offset, len, mut dst)?,
+     }
+ }
+
+ priv fn fill_single_into(mut p: Pager, slot: FrameId, tag: Tag, at: Stored, hint: ReadHint) -> Ticket needs { std.sys.Fs } fails { Error } {
+     if at.file is .None && p.pool.memory_dirty_count != 0 { flush_memory(mut p)? }
+     let size = p.pool.geometry.size
+-    let read = try read_stored(p.memory, at, size, mut p.pool.slabs[slot.raw])
++    let read = try read_stored(mut p.memory, mut p.parent, at, size, mut p.pool.slabs[slot.raw])
+     if read is .Err { p.pool.slabs[slot.raw].resize(size, 0) }
+     finish_fill_read(mut p, read, size)?
+     if !(hint is .Branch) { p.pool.prior = .Last(tag.page) }
+--- a/bsqlite/ffi/ext.blood
++++ b/bsqlite/ffi/ext.blood
+@@ -562,7 +562,7 @@
+ priv fn export_db_image(mut db: Database, mut out: [u8]) -> u64 needs { std.sys.Fs } fails { Error } {
+     let in_tx = in_transaction(db.session.pager)
+     let is_priv = db.session.pager.lease.scope is .PrivateVolume
+-    if is_priv && !in_tx {
++    if is_priv && !in_tx && db.session.pager.memory.child.is_empty() {
+         return export_volume(mut db, mut out)?
+     }
+     db_idle(db)?

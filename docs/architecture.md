@@ -155,12 +155,13 @@ key is independent of that id. It concatenates a fixed-length hash of each name 
 so deleting a subtree takes one key range and a slash inside a name is ordinary data.
 
 The root keeps a row per 4 KiB page in `_blade_facet_pages` and an extent and alarm record per path in
-`_blade_facet_meta`. First use converts legacy `_blade_facets` images in the root transaction. A turn
-opens a private SQLite connection from the ordered pages. The pager reports changed page numbers as it
-publishes a commit, including spilled pages and changes to the header alone. Only those pages and changes
-of extent go back into the root transaction. LTX replication and snapshot invalidation cover the whole tree.
-Opening a cold facet still reads the whole image. Cloning first publishes pending source writes and replaces
-the destination range in a savepoint. A new handle starts a fresh instance with the copied storage.
+`_blade_facet_meta`. First use converts legacy `_blade_facets` images in the root transaction. Opening a
+private SQLite connection reads the extent, header and catalog. On a cache miss the pager looks up the
+page by path and number in the root transaction. A missing page inside the extent reads as zeros.
+Only changed pages and changes of extent go back to the root. These include spilled pages and changes
+to the header alone. LTX replication and snapshot invalidation cover the whole tree. Cloning first
+publishes pending source writes and replaces the destination range in a savepoint. A new handle starts
+a fresh instance with the copied storage.
 
 The partition index and fleet hints carry the minimum of the root alarm and all facet alarms. Each handler
 sees only its own alarm. The host commits a retry for the selected path before delivery and stores the

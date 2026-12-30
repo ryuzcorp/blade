@@ -45,20 +45,11 @@ priv fn Store.ensure_facets(mut s: Store) needs { std.sys.Fs } fails { bsqlite.E
 priv fn Store.open_facet(mut s: Store, path: str) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
     for i in 0..s.facets.len() { if s.facets[i].path == path { return i } }
     s.ensure_facets()?
-    let rows = s.db.query_params("SELECT page_no,bytes FROM _blade_facet_pages WHERE facet=? ORDER BY page_no", [bsqlite.OwnedVal.text(path)])?
     let meta = s.db.query_params("SELECT page_count FROM _blade_facet_meta WHERE facet=?", [bsqlite.OwnedVal.text(path)])?
-    if (cell_int(meta, 0) ?? 0) != rows.len().to_i64() { fail bsqlite.Error.Corrupt }
-    let image = std.bytes.Bytes.new()
-    for i in 0..rows.len() {
-        let n = rows.cell(i, 0) ?? fail bsqlite.Error.Corrupt
-        if n.as_i64() != .Some((i + 1).to_i64()) { fail bsqlite.Error.Corrupt }
-        let value = rows.cell(i, 1) ?? fail bsqlite.Error.Corrupt
-        let page = value.as_blob() ?? fail bsqlite.Error.Corrupt
-        if page.len != FACET_PAGE { fail bsqlite.Error.Corrupt }
-        image.push_bytes(page)
-    }
-    let db = s.db.open_child(image.view_of())?
-    if image.len() == 0 {
+    let pages = if meta.len() == 0 { 0i64 } else { cell_int(meta, 0) ?? fail bsqlite.Error.Corrupt }
+    if pages < 0 { fail bsqlite.Error.Corrupt }
+    let db = s.db.open_child("_blade_facet_pages", path, pages.to_u64())?
+    if pages == 0 {
         let init = try db.exec("PRAGMA cache_size=64; CREATE TABLE _blade_kv(k TEXT PRIMARY KEY, v TEXT NOT NULL) WITHOUT ROWID")
         if init is .Err(e) { bsqlite.Database.close(move db); fail e }
     }
@@ -87,14 +78,16 @@ priv fn discard_facets(mut s: Store) needs { std.sys.Fs } {
 priv fn Store.publish_facet(mut s: Store, i: u64) needs { std.sys.Fs } fails { bsqlite.Error } {
     if !s.facets[i].in_tx { return }
     s.facets[i].db.set_deadline_ns(0)
-    let _ = s.facets[i].db.exec("COMMIT")?
+    s.facets[i].db.swap_child_root(mut s.db)
+    let committed = try s.facets[i].db.exec("COMMIT")
+    s.facets[i].db.swap_child_root(mut s.db)
+    let _ = committed?
     s.facets[i].in_tx = false
     let path = s.facets[i].path.clone()
     let count = (s.facets[i].db.size_bytes() / FACET_PAGE).to_i64()
-    let changes = s.facets[i].db.child_changes()?
-    for page in changes {
+    let changes = std.Map.into_entries(move s.facets[i].db.child_changes()?)
+    for (page, bytes) in move changes {
         if page.to_i64() <= count {
-            let bytes = s.facets[i].db.child_page(page)?
             put_facet_page(mut s.db, path, page, move bytes)?
         }
     }
@@ -216,7 +209,10 @@ priv fn Store.facet_call(mut s: Store, path: str, op: str, args: [std.json.Value
         fail Error { message: "Unknown facet operation" }
     }
     let at = try { s.open_facet(path)? } catch { e => fail store_fail("Facet storage", e) }
-    let result = s.facets[at].call(kind, args[2..args.len()])?
+    s.facets[at].db.swap_child_root(mut s.db)
+    let called = try s.facets[at].call(kind, args[2..args.len()])
+    s.facets[at].db.swap_child_root(mut s.db)
+    let result = called?
     let action = arg_text(args, 2) ?? ""
     // The alarm is in the root directory, so it must follow the private
     // connection's savepoint even if only metadata changed. The mirror keeps
