@@ -4,9 +4,13 @@ interface CacheQueryOptions {
   ignoreSearch?: boolean;
   ignoreVary?: boolean;
 }
+type CacheVariant = [string, string | null][];
 interface CacheQuery {
   url: string;
   headers: [string, string][];
+  ignoreSearch: boolean;
+  ignoreVary: boolean;
+  head: boolean;
 }
 interface CacheResponse {
   status: number;
@@ -18,13 +22,9 @@ const _cacheRequest = (input: Request | string | URL): Request => {
   if (!/^https?:\/\//i.test(request.url)) throw new TypeError("Invalid URL: " + request.url);
   return request;
 };
-const _cacheOptions = (options?: CacheQueryOptions): void => {
-  for (const field of ["ignoreSearch", "ignoreVary"] as const) {
-    if (options?.[field] !== undefined) throw new Error(`The '${field}' field on 'CacheQueryOptions' is not implemented.`);
-  }
-};
-const _cacheQuery = (request: Request): CacheQuery => ({
-  url: request.url.split("#")[0], headers: [...request.headers],
+const _cacheQuery = (request: Request, options?: CacheQueryOptions): CacheQuery => ({
+  url: request.url.split("#")[0], headers: [...request.headers], head: request.method === "HEAD",
+  ignoreSearch: Boolean(options?.ignoreSearch), ignoreVary: Boolean(options?.ignoreVary),
 });
 
 const _cacheNames = new WeakMap<Cache, string>();
@@ -50,16 +50,16 @@ class Cache {
     if (response.status === 206) throw new TypeError("Cannot cache response to a range request (206 Partial Content).");
     const vary = (response.headers.get("vary") ?? "").toLowerCase().split(",").map((v) => v.trim()).filter(Boolean);
     if (vary.includes("*")) throw new TypeError("Cannot cache response with 'Vary: *' header.");
+    const variant: CacheVariant = [...new Set(vary)].sort().map((field) => [field, request.headers.get(field)]);
     const meta = { status: response.status, statusText: response.statusText, headers: [...response.headers] };
     const body = _takeBody(response);
-    await _callStore(stub, "write", [request.url.split("#")[0], meta], body instanceof Uint8Array ? _asStream(body) : body);
+    await _callStore(stub, "write", [request.url.split("#")[0], variant, meta], body instanceof Uint8Array ? _asStream(body) : body);
   }
   async match(input: Request | string | URL, options?: CacheQueryOptions): Promise<Response | undefined> {
     const stub = _cacheStub(this);
-    _cacheOptions(options);
     const request = _cacheRequest(input);
-    if (request.method !== "GET" && !options?.ignoreMethod) return undefined;
-    const { result, response } = await _callStore(stub, "read", [_cacheQuery(request)]);
+    if (request.method !== "GET" && request.method !== "HEAD" && !options?.ignoreMethod) return undefined;
+    const { result, response } = await _callStore(stub, "read", [_cacheQuery(request, options)]);
     if (result === null) return undefined;
     if (typeof result !== "object") throw new Error("Invalid cache response");
     const hit = new Response(response.body, result);
@@ -68,10 +68,9 @@ class Cache {
   }
   async delete(input: Request | string | URL, options?: CacheQueryOptions): Promise<boolean> {
     const stub = _cacheStub(this);
-    _cacheOptions(options);
     const request = _cacheRequest(input);
     if (request.method !== "GET" && !options?.ignoreMethod) return false;
-    return (await _callStore(stub, "remove", [_cacheQuery(request)])).result === true;
+    return (await _callStore(stub, "remove", [_cacheQuery(request, options)])).result === true;
   }
 }
 

@@ -238,6 +238,24 @@ const checks = {
     codes.push(await Promise.race([errored, scheduler.wait(10000).then(() => "nothing")]));
     return equal(codes, ["ERR_OUT_OF_RANGE", "ERR_OUT_OF_RANGE"]);
   },
+  async "node:crypto hash copies keep the 16 MiB count"() {
+    const hash = createHash("sha256");
+    hash.update(Buffer.alloc(15 * 1024 * 1024, 97));
+    const twin = hash.copy();
+    try {
+      twin.update(Buffer.alloc(2 * 1024 * 1024, 98));
+      return "a copy hashed past the cap";
+    } catch (error) {
+      if (error.code !== "ERR_OUT_OF_RANGE") return "a copy threw " + error.code;
+    }
+    // The original still answers: the copy holds its own count and state.
+    hash.update("tail");
+    twin.update("tail");
+    const want = createHash("sha256").update(Buffer.alloc(15 * 1024 * 1024, 97)).update("tail").digest("hex");
+    if (hash.digest("hex") !== want) return "the original changed";
+    if (twin.digest("hex") !== want) return "a copy diverged";
+    return "ok";
+  },
   async "8 MB"() {
     const data = new Uint8Array(8_000_000);
     const key = await subtle.importKey("raw", new Uint8Array(32), "AES-GCM", false, ["encrypt", "decrypt"]);

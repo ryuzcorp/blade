@@ -358,7 +358,7 @@ pub fn Client.receive(mut c: Client, f: wire.Frame, now: http.Now) {
 /// Whether this process, not the program, decides about a header.
 priv fn is_framing(name: str) -> bool {
     name == "content-length" || name == "transfer-encoding" || name == "connection" || name == "keep-alive"
-        || name == "date" || name == "upgrade" || name == "trailer"
+        || name == "date" || name == "upgrade" || name == "trailer" || name == "te" || name == "proxy-connection"
 }
 
 /// The program's headers as header lines, without those that would break the response.

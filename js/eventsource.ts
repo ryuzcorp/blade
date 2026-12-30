@@ -94,7 +94,19 @@ class EventSource extends EventTarget {
       }
       const headers = new Headers({ accept: "text/event-stream", "cache-control": "no-cache" });
       if (this.#lastId) headers.set("Last-Event-ID", this.#lastId);
-      const response = await fetch(this.#url, { headers, signal: this.#controller.signal });
+      const start = new URL(this.#url);
+      // Redirects are followed by hand so the stream's position stays on its
+      // own origin: a cross-origin target gets the request without it.
+      let target: string | URL = this.#url;
+      let response = await fetch(target, { headers, signal: this.#controller.signal, redirect: "manual" });
+      for (let hops = 0; hops < 20; hops++) {
+        const to = response.headers.get("location");
+        if (![301, 302, 303, 307, 308].includes(response.status) || !to) break;
+        target = new URL(to, String(target));
+        if (target.origin !== start.origin) headers.delete("Last-Event-ID");
+        await response.body?.cancel().catch(() => {});
+        response = await fetch(target, { headers, signal: this.#controller.signal, redirect: "manual" });
+      }
       const body = response.body;
       const mime = response.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase();
       if (this.#state === 2 || response.status !== 200 || mime !== "text/event-stream") {

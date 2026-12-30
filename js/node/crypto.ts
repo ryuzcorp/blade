@@ -127,7 +127,7 @@ class HashStream<State extends HashState> extends Transform {
   protected _inner: State;
   protected _flushed: Buffer | null = null;
   protected _done = false;
-  private _length = 0;
+  protected _length = 0;
   constructor(inner: State, options?: TransformOptions) {
     super(options);
     this._inner = inner;
@@ -183,6 +183,7 @@ export class Hash extends HashStream<NativeHash> {
     if (this._done || this._flushed !== null) fail("ERR_CRYPTO_HASH_FINALIZED");
     const out = new Hash(this._algorithm, options);
     out._inner = this._inner.copy();
+    out._length = this._length;
     return out;
   }
 }

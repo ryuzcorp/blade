@@ -67,7 +67,7 @@ _SYSTEM.$Cache = class $Cache extends _BlobStore {
     return this._remove("id IN (SELECT id FROM entries ORDER BY id LIMIT ?)", Math.max(1, this._held.entries - _MAX_CACHE_ENTRIES, this._held.entries >> 6));
   }
 
-  async write(url: string, meta: CacheResponse, body: BlobBody): Promise<void> {
+  async write(url: string, variant: CacheVariant, meta: CacheResponse, body: BlobBody): Promise<void> {
     const headers = new Headers(meta.headers);
     const expires = _cacheExpiry(headers, meta.status);
     if (expires === null || !(expires > Date.now())) {
@@ -75,7 +75,7 @@ _SYSTEM.$Cache = class $Cache extends _BlobStore {
       return;
     }
     try {
-      await this._store(url, { ...meta, headers: [...headers] }, expires, body);
+      await this._store(url, variant, { ...meta, headers: [...headers] }, expires, body);
     } catch (e) {
       if (!String(e).includes("SQLITE_FULL")) throw e;
       // No room, which is no reason for a cache to fail. Half of it goes, and at once: a full object
@@ -88,7 +88,7 @@ _SYSTEM.$Cache = class $Cache extends _BlobStore {
     await this._schedule();
   }
 
-  async _store(url: string, meta: CacheResponse, expires: number, body: BlobBody): Promise<void> {
+  async _store(url: string, variant: CacheVariant, meta: CacheResponse, expires: number, body: BlobBody): Promise<void> {
     const blob = await this._write(body, _MAX_CACHED_RESPONSE);
     if (expires <= Date.now()) return;
     const headers = new Headers(meta.headers);
@@ -96,9 +96,10 @@ _SYSTEM.$Cache = class $Cache extends _BlobStore {
     headers.set("cf-cache-status", "HIT");
     headers.set("content-length", String(blob.size));
     meta.headers = [...headers];
+    const fields = JSON.stringify(variant);
     this.ctx.storage.transactionSync(() => {
-      this._forget("url = ?", url);
-      this._sql("INSERT INTO entries VALUES (?, ?, ?, ?, ?, ?, ?)", blob.id, url, url.split("?")[0], "[]", JSON.stringify(meta), blob.size, expires);
+      this._forget("url = ? AND (variant = ? OR variant = '[]' OR ? = '[]')", url, fields, fields);
+      this._sql("INSERT INTO entries VALUES (?, ?, ?, ?, ?, ?, ?)", blob.id, url, url.split("?")[0], fields, JSON.stringify(meta), blob.size, expires);
       this._use(blob);
     });
     this._held.bytes += blob.size;
@@ -109,7 +110,15 @@ _SYSTEM.$Cache = class $Cache extends _BlobStore {
   }
 
   _matches(query: CacheQuery): SqlRow[] {
-    return this._sql("SELECT id FROM entries WHERE url = ? AND expires > ? ORDER BY id DESC", query.url, Date.now());
+    const by = query.ignoreSearch ? "path" : "url";
+    const key = query.ignoreSearch ? query.url.split("?")[0] : query.url;
+    const rows = this._sql("SELECT id, variant FROM entries WHERE " + by + " = ? AND expires > ? ORDER BY id", key, Date.now());
+    if (query.ignoreVary) return rows;
+    const headers = new Headers(query.headers);
+    return rows.filter(({ variant }) => {
+      const fields: CacheVariant = JSON.parse(String(variant));
+      return fields.every(([name, value]) => headers.get(name) === value);
+    });
   }
 
   async read(query: CacheQuery): Promise<{ result: CacheResponse; body?: ReadableStream } | null> {
@@ -142,7 +151,7 @@ _SYSTEM.$Cache = class $Cache extends _BlobStore {
       }
     }
     result.headers = [...headers];
-    if (result.status === 416 || _NULL_BODY.includes(result.status)) return { result };
+    if (query.head || result.status === 416 || _NULL_BODY.includes(result.status)) return { result };
     return { result, body: this._read([{ id: entry.id, size: Number(size) }], offset, length) };
   }
 
