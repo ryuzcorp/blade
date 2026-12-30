@@ -18,12 +18,13 @@ const _headerList = (headers: Headers): Map<string, string[]> => {
 };
 const _headerName = (value: unknown): string => {
   const name = `${value}`;
-  if (/[\x00-\x20\x7f()<>@,;:\\"/\[\]?={}]/.test(name)) throw new TypeError("Invalid header name.");
+  // Names are tokens of ASCII bytes: anything else (including non-Latin-1) fails like the engine's used to.
+  if (/[^\x21-\x7e]/.test(name) || /[()<>@,;:\\"/\[\]?={}]/.test(name)) throw new TypeError("Invalid header name.");
   return name.replace(/[A-Z]/g, (c) => c.toLowerCase());
 };
 const _headerValue = (value: unknown): string => {
   const text = `${value}`.replace(/^[\t\n\r ]+|[\t\n\r ]+$/g, "");
-  if (/[\0\r\n]/.test(text)) throw new TypeError("Invalid header value.");
+  if (/[^\x00-\xff]/.test(text) || /[\0\r\n]/.test(text)) throw new TypeError("Invalid header value.");
   return text;
 };
 const _headerPairs = (headers: Headers): [string, string][] => {
@@ -89,20 +90,37 @@ const _WorkersHeaders = function Headers(this: Headers, init?: HeadersInit): Hea
   if (!new.target) throw new TypeError("Illegal constructor");
   const headers: Headers = Reflect.construct(_NativeHeaders, [], new.target);
   _headerFields.set(headers, new Map());
-  if (init == null) return headers;
+  if (init === undefined) return headers;
+  if (init == null) throw new TypeError("Failed to construct 'Headers': constructor parameter 1 is not of type 'Headers or Sequence or object'.");
   if ((typeof init !== "object" && typeof init !== "function")) {
     throw new TypeError("Failed to construct 'Headers': constructor parameter 1 is not of type 'Headers or Sequence or object'.");
   }
-  if (Symbol.iterator in init) {
-    for (const pair of init) {
-      const entry = Array.from(pair);
+  // Union conversion reads the method first: a record falls through when it is missing.
+  // init is an object or function past the check above, so this read is checked.
+  const method: unknown = Reflect.get(init, Symbol.iterator);
+  if (method !== undefined && method !== null) {
+    // The retrieved method says sequence; iterating a non-iterable throws, as conversion would.
+    const pairs: Iterable<unknown> = init as Iterable<unknown>;
+    for (const pair of pairs) {
+      if (typeof pair !== "object" || pair === null) throw new TypeError("To initialize a Headers object from a sequence, each inner sequence must have exactly two elements.");
+      // A pair is itself a sequence; Array.from reads it like conversion would.
+      const sequence: ArrayLike<unknown> = pair as ArrayLike<unknown>;
+      const entry = Array.from(sequence);
       if (entry.length !== 2) throw new TypeError("To initialize a Headers object from a sequence, each inner sequence must have exactly two elements.");
-      headers.append(entry[0], entry[1]);
+      headers.append(`${entry[0]}`, `${entry[1]}`);
     }
   } else {
-    for (const [name, value] of Object.entries(init)) {
+    // Record conversion, in spec order: ownKeys, then per key the descriptor,
+    // the key string (which throws for symbols), and the value.
+    for (const key of Reflect.ownKeys(init)) {
+      const desc = Reflect.getOwnPropertyDescriptor(init, key);
+      if (!desc || !desc.enumerable) continue;
+      // The key stringifies after the descriptor read, so symbols throw here;
+      // the name validates before the value is read.
+      const name = _headerName(String(key));
       // The record form ignores empty names, as the Workers dictionary does.
-      if (name !== "") headers.append(name, value);
+      if (name === "") continue;
+      headers.append(name, `${Reflect.get(init, key)}`);
     }
   }
   return headers;

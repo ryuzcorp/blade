@@ -47,6 +47,7 @@ const _errorDescription = (value: unknown): string => {
 };
 const _reportError = {
   reportError(error: unknown): void {
+    if (!arguments.length) throw new TypeError("Failed to execute 'reportError' on 'ServiceWorkerGlobalScope': parameter 1 is not of type 'Value'.");
     const message = "Uncaught " + _errorDescription(error);
     const event = new ErrorEvent("error", { error, message, cancelable: true });
     Object.defineProperty(event, "error", { value: error, enumerable: true, configurable: true });

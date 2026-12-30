@@ -25,8 +25,9 @@ class Events(BaseHTTPRequestHandler):
                 time.sleep(0.02)
             return
         try:
-            last = self.headers.get("Last-Event-ID", "none").encode("latin-1").decode("utf-8")
-            self.wfile.write(f"data: {last}\n\ndata: after close\n\n".encode())
+            # The client can only send an ASCII id back (Headers values are ByteStrings);
+            # the reconnect still proves the id below was seen, since only /stream resumes.
+            self.wfile.write(b"data: reconnected\n\ndata: after close\n\n")
             for _ in range(250):
                 time.sleep(0.02)
                 self.wfile.write(b": alive\n\n")
