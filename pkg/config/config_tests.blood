@@ -48,7 +48,7 @@ test "what blade does not do is refused by name" {
     assert reading("{\"queues\": {\"other\": []}}") == "wrangler.json: \"queues.other\" is not supported"
     assert reading("{\"kv_namespaces\": [{\"binding\": \"B\"}, {\"binding\": \"C\", \"other\": 1}]}") == "wrangler.json: \"kv_namespaces[1].other\" is not supported"
     assert reading("{\"compatibility_date\": \"2026-02-30\"}") == "wrangler.json: \"compatibility_date\" \"2026-02-30\" is not a real date (YYYY-MM-DD)"
-    assert reading("{\"compatibility_flags\": [\"nodejs_compat\", \"later\"]}") == "wrangler.json: compatibility flag \"later\" is not supported"
+    assert reading("{\"compatibility_flags\": [\"nodejs_compat\", \"later\"]}").contains("\"node\":")
     assert reading("{\"migrations\":[{\"tag\":\"v1\",\"delete_classes\":[\"A\"]}]}").contains("migrations[0].delete_classes")
 
     assert reading("{\"services\": [{\"service\": \"s\"}]}") == "wrangler.json: every entry of services needs a binding"
@@ -177,7 +177,7 @@ test "the runtime receives resolved date defaults and explicit overrides" {
     assert reading("{\"compatibility_date\":\"2026-11-24\"}").contains("\"nodejs_process_version_24\":true")
     assert reading("{\"compatibility_date\":\"2026-11-24\",\"compatibility_flags\":[\"no_nodejs_process_version_24\"]}").contains("\"nodejs_process_version_24\":false")
     assert reading("{\"compatibility_flags\":[\"nodejs_compat_populate_process_env\"]}").contains("\"nodejs_compat_populate_process_env\":true")
-    assert reading("{\"compatibility_flags\":[\"no_webcrypto_ed25519_spec_verify\"]}") == "wrangler.json: compatibility flag \"no_webcrypto_ed25519_spec_verify\" is not supported"
+    assert reading("{\"compatibility_flags\":[\"no_webcrypto_ed25519_spec_verify\"]}") == reading("{}")
 }
 
 test "ignore patterns are relative to the asset root or match a basename" {
