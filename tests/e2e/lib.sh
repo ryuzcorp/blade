@@ -7,7 +7,9 @@ front=""
 start() { # app [flags...]
     local app=$1
     shift
-    ./bin/blade serve "$app" --port "$port" --data "$work/data" "$@" >>"$work/log" 2>&1 &
+    # The ceiling is not a behavior: apps still run under their own limits (default one
+    # CPU-second). Suites that burn real CPU (node) raise their own wrangler instead.
+    ./bin/blade serve "$app" --port "$port" --data "$work/data" --max-cpu-ms 10000 "$@" >>"$work/log" 2>&1 &
     front=$!
     # A Worker in Blood is compiled first, which takes its time on a machine that never did.
     for _ in $(seq 2400); do
