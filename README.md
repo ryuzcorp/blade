@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/logo.svg" alt="Blade" width="320">
+<img src="docs/cover.jpg" alt="Blade" width="720">
 
 **Run Durable Objects on your own Linux machine.**
 
