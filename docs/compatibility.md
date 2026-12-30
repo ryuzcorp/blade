@@ -99,7 +99,9 @@ order: 2
 - `new crypto.DigestStream(algorithm)` accepts SHA-1, SHA-256, SHA-384, SHA-512 and MD5. Close the writable
   stream before awaiting its `digest` promise for the result as an `ArrayBuffer`.
 - **Caches:** `caches.default` and `caches.open(name)`, shared by the cells and Workers of the app. Streamed bodies,
-  expiry, `Vary`, ranges and conditional requests. Also `HEAD`, `ignoreSearch` and `ignoreVary`. Each cache keeps up to
+  expiry, ranges and conditional requests. Matching is by URL only and the newest write wins: `Vary: *` throws,
+  other `Vary` values are accepted but not matched, `HEAD` misses, and `ignoreSearch` and `ignoreVary`
+  throw, exactly like workerd. Each cache keeps up to
   1 GiB in 50,000 responses. After that, or when its storage is full, the oldest make room.
 - **RPC** to objects and Workers, with everything a structured clone can carry, and also `ReadableStream`, `Request`,
   `Response`, stubs of objects and services, functions and instances of `RpcTarget`. Arguments and answers alike.
