@@ -2,20 +2,24 @@
 // brand and prototype, with the field list outside the engine's Latin-1 slots.
 const _NativeHeaders = Headers;
 const _nativeHeaderEntries = Headers.prototype.entries;
-const _headerFields = new WeakMap<Headers, Map<string, string[]>>();
-const _headerList = (headers: Headers): Map<string, string[]> => {
-  let fields = _headerFields.get(headers);
-  if (!fields) {
-    fields = new Map();
+type HeaderState = { fields: Map<string, string[]>; version: number; pairs: [string, string][]; pairsVersion: number };
+const _headerStates = new WeakMap<Headers, HeaderState>();
+const _headerState = (headers: Headers): HeaderState => {
+  let state = _headerStates.get(headers);
+  if (!state) {
+    const fields = new Map<string, string[]>();
     for (const [name, value] of _nativeHeaderEntries.call(headers)) {
       const values = fields.get(name) ?? [];
       values.push(value);
       fields.set(name, values);
     }
-    _headerFields.set(headers, fields);
+    state = { fields, version: 0, pairs: [], pairsVersion: -1 };
+    _headerStates.set(headers, state);
   }
-  return fields;
+  return state;
 };
+const _headerList = (headers: Headers): Map<string, string[]> => _headerState(headers).fields;
+const _headerTouch = (headers: Headers): void => { _headerState(headers).version++; };
 const _headerName = (value: unknown): string => {
   const name = `${value}`;
   // Names stay ASCII tokens; workerd accepts wider values and names where the
@@ -29,23 +33,26 @@ const _headerValue = (value: unknown): string => {
   return text;
 };
 const _headerPairs = (headers: Headers): [string, string][] => {
-  const fields = _headerList(headers);
-  return [...fields.keys()].sort().flatMap((name): [string, string][] => {
-    const values = fields.get(name)!;
-    return name === "set-cookie" ? values.map((value) => [name, value]) : [[name, values.join(", ")]];
-  });
+  const state = _headerState(headers);
+  if (state.pairsVersion !== state.version) {
+    state.pairs = [...state.fields.keys()].sort().flatMap((name): [string, string][] => {
+      const values = state.fields.get(name) ?? [];
+      return name === "set-cookie" ? values.map((value) => [name, value]) : [[name, values.join(", ")]];
+    });
+    state.pairsVersion = state.version;
+  }
+  return state.pairs;
 };
 const _headerIterator = <T>(headers: Headers, project: (pair: [string, string]) => T): IteratorObject<T> => {
-  _headerList(headers);
+  // The pairs stay live across next() calls (mutation during iteration is
+  // visible, per spec) but only rebuild when a mutation bumped the version.
+  // Rebuilding the sorted pairs on every next() costs a host crossing per
+  // element and burns isolates that iterate per request.
   let index = 0;
-  let done = false;
   return Iterator.from({
     next(): IteratorResult<T> {
-      if (done) return { done: true, value: undefined };
       const pair = _headerPairs(headers)[index++];
-      if (pair !== undefined) return { done: false, value: project(pair) };
-      done = true;
-      return { done: true, value: undefined };
+      return pair === undefined ? { done: true, value: undefined } : { done: false, value: project(pair) };
     },
   });
 };
@@ -60,15 +67,18 @@ Object.assign(Headers.prototype, {
     const values = fields.get(key) ?? [];
     values.push(text);
     fields.set(key, values);
+    _headerTouch(this);
   },
   set(this: Headers, name: string, value: string): void {
     _headerArguments("set", arguments.length, 2);
     const fields = _headerList(this);
     fields.set(_headerName(name), [_headerValue(value)]);
+    _headerTouch(this);
   },
   delete(this: Headers, name: string): void {
     _headerArguments("delete", arguments.length, 1);
     _headerList(this).delete(_headerName(name));
+    _headerTouch(this);
   },
   get(this: Headers, name: string): string | null {
     _headerArguments("get", arguments.length, 1);
@@ -90,7 +100,7 @@ Object.assign(Headers.prototype, {
 const _WorkersHeaders = function Headers(this: Headers, init?: HeadersInit): Headers {
   if (!new.target) throw new TypeError("Illegal constructor");
   const headers: Headers = Reflect.construct(_NativeHeaders, [], new.target);
-  _headerFields.set(headers, new Map());
+  _headerState(headers);
   if (init === undefined) return headers;
   if (init == null) throw new TypeError("Failed to construct 'Headers': constructor parameter 1 is not of type 'Headers or Sequence or object'.");
   if ((typeof init !== "object" && typeof init !== "function")) {
