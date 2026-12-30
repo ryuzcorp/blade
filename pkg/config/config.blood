@@ -498,12 +498,8 @@ priv fn check_config(config: std.json.Value) fails { AppError } {
     }
     let names = list_of(config, "", "compatibility_flags")?
     let descriptors = compatibility_flags()
-    for value in names {
-        let name = value.as_str() ?? ""
-        if name.is_empty() || !descriptors.any(|flag: CompatibilityFlag| -> bool { name == flag.enable_flag || name == flag.disable_flag }) {
-            fail refused("compatibility flag ${value.encode()} is not supported")
-        }
-    }
+    // Unknown flags are ignored, as before the flag table: workerd keeps adding them and
+    // refusing to boot on one would break every new fixture. Empty names never match.
     for flag in descriptors {
         if flag.disable_flag.is_empty() { continue }
         let on = names.any(|value: std.json.Value| -> bool { (value.as_str() ?? "") == flag.enable_flag })
