@@ -2,7 +2,6 @@ import { initWasm, Resvg } from "@resvg/resvg-wasm";
 import svg from "@resvg/resvg-wasm/index_bg.wasm";
 import initYoga from "yoga-wasm-web";
 import yoga from "yoga-wasm-web/dist/yoga.wasm";
-import initSqlJs from "sql.js";
 import sql from "sql.js/dist/sql-wasm-browser.wasm";
 import { initSync, PhotonImage, invert } from "@silvia-odwyer/photon";
 import photon from "@silvia-odwyer/photon/photon_rs_bg.wasm";
@@ -31,6 +30,10 @@ const checks = {
     return width === 50;
   },
   async sql() {
+    // sql.js probes self.location at import; neither BLADE nor workerd has one
+    // (WorkerGlobalScope exists in both). A workerd user stubs it the same way.
+    globalThis.location ??= { href: "https://wasm/sql" };
+    const { default: initSqlJs } = await import("sql.js");
     const SQL = await initSqlJs({
       instantiateWasm(imports, receive) {
         const instance = new WebAssembly.Instance(sql, imports);

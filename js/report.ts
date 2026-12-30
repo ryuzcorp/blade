@@ -50,6 +50,9 @@ const _reportError = {
     const message = "Uncaught " + _errorDescription(error);
     const event = new ErrorEvent("error", { error, message, cancelable: true });
     Object.defineProperty(event, "error", { value: error, enumerable: true, configurable: true });
+    Object.defineProperties(event, {
+      target: { value: _globalThis }, currentTarget: { get: () => event.eventPhase ? _globalThis : null },
+    });
     if (_globalEvents.dispatchEvent(event)) console.error(message);
   },
 }.reportError;
