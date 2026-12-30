@@ -174,7 +174,7 @@ the names stay as they were: the legacy registry uses the module path, the new o
 
 - Host files, persistent files in `/tmp`, filesystem watchers and OS listening sockets. HTTP servers receive Worker
   requests only. `net.createServer` and `tls.createServer` throw. A package may import other unsupported `node:` modules
-  and gets an error when it uses one. `node:zlib` has no custom dictionaries. Zstandard uses fixed settings.
+  and gets an error when it uses one. `node:zlib` rejects `dictionary` options. Zstandard uses fixed settings.
   As in workerd, the web's `CompressionStream` and `DecompressionStream` reject `"zstd"`.
 - TLS older than 1.3 for sockets.
 - Classes that extend `Function`. A `FinalizationRegistry` never calls back. `eval` and
@@ -182,11 +182,12 @@ the names stay as they were: the legacy registry uses the module path, the new o
 - In regular expressions, properties of strings (`\p{RGI_Emoji}`). `\p{…}` knows Unicode 16.
 - In `Intl`: Persian, calendars other than the Gregorian and the Buddhist, and `v8BreakIterator`. `Segmenter` finds no
   words in Thai, Chinese and Japanese, only characters.
-- WebAssembly: threads, exceptions, `promising` and `Suspending`. Compiling from
+- WebAssembly: threads and exceptions. Compiling from
   bytes throws, as on Cloudflare.
 - Of Workers AI: search, WebSockets and batch jobs. Of Worker Loaders: streaming tails and per-entrypoint limits.
 - RSA key generation outside 2048 through 4096 bits in steps of 128, or with another exponent than 65537.
-  `node:crypto` has no encrypted private keys, JWK for RSA-PSS or separate digest for MGF1.
+  `node:crypto` supports AES-CBC encrypted PKCS#8 private keys and legacy RSA PEM, but not DES-EDE3-CBC,
+  JWK export for RSA-PSS keys or a separate digest for MGF1.
 - Modern WebCrypto algorithms and `KeyObject.from`. Ed25519 uses the native verifier; no flag enables legacy verification.
 - A `fetch` redirect cannot repeat a body after more than 8 MiB have gone out.
 - Config for anything else, and most compatibility flags.
