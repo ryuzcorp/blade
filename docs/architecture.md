@@ -767,7 +767,7 @@ monotonic and wall clocks. On success it sends `front` both readings plus 10.5 s
 an expired deadline. Each renewal includes a monotonic generation, so wall-clock rollback cannot repeat it.
 Other nodes wait for an unchanged generation over a full lease interval on their own monotonic clock,
 charging expiry at GET start so a delayed reply cannot hide a renewal. A new observer can need one lease
-interval to establish expiry. [The verification suite](fleet-verification.md) records the assumptions and fault schedules.
+interval to establish expiry.
 
 `front` checks both clocks after each poll and before each socket write, including retries of buffered bytes.
 If either deadline has passed, it closes the links without dispatching another turn or sending a queued reply.
