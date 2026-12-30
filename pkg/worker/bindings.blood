@@ -55,3 +55,78 @@ pub fn OidcToken.get_token(o: OidcToken) -> str needs { Host } fails { Error } {
 
 /// A federated credential binding (`federated_credentials`), whose `fetch` exchanges and signs requests host-side.
 pub fn federated(name: str) -> Peer needs { Host } fails { Error } { Peer { object: binding(name)? } }
+
+/// An mTLS client certificate fetcher binding (`mtls_certificates`).
+pub fn mtls(name: str) -> Peer needs { Host } fails { Error } { Peer { object: binding(name)? } }
+
+/// Deployment version metadata from a `version_metadata` binding.
+@derive(Eq, Show)
+pub struct Version {
+    pub id: str
+    pub tag: str
+    pub timestamp: str
+}
+
+/// Reads the `version_metadata` binding `name`.
+pub fn version(name: str) -> Version needs { Host } fails { Error } {
+    let found = HOST.call("binding", [Value.text(name)])?
+    if found is .Null { fail failure("There is no version binding ${name}") }
+    Version {
+        id: found.get("id").and_then { move v => v.as_text() } ?? "",
+        tag: found.get("tag").and_then { move v => v.as_text() } ?? "",
+        timestamp: found.get("timestamp").and_then { move v => v.as_text() } ?? "",
+    }
+}
+
+/// An outbound email binding (`send_email`).
+@derive(Copy)
+pub struct EmailSender { priv object: Object }
+
+pub fn send_email(name: str) -> EmailSender needs { Host } fails { Error } { EmailSender { object: binding(name)? } }
+
+/// Sends a raw MIME message string and answers its `messageId`.
+pub fn EmailSender.send(s: EmailSender, from: str, to: str, raw: str) -> str needs { Host } fails { Error } {
+    let message = HOST.wait("email", [Value.text(from), Value.text(to), Value.text(raw)])?
+    s.object.wait("send", [message])?.get("messageId").and_then { move v => v.as_text() } ?? ""
+}
+
+/// Sends raw MIME message bytes and answers its `messageId`.
+pub fn EmailSender.send_bytes(s: EmailSender, from: str, to: str, raw: [u8]) -> str needs { Host } fails { Error } {
+    let message = HOST.wait("email", [Value.text(from), Value.text(to), Value.bytes(raw)])?
+    s.object.wait("send", [message])?.get("messageId").and_then { move v => v.as_text() } ?? ""
+}
+
+/// A Hyperdrive database binding (`hyperdrive`). Raw TCP `connect()` is not available in Blood Workers.
+@derive(Copy)
+pub struct Hyperdrive { priv object: Object }
+
+pub fn hyperdrive(name: str) -> Hyperdrive needs { Host } fails { Error } { Hyperdrive { object: binding(name)? } }
+
+pub fn Hyperdrive.host(h: Hyperdrive) -> str needs { Host } fails { Error } { h.object.call("host", [])?.as_text() ?? "" }
+pub fn Hyperdrive.ip(h: Hyperdrive) -> str needs { Host } fails { Error } { h.object.call("ip", [])?.as_text() ?? "" }
+pub fn Hyperdrive.port(h: Hyperdrive) -> u16 needs { Host } fails { Error } { (h.object.call("port", [])?.as_i64() ?? 0).to_u16() }
+pub fn Hyperdrive.user(h: Hyperdrive) -> str needs { Host } fails { Error } { h.object.call("user", [])?.as_text() ?? "" }
+pub fn Hyperdrive.database(h: Hyperdrive) -> str needs { Host } fails { Error } { h.object.call("database", [])?.as_text() ?? "" }
+pub fn Hyperdrive.password(h: Hyperdrive) -> str needs { Host } fails { Error } { h.object.call("password", [])?.as_text() ?? "" }
+pub fn Hyperdrive.connection_string(h: Hyperdrive) -> str needs { Host } fails { Error } { h.object.call("connectionString", [])?.as_text() ?? "" }
+
+/// A dynamic Worker loader binding (`worker_loaders`).
+@derive(Copy)
+pub struct Loader { priv object: Object }
+
+pub fn loader(name: str) -> Loader needs { Host } fails { Error } { Loader { object: binding(name)? } }
+
+/// A Worker returned by [[Loader.load]].
+@derive(Copy)
+pub struct LoadedWorker { priv object: Object }
+
+/// Loads a Worker from a `LoaderCode` map (`compatibilityDate`, `mainModule`, `modules`, ...).
+pub fn Loader.load(l: Loader, move code: Value) -> LoadedWorker needs { Host } fails { Error } {
+    LoadedWorker { object: l.object.object("load", [code])? }
+}
+
+/// Returns a [[Peer]] for an entrypoint of the loaded Worker (`""` for default).
+pub fn LoadedWorker.entrypoint(w: LoadedWorker, name: str, move props: Value) -> Peer needs { Host } fails { Error } {
+    let opts = options([("props", .Some(props))])
+    Peer { object: w.object.object("getEntrypoint", [Value.text(name), opts])? }
+}

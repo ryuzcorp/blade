@@ -46,6 +46,21 @@ pub fn State.alarm(s: State) -> Option<std.time.Timestamp> needs { Host } fails 
 }
 pub fn State.delete_alarm(s: State) needs { Host } fails { Error } { let _ = s.storage.wait("deleteAlarm", [])? }
 
+/// The current point-in-time recovery bookmark for this Durable Object's storage.
+pub fn State.bookmark(s: State) -> str needs { Host } fails { Error } {
+    s.storage.wait("getCurrentBookmark", [])?.as_text() ?? fail failure("getCurrentBookmark gave no bookmark")
+}
+
+/// The point-in-time recovery bookmark nearest `time`.
+pub fn State.bookmark_at(s: State, time: std.time.Timestamp) -> str needs { Host } fails { Error } {
+    s.storage.wait("getBookmarkForTime", [Value.int(time.ns / 1_000_000)])?.as_text() ?? fail failure("getBookmarkForTime gave no bookmark")
+}
+
+/// Schedules restoring storage to `bookmark` on the next session.
+pub fn State.restore_on_next_session(s: State, bookmark: str) -> str needs { Host } fails { Error } {
+    s.storage.wait("onNextSessionRestoreBookmark", [Value.text(bookmark)])?.as_text() ?? ""
+}
+
 /// Accepts the WebSocket that a request asks for: return the response from the handler. What the client
 /// sends comes to [[Events.message]], also after the object left memory in between. `tags` are names
 /// for [[State.sockets]].

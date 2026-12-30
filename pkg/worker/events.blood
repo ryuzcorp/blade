@@ -51,6 +51,37 @@ pub fn Email.reject(e: Email, reason: str) needs { Host } fails { Error } { let 
 /// A message on a WebSocket.
 pub enum Message { Text { text: str }, Binary { bytes: Vec<u8> } }
 
+/// A console log entry captured in a [[TraceItem]].
+@derive(Eq)
+pub struct TraceLog {
+    pub time: std.time.Timestamp
+    pub level: str
+    pub message: Value
+}
+
+/// An uncaught exception captured in a [[TraceItem]].
+@derive(Eq, Show)
+pub struct TraceException {
+    pub time: std.time.Timestamp
+    pub name: str
+    pub message: str
+}
+
+/// One invocation trace delivered to a [[Worker.tail]] handler.
+@derive(Eq)
+pub struct TraceItem {
+    pub event: Value
+    pub time: std.time.Timestamp
+    pub script_name: Option<str>
+    pub entrypoint: str
+    pub logs: Vec<TraceLog>
+    pub exceptions: Vec<TraceException>
+    pub outcome: str
+    pub truncated: bool
+    pub cpu_time_ms: f64
+    pub wall_time_ms: f64
+}
+
 /// What the host has and sends without its bytes coming here: a response, or the client's end of a WebSocket.
 @derive(Copy, bind.Pack)
 priv struct Passed { id: u32, is_socket: bool }
@@ -84,6 +115,7 @@ fn Events.next(mut e: Events) -> bool needs { Host } {
             .Queue { batch }
         },
         "email" => .Email { email: Email { object: v.object(), from: v.text(), to: v.text(), headers: v.headers() } },
+        "tail" => .Tail { items: parse_trace_items(v.value()) },
         "alarm" => .Alarm,
         "message" => {
             let socket = Socket { object: v.object() }
@@ -130,6 +162,40 @@ fn Values.headers(mut v: Values) -> bxum.HeaderMap {
 
 /// A `Date` or a time in milliseconds.
 priv fn time_of(v: Value) -> std.time.Timestamp { std.time.Timestamp { ns: (v.as_i64() ?? 0) * 1_000_000 } }
+
+priv fn parse_trace_items(move v: Value) -> Vec<TraceItem> {
+    let out: Vec<TraceItem> = []
+    let raws = (move v).into_items()
+    for raw in move raws {
+        let fields = Values.of(move raw)
+        let event = fields.value()
+        let time = fields.time()
+        let script_name = fields.value().as_text()
+        let entrypoint = fields.text()
+        let logs: Vec<TraceLog> = []
+        for entry in fields.value().into_items() {
+            logs.push(TraceLog {
+                time: entry.get("timestamp").map { move t => time_of(t) } ?? std.time.Timestamp { ns: 0 },
+                level: entry.get("level").and_then { move l => l.as_text() } ?? "",
+                message: entry.get("message").map { move m => m.to_owned() } ?? .Null,
+            })
+        }
+        let exceptions: Vec<TraceException> = []
+        for entry in fields.value().into_items() {
+            exceptions.push(TraceException {
+                time: entry.get("timestamp").map { move t => time_of(t) } ?? std.time.Timestamp { ns: 0 },
+                name: entry.get("name").and_then { move n => n.as_text() } ?? "",
+                message: entry.get("message").and_then { move m => m.as_text() } ?? "",
+            })
+        }
+        let outcome = fields.text()
+        let truncated = fields.value().as_bool() ?? false
+        let cpu_time_ms = fields.value().as_f64() ?? 0.0
+        let wall_time_ms = fields.value().as_f64() ?? 0.0
+        out.push(TraceItem { event, time, script_name, entrypoint, logs, exceptions, outcome, truncated, cpu_time_ms, wall_time_ms })
+    }
+    out
+}
 
 /// The path and query of a URL.
 priv fn path_of(url: str) -> str {

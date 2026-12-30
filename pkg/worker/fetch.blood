@@ -37,6 +37,10 @@ priv fn send(to: Object, request: Request) -> Response needs { Host } fails { Er
     let body = if request.body.is_empty() { Option<Value>.None } else { Option.Some(Value.bytes(request.body)) }
     let init = options([("method", .Some(Value.text(request.method.as_str().to_owned()))), ("headers", .Some(headers_value(request.headers))), ("body", body)])
     let object = to.wait("fetch", [Value.text(request.url), init])?.as_object() ?? fail failure("fetch gave no response")
+    response_of(object)?
+}
+
+priv fn response_of(object: Object) -> Response needs { Host } fails { Error } {
     let headers = Values { left: [HOST.call("list", [object.call("headers", [])?])?] }
     Response { status: (object.call("status", [])?.as_i64() ?? 0).to_u16(), headers: headers.headers(), object }
 }
@@ -58,6 +62,37 @@ pub fn service(name: str) -> Peer needs { Host } fails { Error } { Peer { object
 
 /// Sends it a request. The URL needs a host, which can be any.
 pub fn Peer.fetch(p: Peer, request: Request) -> Response needs { Host } fails { Error } { send(p.object, request)? }
+
+/// Triggers the peer's `scheduled` handler.
+pub fn Peer.scheduled(p: Peer, cron: str, time: std.time.Timestamp) -> Value needs { Host } fails { Error } {
+    let opts = options([
+        ("cron", .Some(Value.text(cron))),
+        ("scheduledTime", .Some(Value.int(time.ns / 1_000_000))),
+    ])
+    p.object.wait("scheduled", [opts])?
+}
+
+/// A message for [[Peer.queue]].
+pub struct ServiceQueueMessage {
+    pub id: str
+    pub time: std.time.Timestamp
+    pub attempts: u64 = 1
+    pub body: Value
+}
+
+/// Sends a batch directly to the peer's `queue` handler.
+pub fn Peer.queue(p: Peer, name: str, move messages: Vec<ServiceQueueMessage>) -> Value needs { Host } fails { Error } {
+    let items: Vec<Value> = []
+    for m in move messages {
+        items.push(Value.map([
+            Field { name: "id", value: Value.text(m.id) },
+            Field { name: "timestamp", value: Value.int(m.time.ns / 1_000_000) },
+            Field { name: "attempts", value: Value.int(m.attempts.to_i64()) },
+            Field { name: "body", value: m.body },
+        ]))
+    }
+    p.object.wait("queue", [Value.text(name), Value.list(items)])?
+}
 
 /// The objects of a Durable Object class.
 @derive(Copy)

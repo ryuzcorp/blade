@@ -1,0 +1,65 @@
+/// Cache API (`caches.default` and `caches.open`).
+namespace worker
+
+/// A Cache instance from [[default_cache]] or [[open_cache]].
+@derive(Copy)
+pub struct Cache { priv object: Object }
+
+/// Returns the default cache (`caches.default`).
+pub fn default_cache() -> Cache needs { Host } fails { Error } {
+    Cache { object: HOST.call("cache", [])?.as_object() ?? fail failure("caches.default is unavailable") }
+}
+
+/// Opens a named cache (`caches.open(name)`).
+pub fn open_cache(name: str) -> Cache needs { Host } fails { Error } {
+    Cache { object: HOST.wait("cache", [Value.text(name)])?.as_object() ?? fail failure("caches.open gave no cache") }
+}
+
+/// Looks up a cached GET response for `url`.
+pub fn Cache.get(c: Cache, url: str) -> Option<Response> needs { Host } fails { Error } {
+    let object = c.object.wait("match", [Value.text(url)])?.as_object() ?? return .None
+    .Some(response_of(object)?)
+}
+
+/// Looks up a cached response for `request`, optionally ignoring its HTTP method.
+pub fn Cache.get_request(c: Cache, request: Request, ignore_method: bool) -> Option<Response> needs { Host } fails { Error } {
+    let req = js_request(request)?
+    let opts = options([("ignoreMethod", .Some(Value.bool(ignore_method)))])
+    let object = c.object.wait("match", [Value.object(req), opts])?.as_object() ?? return .None
+    .Some(response_of(object)?)
+}
+
+/// Stores `response` under `url` (which must be a GET URL).
+pub fn Cache.put(c: Cache, url: str, response: Response) needs { Host } fails { Error } {
+    let _ = c.object.wait("put", [Value.text(url), Value.object(response.object)])?
+}
+
+/// Stores a status, headers, and body under `url`.
+pub fn Cache.put_bytes(c: Cache, url: str, status: u16, headers: bxum.HeaderMap, body: [u8]) needs { Host } fails { Error } {
+    let init = options([
+        ("status", .Some(Value.int(status.to_i64()))),
+        ("headers", .Some(headers_value(headers))),
+    ])
+    let res = construct("Response", [Value.bytes(body), init])?
+    let _ = c.object.wait("put", [Value.text(url), Value.object(res)])?
+}
+
+/// Deletes the cached entry for `url`. Answers whether one was removed.
+pub fn Cache.delete(c: Cache, url: str) -> bool needs { Host } fails { Error } {
+    c.object.wait("delete", [Value.text(url)])?.as_bool() ?? false
+}
+
+/// Deletes the cached entry for `request`, optionally ignoring its HTTP method.
+pub fn Cache.delete_request(c: Cache, request: Request, ignore_method: bool) -> bool needs { Host } fails { Error } {
+    let req = js_request(request)?
+    let opts = options([("ignoreMethod", .Some(Value.bool(ignore_method)))])
+    c.object.wait("delete", [Value.object(req), opts])?.as_bool() ?? false
+}
+
+priv fn js_request(request: Request) -> Object needs { Host } fails { Error } {
+    let init = options([
+        ("method", .Some(Value.text(request.method.as_str().to_owned()))),
+        ("headers", .Some(headers_value(request.headers))),
+    ])
+    construct("Request", [Value.text(request.url), init])?
+}

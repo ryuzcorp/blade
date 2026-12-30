@@ -81,11 +81,12 @@ alarm and WebSockets.
   event at a time: the next one waits until the handler is done, where JavaScript objects would take turns at every `await`.
 - **A Worker's requests don't wait for each other.** Each that overlaps with others has an instance of the module to itself,
   so what a handler keeps outside of an object is not shared by all requests.
-- **Handlers of `w`:** `fetch`, `scheduled`, `queue`, `email` and `object`. Those of an object: `fetch`, `message`, `closed` and
+- **Handlers of `w`:** `fetch`, `scheduled`, `queue`, `email`, `tail` and `object`. Those of an object: `fetch`, `message`, `closed` and
   `alarm`.
-- **Bindings** go by their names: `worker.kv`, `bucket`, `d1`, `queue`, `objects`, `service`, `artifacts`, `oidc`, `federated`, `text`, `within_limit`,
-  `write_point` and `run_model`. For anything else, `worker.binding(name)?.wait(method, args)` calls a method of the host's
-  object.
+- **Bindings** go by their names: `worker.kv`, `bucket`, `d1`, `queue`, `objects`, `service`, `workflow`, `send_email`,
+  `version`, `mtls`, `hyperdrive`, `loader`, `artifacts`, `oidc`, `federated`, `text`, `within_limit`, `write_point`
+  and `run_model`. Caches are `worker.default_cache` and `worker.open_cache`. For anything else,
+  `worker.binding(name)?.wait(method, args)` calls a method of the host's object.
 - **Failures** of the host are a `worker.Error`. A handler that returns one answers with status 500, and the log has the
   message. A trap does the same, with the names of Blood's functions in its stack; an object then begins anew from what
   it has stored.
