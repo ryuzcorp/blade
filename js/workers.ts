@@ -50,16 +50,7 @@ const _objectHandle = (name: string, Class: ObjectClass): object => {
     return specialized;
   });
   if (namespace) {
-    // Private state lives on a real instance; the handle delegates to it. Like the class's own
-    // methods, a delegated method reached off the handle refuses to run.
-    const ns = new DurableObjectNamespace(name, () => Class.prototype instanceof DurableObject);
-    for (const key of Object.getOwnPropertyNames(DurableObjectNamespace.prototype)) {
-      if (key === "constructor") continue;
-      Object.defineProperty(handle, key, { value: function (this: unknown, ...args: never[]) {
-        if (this !== handle) throw _illegalInvocation();
-        return (ns[key as keyof DurableObjectNamespace] as (...a: never[]) => unknown)(...args);
-      }, enumerable: true, configurable: true, writable: true });
-    }
+    _objectNamespaces.set(handle, { cls: name, supportsRpc: () => Class.prototype instanceof DurableObject });
   }
   _facetClasses.set(handle, Class);
   return handle;

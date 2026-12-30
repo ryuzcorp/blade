@@ -815,6 +815,24 @@ const routes = {
   "/iterator-surface"() {
     const zip = Iterator.zip([[1, 2], ["a", "b"]]);
     const zipKeyed = Iterator.zipKeyed({ first: [1, 2], second: ["a", "b"] });
+    const observe = (action) => {
+      const events = [];
+      try { return { events, value: action(events) }; }
+      catch (e) { return { events, error: e.name, original: ["setup", "close-b", "step"].includes(e.message) ? e.message : null }; }
+    };
+    const source = (events, name, next = () => ({ done: false, value: name }), close = () => ({})) => ({
+      [Symbol.iterator]() {
+        events.push(`open:${name}`);
+        return { next, return() { events.push(`close:${name}`); return close(); } };
+      },
+    });
+    const completion = (events, name, done) => () => {
+      events.push(`next:${name}`);
+      return {
+        get done() { events.push(`done:${name}`); return done; },
+        get value() { events.push(`value:${name}`); if (name === "c") throw new Error("step"); return name; },
+      };
+    };
     return report({
       surface: {
         includes: typeof Iterator.prototype.includes,
@@ -833,6 +851,82 @@ const routes = {
       zip: zip.toArray(),
       zipKeyed: zipKeyed.toArray(),
       zipShortest: Iterator.zip([[1, 2, 3], ["a"]], { mode: "shortest" }).toArray(),
+      zipSetupCleanup: observe((events) => {
+        const a = source(events, "a");
+        const b = source(events, "b", undefined, () => { throw new Error("close-b"); });
+        Iterator.zip([a, b], { mode: "longest", padding: { [Symbol.iterator]() { throw new Error("setup"); } } });
+      }),
+      zipCloseError: observe((events) => {
+        const zipped = Iterator.zip([
+          source(events, "a", undefined, () => 0),
+          source(events, "b", undefined, () => { throw new Error("close-b"); }),
+        ]);
+        zipped.next();
+        zipped.return();
+      }),
+      zipCloseResult: observe((events) => {
+        const zipped = Iterator.zip([source(events, "a"), source(events, "b", undefined, () => null)]);
+        zipped.next();
+        zipped.return();
+      }),
+      zipStepError: observe((events) => {
+        const zipped = Iterator.zip([
+          source(events, "a", undefined, () => { throw new Error("close-a"); }),
+          source(events, "b", () => { throw new Error("step"); }),
+          source(events, "c", undefined, () => { throw new Error("close-c"); }),
+        ]);
+        zipped.next();
+      }),
+      zipFunctionResults: observe((events) => {
+        const zipped = Iterator.zip([source(events, "a", () => Object.assign(() => {}, { done: false, value: 7 }), () => () => {})]);
+        const first = zipped.next().value;
+        zipped.return();
+        return first;
+      }),
+      zipPrimitiveResults: [null, 0, "text", true, 1n, Symbol()].map((result) => observe((events) => {
+        Iterator.zip([source(events, "a", () => result)]).next();
+      })),
+      zipStrictCompletion: observe((events) => {
+        Iterator.zip([
+          source(events, "a", completion(events, "a", true)),
+          source(events, "b", completion(events, "b", false)),
+          source(events, "c", completion(events, "c", false)),
+        ], { mode: "strict" }).next();
+      }),
+      zipStrictAllDone: observe((events) => Iterator.zip([
+        source(events, "a", completion(events, "a", true)),
+        source(events, "b", completion(events, "b", true)),
+        source(events, "c", completion(events, "c", true)),
+      ], { mode: "strict" }).next()),
+      zipStrictLaterMismatch: observe((events) => {
+        Iterator.zip([
+          source(events, "a", completion(events, "a", false)),
+          source(events, "b", completion(events, "b", true)),
+          source(events, "c", completion(events, "c", false)),
+        ], { mode: "strict" }).next();
+      }),
+      zipKeyedAcquisition: observe((events) => {
+        const sources = {
+          get a() { events.push("get:a"); return source(events, "a"); },
+          get skip() { events.push("get:skip"); return undefined; },
+          get b() { events.push("get:b"); return source(events, "b"); },
+        };
+        const zipped = Iterator.zipKeyed(sources);
+        const first = zipped.next().value;
+        zipped.return();
+        return first;
+      }),
+      zipKeyedSetupCleanup: observe((events) => {
+        Iterator.zipKeyed({
+          get a() { events.push("get:a"); return source(events, "a"); },
+          get b() { events.push("get:b"); throw new Error("setup"); },
+        });
+      }),
+      zipKeyedPaddingCleanup: observe((events) => {
+        Iterator.zipKeyed({ a: source(events, "a"), b: source(events, "b") }, {
+          mode: "longest", padding: { get a() { throw new Error("setup"); } },
+        });
+      }),
  // Workerd's BYOB request accessor and the two stream tags. The accessor
  // is compared by shape: calling it on a foreign receiver throws, and the
  // illegal-invocation sentence is the runtime's own.

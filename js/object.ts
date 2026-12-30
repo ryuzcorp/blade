@@ -182,55 +182,67 @@ const _illegalInvocation = (): TypeError =>
 const _idFromName = (cls: string, name: string, scope?: Jurisdiction): DurableObjectId =>
   new DurableObjectId(scope ? _scopedHex(__blade_id(cls, name), scope) : __blade_id(cls, name), name);
 
+interface ObjectNamespaceState {
+  cls: string;
+  scope?: Jurisdiction;
+  supportsRpc?: () => boolean;
+  supported?: boolean;
+}
+const _objectNamespaces = new WeakMap<object, ObjectNamespaceState>();
+const _objectNamespace = (namespace: object): ObjectNamespaceState => {
+  const state = _objectNamespaces.get(namespace);
+  if (!state) throw _illegalInvocation();
+  return state;
+};
 class DurableObjectNamespace {
-  #cls: string;
-  #scope: Jurisdiction | undefined;
-  #supportsRpc: (() => boolean) | undefined;
-  #supported: boolean | undefined;
   constructor(cls: string, supportsRpc?: () => boolean, scope?: Jurisdiction) {
-    this.#cls = cls;
-    this.#supportsRpc = supportsRpc;
-    this.#scope = scope;
+    _objectNamespaces.set(this, { cls, supportsRpc, scope });
   }
   jurisdiction(...args: [name?: Jurisdiction]): DurableObjectNamespace {
     const [name] = args;
-    return new DurableObjectNamespace(this.#cls, this.#supportsRpc, _jurisdiction(name));
+    const state = _objectNamespace(this);
+    return new DurableObjectNamespace(state.cls, state.supportsRpc, _jurisdiction(name));
   }
   idFromName(name: string = undefined!): DurableObjectId {
-    return _idFromName(this.#cls, String(name), this.#scope);
+    const state = _objectNamespace(this);
+    return _idFromName(state.cls, String(name), state.scope);
   }
   idFromString(hex: string = undefined!): DurableObjectId {
+    const state = _objectNamespace(this);
     if (!/^[0-9a-f]{64}$/.test(hex)) throw new TypeError("Invalid Durable Object ID: must be 64 hex digits");
     const id = new DurableObjectId(hex, undefined);
-    this.#checkScope(id);
+    _checkObjectScope(state, id);
     return id;
   }
   newUniqueId(...args: [options?: { jurisdiction?: Jurisdiction }]): DurableObjectId {
     const [raw] = args;
+    const state = _objectNamespace(this);
     const options = _checkDict(raw, "newUniqueId", "DurableObjectNamespace", 1, "NewUniqueIdOptions");
-    const scope = _jurisdiction(options.jurisdiction) ?? this.#scope;
-    if (this.#scope && this.#scope !== scope) throw new TypeError("Jurisdiction does not match the namespace.");
+    const scope = _jurisdiction(options.jurisdiction) ?? state.scope;
+    if (state.scope && state.scope !== scope) throw new TypeError("Jurisdiction does not match the namespace.");
     return new DurableObjectId(_scopedHex(crypto.getRandomValues(new Uint8Array(32)).toHex(), scope), undefined);
   }
-  #checkScope(id: DurableObjectId): void {
-    if (this.#scope && id.jurisdiction !== this.#scope) throw new TypeError("Jurisdiction does not match the namespace.");
-  }
   get(id: DurableObjectId = undefined!, rawOptions?: unknown): RpcStub {
+    const state = _objectNamespace(this);
     if (!(id instanceof DurableObjectId)) throw new TypeError("get() takes a DurableObjectId");
-    if (this.#scope) this.#checkScope(id);
+    _checkObjectScope(state, id);
     if (rawOptions !== undefined) {
       const options = _checkDict(rawOptions, "get", "DurableObjectNamespace", 2, "GetDurableObjectOptions");
       if (options.locationHint === "offpeak" && !_flags.has("offpeak_location_hint")) {
         throw new TypeError('get called with an unsupported locationHint: "offpeak"');
       }
     }
-    if (this.#supported === undefined && this.#supportsRpc) this.#supported = this.#supportsRpc();
-    return _makeStub(this.#cls, id, this.#supported);
+    if (state.supported === undefined && state.supportsRpc) state.supported = state.supportsRpc();
+    return _makeStub(state.cls, id, state.supported);
   }
   getByName(name: string = undefined!, options?: unknown): RpcStub {
+    _objectNamespace(this);
     return this.get(this.idFromName(name), options);
   }
 }
+const _checkObjectScope = (state: ObjectNamespaceState, id: DurableObjectId): void => {
+  if (state.scope && id.jurisdiction !== state.scope) throw new TypeError("Jurisdiction does not match the namespace.");
+};
 _bindingClass(DurableObjectId);
 _illegalConstructor(DurableObjectId);
 _bindingClass(DurableObjectNamespace);

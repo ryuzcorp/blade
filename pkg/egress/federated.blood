@@ -123,7 +123,7 @@ priv fn Egress.post(e: Egress, endpoint: str, call: oidc.ExchangeCall, code: str
     }
     let r = http.ClientRequest.new(http.Method.Post, url).with_timeout(http.ClientTimeout { connect_ms: 5000, headers_ms: 5000, total_ms: 5000, idle_ms: 5000 })
     for i in 0..call.headers.len() {
-        let bytes = wire.header_bytes(call.headers[i].1) ?? fail oidc.ProviderError { code: code.clone(), message: "the token exchange request is invalid" }
+        let bytes = wire.header_bytes(call.headers[i].1)
         try { r.headers.append_bytes(call.headers[i].0, bytes)? } catch { _ => fail oidc.ProviderError { code: code.clone(), message: "the token exchange request is invalid" } }
     }
     r = r.with_bytes_body(call.body.clone())

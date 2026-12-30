@@ -199,7 +199,7 @@ pub fn Egress.open(e: Egress, f: Fetch) -> (FetchStream, str) from {} needs { ht
         let r = http.ClientRequest.new(method, url).with_timeout(http.ClientTimeout { connect_ms: 10_000, headers_ms: 60_000, total_ms: 0, idle_ms: 60_000 })
         for i in 0..headers.len() {
             if is_connection_header(headers[i].0) { continue }
-            let bytes = wire.header_bytes(headers[i].1) ?? fail FetchFailed { why: "the header ${headers[i].0} is invalid" }
+            let bytes = wire.header_bytes(headers[i].1)
             try { r.headers.append_bytes(headers[i].0, bytes)? } catch { _ => fail FetchFailed { why: "the header ${headers[i].0} is invalid" } }
         }
         if send_body { r = r.with_bytes_body(f.body.clone()) }

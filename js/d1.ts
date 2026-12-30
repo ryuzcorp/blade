@@ -94,7 +94,6 @@ const _d1InitialBookmark = (constraint: unknown): string | null => {
   if (typeof constraint !== "string") throw new TypeError("constraintOrBookmark?.trim is not a function");
   const value = constraint.trim();
   if (!value || value === "first-primary" || value === "first-unconstrained") return null;
-  if (!/^00000001-[0-9a-f]{16}$/.test(value)) throw _d1Error("D1_ERROR", "Invalid bookmark");
   return value;
 };
 

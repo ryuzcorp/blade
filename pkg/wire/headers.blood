@@ -1,28 +1,11 @@
-/// HTTP field values in a JSON head use one Unicode code point per octet.
+/// Workers expose HTTP field strings as UTF-8, replacing malformed input.
 namespace wire
 
 pub fn header_text(bytes: [u8]) -> str {
-    let utf8: Vec<u8> = Vec.with_capacity(bytes.len())
-    for b in bytes {
-        if b < 128 { utf8.push(b) } else {
-            utf8.push(0xc0u8 | (b >> 6u8))
-            utf8.push(0x80u8 | (b & 63u8))
-        }
-    }
-    std.text.from_utf8_lossy(utf8)
+    std.text.from_utf8_lossy(bytes)
 }
 
-/// A cell cannot smuggle a different byte through a truncated Unicode character.
-pub fn header_bytes(value: str) -> Option<Vec<u8>> {
-    let bytes: Vec<u8> = Vec.with_capacity(value.len())
-    let at = 0u64
-    while at < value.len() {
-        let b = value.byte(at)
-        at += 1
-        if b < 128 { bytes.push(b); continue }
-        if b > 0xc3 || b < 0xc2 || at == value.len() { return .None }
-        bytes.push(((b & 3u8) << 6u8) | (value.byte(at) & 63u8))
-        at += 1
-    }
-    .Some(move bytes)
+/// The transport still validates field bytes before writing a header line.
+pub fn header_bytes(value: str) -> Vec<u8> {
+    std.bytes.of_str(value)
 }

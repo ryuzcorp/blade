@@ -261,17 +261,17 @@ const d1 = {
     const rows = await read(other);
     const afterRollback = other.getBookmark();
     const future = DB.withSession("00000001-ffffffffffffffff");
-    const refused = await failure(() => future.prepare("DELETE FROM users").run());
-    const invalid = await failure(() => DB.withSession("not-a-bookmark"));
+    const futureRows = await read(future);
+    const opaque = DB.withSession("not-a-bookmark").getBookmark();
     await DB.exec("CREATE TABLE bookmark_test(n); DROP TABLE bookmark_test; SELECT 1");
     await read(other);
     const script = other.getBookmark();
     await DB.prepare("UPDATE users SET name='Ann' WHERE id=1").run();
     const final = await read(other);
     return equal([initial, /^00000001-[0-9a-f]{16}$/.test(before), sequence(written) - sequence(before), caughtUp, resumed.getBookmark(),
-      failed.startsWith("Error: D1_ERROR"), rows, afterRollback, refused.startsWith("Error: D1_ERROR"), invalid.startsWith("Error: D1_ERROR"),
+      failed.startsWith("Error: D1_ERROR"), rows, afterRollback, futureRows, opaque,
       sequence(script) - sequence(written), sequence(other.getBookmark()) - sequence(script), final],
-      [null, true, 1, written, written, true, 2, written, true, true, 1, 1, 2]);
+      [null, true, 1, written, written, true, 2, written, 2, "not-a-bookmark", 1, 1, 2]);
   },
 };
 
@@ -290,7 +290,7 @@ const cacheTest = async (path, R2) => {
   const named = await caches.open("custom");
   const other = await caches.open("default");
   const headers = { vary: "X-Lang", "cache-control": "max-age=120" };
-  const shared = { ignoreSearch: true, ignoreVary: true };
+  const unsupported = (field) => `Error: The '${field}' field on 'CacheQueryOptions' is not implemented.`;
   if (path === "/cache-write") {
     await cache.put(cacheRequest("en"), new Response("hello", { headers }));
     await cache.put(cacheRequest("de"), new Response("hallo", { headers }));
@@ -303,13 +303,18 @@ const cacheTest = async (path, R2) => {
   if (path === "/cache-read") {
     cell ??= crypto.randomUUID();
     const text = async (store, req, options) => (await store.match(req, options))?.text();
-    const head = await named.match(new Request(cacheUrl, { method: "HEAD" }));
+    const request = new Request(cacheUrl, { method: "HEAD" });
+    const headMiss = await named.match(request);
+    const head = await named.match(request, { ignoreMethod: true });
     const result = equal([
       await text(cache, cacheRequest("en")), await text(cache, cacheRequest("de")), await text(cache, cacheRequest("fr")),
-      await text(cache, cacheRequest("de", cacheUrl + "2"), { ignoreSearch: true }), await text(cache, cacheUrl, { ignoreVary: true }),
-      await text(named, cacheUrl), await text(other, cacheUrl), head.body, head.headers.get("content-length"),
+      await text(cache, cacheRequest("de", cacheUrl + "2")),
+      await failure(() => cache.match(cacheUrl, { ignoreSearch: true })),
+      await failure(() => cache.match(cacheUrl, { ignoreVary: false })),
+      await text(named, cacheUrl), await text(other, cacheUrl), headMiss, await head.text(), head.headers.get("content-length"),
       await (await R2.get("cross-cell", { ssecKey: secret })).text(),
-    ], ["hello", "hallo", null, "hallo", "hello", "named", "other", null, "5", "the encrypted cross-cell value"]);
+    ], ["hallo", "hallo", "hallo", null, unsupported("ignoreSearch"), unsupported("ignoreVary"),
+      "named", "other", null, "named", "5", "the encrypted cross-cell value"]);
     return Response.json({ cell, result });
   }
   if (path === "/cache-full") {
@@ -352,16 +357,19 @@ const cacheTest = async (path, R2) => {
   const full = await measure((await cache.match(cacheUrl + "0")).body);
   await scheduler.wait(1100);
   const expired = await cache.match(timed);
+  const differentSearch = await cache.delete(cacheUrl + "2");
+  const ignoredSearch = await failure(() => cache.delete(cacheRequest("en", cacheUrl + "2"), { ignoreSearch: true }));
   const deleted = await cache.delete(cacheRequest("fr"));
-  const one = await cache.delete(cacheRequest("en", cacheUrl + "2"), { ignoreSearch: true });
   const missing = await cache.match(cacheRequest("en"));
-  const rest = await cache.delete(cacheUrl + "2", shared);
+  const rest = await cache.delete(cacheUrl);
+  const ignoredVary = await failure(() => cache.delete(cacheUrl, { ignoreVary: false }));
   return Response.json({
     expiry: equal([before, expired], ["short", null]),
     stream: equal(full, [12000000, 0]),
     range: equal([piece.status, await measure(piece.body, 9000000)], [206, [1000124, 0]]),
     cookie: equal([await withoutCookie.text(), withoutCookie.headers.get("set-cookie")], ["public", null]),
-    deletion: equal([deleted, one, missing, rest, await cache.match(cacheUrl, shared)], [false, true, null, true, null]),
+    deletion: equal([differentSearch, deleted, missing, rest, await cache.match(cacheUrl)], [false, true, null, false, null]),
+    "unsupported options": equal([ignoredSearch, ignoredVary], [unsupported("ignoreSearch"), unsupported("ignoreVary")]),
   });
 };
 

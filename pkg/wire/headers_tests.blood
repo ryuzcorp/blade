@@ -1,10 +1,9 @@
 namespace wire
 
-test "field octets round trip even when they form valid UTF-8" {
-    let all: Vec<u8> = []
-    for i in 0..256 { all.push(i.to_u8()) }
-    assert header_bytes(header_text(all)) == .Some(all)
-    assert header_text([0xc3, 0xa9]) == "Ã©"
-    assert header_bytes("é") == .Some([0xe9u8])
-    assert header_bytes("Ā") is .None
+test "Workers header strings decode UTF-8 and replace malformed octets" {
+    assert header_text([0xc3, 0xa9]) == "é"
+    assert header_text([0x61, 0xe9, 0x62]) == "a�b"
+    assert header_text([0x71, 0xff, 0x77, 0xc3]) == "q�w�"
+    assert header_bytes("é") == [0xc3u8, 0xa9]
+    assert header_bytes("Ā") == [0xc4u8, 0x80]
 }

@@ -126,13 +126,3 @@ const _errorCallback = (type: string, callback: unknown): unknown => {
   }
   return bound;
 };
-const _reportError = function reportError(...[error]: [unknown]): void {
-  if (!arguments.length) throw new TypeError("Failed to execute 'reportError' on 'ServiceWorkerGlobalScope': parameter 1 is not of type 'Value'.");
-  const message = "Uncaught " + _describeError(error);
-  const event = new _ErrorEvent("error", { error, message, cancelable: true });
-  Object.defineProperties(event, {
-    target: { value: _globalThis }, currentTarget: { get: () => event.eventPhase ? _globalThis : null },
-    isTrusted: { value: true },
-  });
-  if (_globalEvents.dispatchEvent(event)) console.error(message);
-};

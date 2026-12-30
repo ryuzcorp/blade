@@ -370,7 +370,7 @@ priv fn header_lines(f: wire.Frame) -> Vec<u8> {
         let name = match pair.at_view(0) { .Some(n) => std.text.ascii_lower_str(n.as_str() ?? ""), .None => continue }
         let value = match pair.at_view(1) { .Some(x) => x.as_str() ?? "", .None => continue }
         if name.is_empty() || http.token_end(name, 0, name.len()) != name.len() || is_framing(name) { continue }
-        let bytes = wire.header_bytes(value) ?? continue
+        let bytes = wire.header_bytes(value)
         if http.field_value_end(bytes, 0, bytes.len()) != bytes.len() { continue }
         out.push_bytes(std.bytes.of_str(name))
         out.push_bytes(b": ")

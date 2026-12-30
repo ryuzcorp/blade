@@ -8,20 +8,19 @@ _SYSTEM.$D1 = class $D1 extends DurableObject {
   }
   // The sequence lives in the same SQLite transaction as the user tables.
   // A failed statement, batch or commit therefore cannot advance the bookmark.
-  _sequence(changed: boolean, minimum: string | null): string {
+  _sequence(changed: boolean): string {
     const sequence = __blade_sql("sequence", changed);
     if (!Number.isSafeInteger(sequence)) throw new Error("Invalid D1 sequence");
     const bookmark = "00000001-" + sequence.toString(16).padStart(16, "0");
-    if (minimum !== null && minimum > bookmark) throw new Error("Bookmark is ahead of the database");
     return bookmark;
   }
 
-  async query(statements: [unknown, unknown[]][], minimum: string | null): Promise<unknown> {
+  async query(statements: [unknown, unknown[]][]): Promise<unknown> {
     const { sql } = this.ctx.storage;
     return this.ctx.storage.transactionSync(() => {
-      // Only this object writes the primary. A future bookmark cannot be
-      // satisfied by waiting for a replica, so reject it before executing SQL.
-      const current = this._sequence(false, minimum);
+      // Bookmarks are opaque routing hints. Local queries always use the
+      // primary, so there is no replica to catch up before reading.
+      const current = this._sequence(false);
       const answers = statements.map(([text, params]) => {
         const start = performance.now();
         const cursor = sql.exec(text, ...params.map((v) => v !== null && typeof v === "object" ? Uint8Array.fromBase64((v as { b: string }).b) : v));
@@ -39,7 +38,7 @@ _SYSTEM.$D1 = class $D1 extends DurableObject {
         return { columns: cursor.columnNames, rows, meta };
       });
       const changed = answers.some((answer) => answer.meta.changed_db);
-      return { answers, bookmark: changed ? this._sequence(true, null) : current };
+      return { answers, bookmark: changed ? this._sequence(true) : current };
     });
   }
 
@@ -49,7 +48,7 @@ _SYSTEM.$D1 = class $D1 extends DurableObject {
       const cursor = this.ctx.storage.sql.exec(text);
       if (cursor.rowsWritten > 0) this._wrote = true;
       const info = _cursorState(cursor);
-      if (info.changed) this._sequence(true, null);
+      if (info.changed) this._sequence(true);
       return { count: info.statements, duration: performance.now() - start };
     });
   }
@@ -110,7 +109,7 @@ _SYSTEM.$D1 = class $D1 extends DurableObject {
       const statement = _adminString(input, "sql");
       const params = input.params === undefined ? [] : input.params;
       if (!Array.isArray(params)) throw new Error('"params" must be an array');
-      return Response.json(await this.query([[statement, params]], null));
+      return Response.json(await this.query([[statement, params]]));
     }
     if (op === "execute") {
       return Response.json(await this.script(_adminString(input, "sql")));
@@ -125,10 +124,10 @@ _SYSTEM.$D1 = class $D1 extends DurableObject {
         if (!Array.isArray(params)) throw new Error(`batch statement ${index} needs "params" to be an array`);
         return [item.sql, params];
       });
-      return Response.json(await this.query(statements, null));
+      return Response.json(await this.query(statements));
     }
     if (op === "schema") {
-      return Response.json(await this.query([["SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY rowid", []]], null));
+      return Response.json(await this.query([["SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY rowid", []]]));
     }
     if (op === "export") {
       return new Response(this._adminExport(), { headers: { "content-type": "application/sql" } });
