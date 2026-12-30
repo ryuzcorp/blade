@@ -276,11 +276,11 @@ const _HANDLED = new Set<unknown>(["req", "boot", "alarm", "ws-open", "ws-msg", 
 
 // What the cell process calls.
 const _exports = {
-  async deliver(head: FrameHead, payload: string, traced = false): Promise<void> {
+  async deliver(head: FrameHead, payload: string, traced = false, otel?: OtelContext): Promise<void> {
     _turn++;
     // A fresh root for each event. Resumed promises and timers restore their own context, and share
     // its state across awaits even when several requests overlap in this VM.
-    const event: EventState = { remaining: _subrequestLimit, since: head.since };
+    const event: EventState = { remaining: _subrequestLimit, since: head.since, otel };
     __ps_async_ctx_swap([_EVENT, event]);
     try {
       if (_fsHost && _HANDLED.has(head.t)) _withFiles(event, () => _handle(event, head, payload, traced));

@@ -113,6 +113,10 @@ pub struct Cell {
     vms: Vec<Vm>
     next_serial: u64
     /// Open producer traces and the cell's serial-zero requests still running on tail Workers.
+    otel: bool = false
+    otel_seed: str = ""
+    otel_serial: u64 = 0
+    otel_dropped: u64 = 0
     tracing: u64 = 0
     tailing: Set<u64>
     dynamic_slots: u64
@@ -466,6 +470,7 @@ priv fn head_number(head: std.json.Value, key: str) -> Option<u64> {
 
 pub fn Cell.may_send_req(c: Cell, at: u64, head: std.json.Value) -> bool {
     let cls = c.vms[at].cls
+    if head_text(head, "kind").starts_with("otel-") { return false }
     if head.get_view("hyperdrive").is_some() {
         let owner = owner_of_class(c.app, cls) ?? return false
         return c.vms[at].parent == 0 && head_text(head, "kind") == "tcp" && head_text(head, "to") == "net"
@@ -754,7 +759,8 @@ priv fn Cell.deliver(mut c: Cell, at: u64, head: str, payload: str) needs { hand
 priv fn Cell.deliver_frame(mut c: Cell, at: u64, f: wire.Frame) needs { handover.ThreadTime, CellServices } {
     let payload = if is_binary(f) { std.enc.base64_str(f.payload, .Standard) } else { std.text.from_utf8_lossy(f.payload) }
     let cause = c.trace_frame(at, f)
-    c.turn(at, cause, "[${f.head.encode()},${std.json.encode<str>(payload)},${cause != 0}]")
+    let context = for trace in c.vms[at].traces { if c.otel && trace.id == cause { break otel_context_json(trace.otel) } } else { "null" }
+    c.turn(at, cause, "[${f.head.encode()},${std.json.encode<str>(payload)},${cause != 0},${context}]")
 }
 
 /// Reserve the streams before the first piece can arrive, even while the VM waits to run the call.
@@ -1595,13 +1601,13 @@ priv fn bytes_below(dir: str) -> u64 needs { std.sys.Fs } {
 
 /// The `blade cell` process: shard `shard` of `cells`, over its link to `front`.
 /// `replicated` ones own only the objects that `front` gives them.
-pub fn run(link_fd: i32, dir: str, data: str, shard: u64, cells: u64, replicated: bool, max_object_bytes: u64, max_data_bytes: u64, ceilings: config.Limits, environment: str, ai_rest: bool, email_webhook: bool, bindings: str, catalog: str, service_envs: Vec<str>, oidc_account: str, oidc_issuer: str) -> u8 needs { std.os.Libc, handover.ThreadTime, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio } {
+pub fn run(link_fd: i32, dir: str, data: str, shard: u64, cells: u64, replicated: bool, max_object_bytes: u64, max_data_bytes: u64, ceilings: config.Limits, environment: str, ai_rest: bool, email_webhook: bool, otel: bool, bindings: str, catalog: str, service_envs: Vec<str>, oidc_account: str, oidc_issuer: str) -> u8 needs { std.os.Libc, handover.ThreadTime, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio } {
     let link = std.os.from_raw(link_fd)
     let inbox = std.sync.Shared.new_mutex<Inbox>(Inbox { input: std.bytes.Bytes.new(), waiting: std.VecDeque.new<wire.Frame>() })
     let pages = std.sync.Shared.new_mutex<bsqlite.PagedFiles>(bsqlite.PagedFiles.new())
     // Also where no page is ever missing: with a second set of files, all of Bless and SQLite would be compiled twice.
     let done = provide { PageProvider.Link(link, inbox), bsqlite.PagedFs(pages) } {
-        try run_shard(link, inbox, pages, dir, data, shard, cells, replicated, max_object_bytes, max_data_bytes, ceilings, environment, ai_rest, email_webhook, bindings, catalog, service_envs, oidc_account, oidc_issuer)
+        try run_shard(link, inbox, pages, dir, data, shard, cells, replicated, max_object_bytes, max_data_bytes, ceilings, environment, ai_rest, email_webhook, otel, bindings, catalog, service_envs, oidc_account, oidc_issuer)
     }
     std.sync.Shared.release_mutex(move inbox)
     std.sync.Shared.release_mutex(move pages)
@@ -1610,12 +1616,13 @@ pub fn run(link_fd: i32, dir: str, data: str, shard: u64, cells: u64, replicated
     if done.is_ok() { 0 } else { 1 }
 }
 
-priv fn run_shard(link: std.os.Fd, inbox: std.sync.Shared<std.sync.Mutex<Inbox>>, pages: std.sync.Shared<std.sync.Mutex<bsqlite.PagedFiles>>, dir: str, data: str, shard: u64, cells: u64, replicated: bool, max_object_bytes: u64, max_data_bytes: u64, ceilings: config.Limits, environment: str, ai_rest: bool, email_webhook: bool, bindings: str, catalog: str, service_envs: [str], oidc_account: str, oidc_issuer: str) needs { std.os.Libc, handover.ThreadTime, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio } fails { config.AppError } {
+priv fn run_shard(link: std.os.Fd, inbox: std.sync.Shared<std.sync.Mutex<Inbox>>, pages: std.sync.Shared<std.sync.Mutex<bsqlite.PagedFiles>>, dir: str, data: str, shard: u64, cells: u64, replicated: bool, max_object_bytes: u64, max_data_bytes: u64, ceilings: config.Limits, environment: str, ai_rest: bool, email_webhook: bool, otel: bool, bindings: str, catalog: str, service_envs: [str], oidc_account: str, oidc_issuer: str) needs { std.os.Libc, handover.ThreadTime, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio } fails { config.AppError } {
     let inputs = Sources.new(false)
     let service_dirs = ["/services/${i}" for i in 0..service_envs.len()]
     let environments: Vec<str> = [environment.clone()]
     environments.append_move(service_envs.to_vec())
     let app = load_app(dir, service_dirs, [], environments, ceilings, ai_rest, email_webhook, bindings, catalog, mut inputs)?
+    let otel_seed = std.enc.hex_32(std.crypto.sha256(std.sys.Random.bytes(32) ?? fail config.AppError { message: "Cannot seed trace IDs" }))
     let num_workers = app.programs.len()
     let index: Vec<bsqlite.Database> = Vec.new_linear<bsqlite.Database>()
     let alarms: Map<str, i64> = Map.new<str, i64>()
@@ -1647,7 +1654,7 @@ priv fn run_shard(link: std.os.Fd, inbox: std.sync.Shared<std.sync.Mutex<Inbox>>
                 for _ in 0..num_workers { worker_codes.push(.None) }
                 let dynamic_slots: u64 = if app.programs.any(|p: WorkerProgram| -> bool { !p.loaders.is_empty() }) { MAX_DYNAMIC_VMS } else { 0 }
                 let c = Cell {
-                    host, app, data: data.clone(), shard, replicated, replicas: Map.new<str, Replica>(), link, inbox, pages, vms: [], next_serial: 0, tailing: Set.new<u64>(), dynamic_slots,
+                    host, app, otel, otel_seed, data: data.clone(), shard, replicated, replicas: Map.new<str, Replica>(), link, inbox, pages, vms: [], next_serial: 0, tailing: Set.new<u64>(), dynamic_slots,
                     worker_programs, system_program: .None, worker_codes, system_code: .None, owed: Map.new<u64, u64>(),
                     receiving: Map.new<u64, u64>(), timers: std.BTreeSet.new<Timer>(),
                     alarms: Map.new<str, i64>(), alarm_order: std.BTreeSet.new<Alarm>(),

@@ -24,6 +24,7 @@ priv struct WorkerProgram {
     /// Indices into `App.programs` this Worker may call: itself, plus its `services` bindings.
     allowed_workers: Vec<u64>
     tail_consumers: Vec<u64>
+    observability: config.Observability = config.Observability {}
     certificates: Vec<str>
     hyperdrive: Vec<str>
     mail_targets: Vec<str>
@@ -260,10 +261,10 @@ priv fn link_worker(spec: WorkerSpec, at: u64, runtime: str, to: str, ai_rest: b
     // The Worker's identity rides its OIDC descriptors, stamped at link
     // time when the name and version are known.
     let stamped = config.stamp_oidc(json, spec.name, version)
-    bundle.finish(spec.main, stamped, to, own, "${spec.config.limits.subrequests}, ${spec.rules}, [${std.text.join(flows, ",")}], ${!spec.config.tail_consumers.is_empty()}, ${ai_rest}, ${email_webhook}${metadata}")?
+    bundle.finish(spec.main, stamped, to, own, "${spec.config.limits.subrequests}, ${spec.rules}, [${std.text.join(flows, ",")}], ${!spec.config.tail_consumers.is_empty() || spec.config.observability.traces || spec.config.observability.logs}, ${ai_rest}, ${email_webhook}${metadata}")?
     WorkerProgram {
         limits: spec.config.limits, name: spec.name.clone(), source: bundle.source, spans: bundle.spans, wasms: bundle.wasms, loaders: spec.config.loaders.clone(), binding_config: stamped.clone(),
-        certificates: spec.config.certificates.clone(), hyperdrive: spec.config.hyperdrive.clone(), mail_targets: spec.config.mail_targets.clone(),
+        observability: spec.config.observability, certificates: spec.config.certificates.clone(), hyperdrive: spec.config.hyperdrive.clone(), mail_targets: spec.config.mail_targets.clone(),
         classes: own, allowed_classes, allowed_workers, tail_consumers: [], ai_egress: spec.config.ai_egress, build: "",
     }
 }

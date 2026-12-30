@@ -267,6 +267,23 @@ and the sending port, and `Cell.may_send_req` refuses tail events from every VM.
 after its own background work settles. Each cell allows 32 such requests in flight, dropping excess
 deliveries without retry. A tail invocation never starts another trace.
 
+## OpenTelemetry
+
+OpenTelemetry uses the same invocation records, including for user Durable Objects. The cell creates
+root IDs from a random seed and a per-cell counter, validates incoming W3C version-zero `traceparent`,
+and supplies the context to the runtime's asynchronous event state. Fetch and RPC requests receive a
+fresh child span ID and carry `traceparent` and bounded `tracestate`; replies close the client spans.
+OTLP JSON includes Unix nanosecond strings, service name, HTTP attributes, CPU time, exception events,
+and correlated console and diagnostics logs. The operator's endpoint and headers never enter a VM.
+
+Only cell-originated serial-zero requests may use the OTLP egress route. Egress acknowledges admission
+immediately and exports on a dedicated worker with eight queued batches of at most 256 KiB, dropping
+the oldest on overflow. `x-blade-otel-dropped` reports cumulative queue drops, and the resource attribute
+`blade.telemetry.dropped` counts cell admission drops. The export request has a
+two-second timeout, refuses redirects, closes the response without consuming its body, and never
+retries. Shutdown does not drain telemetry. Collector access bypasses the egress allowlist only for
+these operator requests; normal Worker fetches retain their usual checks.
+
 ## Programs and VMs
 
 The top level of a program, with the runtime before it, runs once per cell and program. Every VM starts as a copy of

@@ -1,0 +1,43 @@
+namespace cell
+
+test "traceparent accepts W3C version zero and rejects zero IDs and malformed hex" {
+    let text = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+    let .Some(ctx) = parse_traceparent(text) else { assert false; return }
+    assert ctx.trace == "4bf92f3577b34da6a3ce929d0e0e4736"
+    assert ctx.parent == "00f067aa0ba902b7" && ctx.sampled
+    for bad in ["", "00-00000000000000000000000000000000-00f067aa0ba902b7-01",
+        "00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01",
+        "00-4BF92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01", "${text}-extra"] {
+        assert parse_traceparent(bad).is_none()
+    }
+    assert !valid_tracestate("secret\r\nheader=value")
+    assert valid_tracestate("vendor=value,other=another")
+    assert !valid_tracestate("vendor=value,vendor=duplicate")
+}
+
+test "duplicate trace headers never select a value" {
+    let dupe = wire.Frame { head: std.json.Value.parse(r#"{"headers":[["traceparent",""],["traceparent","00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"]]}"#) ?? std.json.object().finish(), payload: [] }
+    assert trace_header(dupe, "traceparent") == ""
+    let twice = wire.Frame { head: std.json.Value.parse(r#"{"headers":[["tracestate","vendor=value"],["tracestate","vendor=value"]]}"#) ?? std.json.object().finish(), payload: [] }
+    assert trace_header(twice, "tracestate") == ""
+}
+
+test "head sampling has deterministic endpoints and a stable midpoint" {
+    assert !otel_sample("00000000000000000000000000000001", 0.0)
+    assert otel_sample("ffffffffffffffffffffffffffffffff", 1.0)
+    assert otel_sample("7fffffff000000000000000000000001", 0.5)
+    assert !otel_sample("80000000000000000000000000000001", 0.5)
+}
+
+test "OTLP span and log encode decimal timestamps and escaped attributes" {
+    let ctx = OtelContext { trace: "4bf92f3577b34da6a3ce929d0e0e4736", span: "00f067aa0ba902b7", sampled: true }
+    let text = otel_span(ctx, ctx.span, "", "GET", 2, 1_700_000_000_000_000_000, 1_700_000_000_001_000_000,
+        [otel_string("url.full", "https://example.com/\"quoted")], [], true)
+    let span = std.json.Value.parse(text)?
+    assert head_text(span, "startTimeUnixNano") == "1700000000000000000"
+    assert head_text(span, "traceId") == ctx.trace
+    let log = std.json.Value.parse(otel_log(ctx, r#"{"timestamp":1700000000000,"level":"error","message":["quoted\""]}"#, false))?
+    assert head_text(log, "spanId") == ctx.span
+    assert head_number(log, "severityNumber") == .Some(17)
+    assert otel_timestamp(std.json.Value.parse(r#"{"timestamp":18446744073709551615}"#)?) == 0
+}

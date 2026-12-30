@@ -5,6 +5,23 @@ group: Use
 order: 4
 ---
 
+## Observability
+
+With `blade serve --otel-endpoint http://collector:4318`, enable OTLP traces and logs per Worker:
+
+```json
+{"observability":{"enabled":true,"head_sampling_rate":1,"logs":{"enabled":true,"invocation_logs":true},"traces":{"enabled":true}}}
+```
+
+Each signal inherits `enabled` and `head_sampling_rate` from `observability` and may override them.
+Rates must be numbers from 0 to 1; zero suppresses that signal. Sampling is deterministic from the
+trace ID. Traces respect an incoming unsampled parent. Logs sample independently and correlate with
+the invocation's trace and span IDs. `invocation_logs: false` suppresses the completion log, retaining
+console and diagnostics channel records. Without configuration both signals are disabled. Existing
+deployment-only fields such as `destinations` and `persist` remain accepted without local effect.
+
+## App configuration
+
 An app is a directory with JavaScript or TypeScript modules, or a [Blood package](blood.md), and a `wrangler.json` or
 `wrangler.jsonc`. A binding without an id goes by its name. Keys that only concern deploying to Cloudflare have no effect, and
 any other that BLADE doesn't know stops the start with its name:

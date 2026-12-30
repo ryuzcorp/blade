@@ -123,6 +123,14 @@ test "only a cell under serial zero can deliver a tail" {
     assert call.frame.text("method") == .Some("tail") && s.requests.len() == 1
 }
 
+test "OTLP frames ride only the cell's own egress route" {
+    let s = Switch.new(1, false, false, false, false)
+    s.set_ready(0)
+    s.accept(0, frame(r#"{"t":"req","id":2,"to":"worker","kind":"otel-traces"}"#), 0)?
+    let .Some(refusal) = s.out.pop_front() else { assert false; return }
+    assert refusal.frame.head.get_view("error") is .Some(_) && s.requests.is_empty()
+}
+
 test "routed request counters and cumulative latency buckets follow answers and connection loss" {
     let s = Switch.new(1, true, false, false, false)
     s.set_ready(0)

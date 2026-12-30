@@ -31,6 +31,7 @@ pub struct Config {
     services: Vec<BoundWorker>
     workflows: Vec<Workflow>
     tail_consumers: Vec<str>
+    observability: Observability
     certificates: Vec<str>
     hyperdrive: Vec<str>
     mail_targets: Vec<str>
@@ -40,16 +41,17 @@ pub struct Config {
 }
 
 /// What BLADE reads at the top level.
-priv const TOP_LEVEL: [str; 32] = [
+priv const TOP_LEVEL: [str; 33] = [
+    "observability",
     "hyperdrive", "mtls_certificates", "send_email", "ratelimits", "unsafe", "version_metadata", "analytics_engine_datasets",
     "main", "route", "routes", "assets", "ai", "vars", "durable_objects", "kv_namespaces", "d1_databases", "r2_buckets", "queues", "triggers",
     "worker_loaders", "services", "workflows", "tail_consumers", "oidc_tokens", "federated_credentials", "artifacts",
     "compatibility_date", "compatibility_flags", "migrations", "rules", "define", "limits",
 ]
 /// Only about how Wrangler builds, deploys or serves a program: without them it does the same.
-priv const HARMLESS: [str; 23] = [
-    "$$schema", "name", "account_id", "workers_dev", "preview_urls", "previews", "placement", "logpush",
-    "observability", "send_metrics", "dependencies_instrumentation", "dev", "upload_source_maps", "minify", "keep_names",
+priv const HARMLESS: [str; 22] = [
+    "$$schema", "name", "account_id", "workers_dev", "preview_urls", "previews", "route", "routes", "placement", "logpush",
+    "send_metrics", "dependencies_instrumentation", "dev", "upload_source_maps", "minify", "keep_names",
     "keep_vars", "no_bundle", "base_dir", "find_additional_modules", "preserve_file_names", "tsconfig", "jsx_factory", "jsx_fragment",
 ]
 /// One definition for accepted names, conflicting pairs and date defaults.
@@ -974,7 +976,7 @@ pub fn read_with_databases(config: std.json.Value, databases: std.json.Value) ->
     let mode = if node_of(config) == .AsyncContext { ",\"als\":true" } else if node_of(config) == .All && !v2 { ",\"legacyNode\":true" } else { "" }
     let registry = if modern_registry(config) { ",\"modern\":true" } else { "" }
     let json = "{\"bindings\":[${std.text.join(bindings, ",")}]${registry}${mode}${assets_json}${flags_json}${compatibility_json}${date_json}${node_json(config)}}"
-    Config { json, routes: routes_of(config)?, limits: limits_of(config)?, defines: defines_of(config)?, rules, loaders, classes, migrations, services: bound, workflows, tail_consumers, certificates, hyperdrive, mail_targets, ai_egress, consumers, crons }
+    Config { json, routes: routes_of(config)?, observability: observability_of(config)?, limits: limits_of(config)?, defines: defines_of(config)?, rules, loaders, classes, migrations, services: bound, workflows, tail_consumers, certificates, hyperdrive, mail_targets, ai_egress, consumers, crons }
 }
 
 priv fn is_letter(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }

@@ -33,6 +33,32 @@ interface Invocation {
   recording: boolean;
 }
 
+interface OtelContext {
+  traceId: string;
+  spanId: string;
+  sampled: boolean;
+  tracestate: string;
+}
+
+const _propagateTrace = (head: FrameHead): void => {
+  const context = _event()?.otel;
+  if (!context || (head.kind !== "http" && head.kind !== "rpc" && head.kind !== "cap-rpc")) return;
+  const span = Array.from(crypto.getRandomValues(new Uint8Array(8)), b => b.toString(16).padStart(2, "0")).join("");
+  const parent = `00-${context.traceId}-${span}-${context.sampled ? "01" : "00"}`;
+  head.traceparent = parent;
+  head.tracestate = context.tracestate;
+  if (head.kind === "http" && Array.isArray(head.headers)) {
+    const headers: [string, string][] = [];
+    for (const pair of head.headers) {
+      if (!Array.isArray(pair) || pair.length !== 2 || typeof pair[0] !== "string" || typeof pair[1] !== "string") continue;
+      if (pair[0].toLowerCase() !== "traceparent" && pair[0].toLowerCase() !== "tracestate") headers.push([pair[0], pair[1]]);
+    }
+    headers.push(["traceparent", parent]);
+    if (context.tracestate) headers.push(["tracestate", context.tracestate]);
+    head.headers = headers;
+  }
+};
+
 const _invocation = (): Invocation | undefined => _event()?.run;
 
 // Never hold references to the program's values. Send each observation while the turn is still

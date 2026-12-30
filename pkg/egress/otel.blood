@@ -1,0 +1,62 @@
+namespace egress
+
+priv const OTEL_BATCHES: u64 = 8
+priv const OTEL_BYTES: u64 = 262_144
+
+priv struct OtelQueue { pending: Vec<Fetch> = [], dropped: u64 = 0 }
+
+priv fn otel_queue_push(mut queue: OtelQueue, fetch: Fetch) {
+    if queue.pending.len() == OTEL_BATCHES {
+        let _ = try queue.pending.remove(0)
+        queue.dropped += 1
+    }
+    queue.pending.push(fetch.clone())
+}
+
+/// Auth is passed to the egress process in its environment, never in its argv or a VM.
+pub fn otel_header(text: str) -> Option<(str, str)> {
+    let at = text.find("=") ?? return .None
+    let name = std.text.lower(text[0..at].trim())
+    let value = text[at + 1..text.len()].clone()
+    if name.is_empty() || name.len() > 256 || value.len() > 8192 { return .None }
+    if (try http.validate_header_name(name)).is_err() { return .None }
+    for i in 0..value.len() { if value.byte(i) < 32 || value.byte(i) == 127 { return .None } }
+    if is_connection_header(name) || name == "host" || name == "content-length" || name == "content-type" { return .None }
+    .Some((name, value))
+}
+
+priv fn otel_url(base: str, signal: str) -> str {
+    let rest = base.find("://") ?? return base.clone()
+    let host = base[rest + 3..base.len()]
+    if !host.contains("/") { return "${base}/v1/${signal}" }
+    if host.ends_with("/") && (host.find("/") ?? host.len()) == host.len() - 1 { return "${base}v1/${signal}" }
+    base.clone()
+}
+
+pub fn Egress.enqueue_otel(e: Egress, f: wire.Frame, id: u64) needs { std.sys.Net } {
+    if !e.otel_endpoint.is_empty() && f.payload.len() <= OTEL_BYTES && f.number("body").is_none() {
+        let signal = if f.text("kind") == .Some("otel-logs") { "logs" } else { "traces" }
+        let fetch = Fetch { id, operator_endpoint: true, telemetry: true, url: otel_url(e.otel_endpoint, signal), method: "POST",
+            headers: e.otel_headers.clone(), redirect: "error", length: .None, body: f.payload.clone() }
+        e.otel_queue.with(|mut queue: OtelQueue| { otel_queue_push(mut queue, fetch) })
+        let _ = e.otel_ready.try_send(())
+    }
+    // Admission, not collector completion, releases the cell's bounded serial-zero slot.
+    e.send("{\"t\":\"res\",\"id\":${id}}", [])
+}
+
+pub fn Egress.export_otel(e: Egress) needs { http.Tls, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    loop {
+        if (try e.otel_ready.recv()).is_err() { return }
+        loop {
+            let next = e.otel_queue.with(|mut queue: OtelQueue| -> Option<Fetch> {
+                if queue.pending.is_empty() { return .None }
+                let fetch = (try queue.pending.remove(0)).ok()?
+                fetch.headers.push(("x-blade-otel-dropped", "${queue.dropped}"))
+                .Some(fetch)
+            })
+            let .Some(fetch) = next else { break }
+            if move (try e.open(fetch)) is .Ok((stream, _url, pooled)) { e.rejoin(move stream, pooled) }
+        }
+    }
+}

@@ -7,6 +7,7 @@ priv const MAX_REDIRECTS: u64 = 20
 pub struct Fetch {
     pub id: u64
     operator_endpoint: bool = false
+    telemetry: bool = false
     certificate: str = ""
     url: str
     method: str
@@ -207,7 +208,9 @@ pub fn Egress.open(e: Egress, f: Fetch) -> (FetchStream, str, Option<(Origin, u6
         // already enforced; the operator allowlist does not apply. Loopback
         // is only reachable in the loopback test mode below.
         if !f.federated && !f.operator_endpoint && !host_allowed(at.host, hosts) { fail FetchFailed { why: "${at.host} is not allowed; start blade with --allow-fetch ${at.host}" } }
-        let r = http.ClientRequest.new(method, url).with_timeout(http.ClientTimeout { connect_ms: 10_000, headers_ms: 60_000, total_ms: 0, idle_ms: 60_000 })
+        let timeout = if f.telemetry { http.ClientTimeout { connect_ms: 1000, headers_ms: 2000, total_ms: 2000, idle_ms: 1000 } }
+            else { http.ClientTimeout { connect_ms: 10_000, headers_ms: 60_000, total_ms: 0, idle_ms: 60_000 } }
+        let r = http.ClientRequest.new(method, url).with_timeout(timeout)
         for i in 0..headers.len() {
             if is_connection_header(headers[i].0) { continue }
             let bytes = wire.header_bytes(headers[i].1)
@@ -309,7 +312,7 @@ priv fn Egress.respond(e: Egress, f: Fetch, move s: FetchStream, url: str, me: u
 
 /// Returns a finished H1 stream to its pool when it came from one, else closes whatever it is.
 /// Never do I/O under the lock: `recycle` extracts under it and closes outside, like `put`.
-priv fn Egress.rejoin(e: Egress, move s: FetchStream, pooled: Option<(Origin, u64)>) needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+pub fn Egress.rejoin(e: Egress, move s: FetchStream, pooled: Option<(Origin, u64)>) needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     match pooled {
         .Some((origin, opened)) => match move s {
             .Http1(stream) => e.recycle(move stream, origin.clone(), opened),

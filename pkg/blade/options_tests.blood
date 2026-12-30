@@ -1,5 +1,17 @@
 namespace blade
 
+test "OTLP endpoints and repeatable auth headers are operator options" {
+    provide { std.sys.SystemEnv } {
+        let .Some(o) = parse_options(["serve", "app", "--otel-endpoint", "http://localhost:4318",
+            "--otel-header", "Authorization=Bearer token==", "--otel-header", "X-Tenant=one"]) else { assert false; return }
+        assert o.otel_endpoint == "http://localhost:4318"
+        assert o.otel_headers.contains("Authorization=Bearer token==") && o.otel_headers.contains("X-Tenant=one")
+        assert o.allowed.is_empty()
+        assert parse_options(["serve", "app", "--otel-header", "Content-Length=1"]).is_none()
+        assert parse_options(["serve", "app", "--otel-endpoint", "file:///tmp/collector"]).is_none()
+    }
+}
+
 test "only the AI endpoint normalizes a trailing slash on the model path" {
     provide { std.sys.SystemEnv } {
         let url = "https://example.com/mail/ai/run/"

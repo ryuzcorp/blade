@@ -18,6 +18,7 @@ interface FrameHead {
 let _lastId = 0;
 const _send = (head: FrameHead, payload?: Uint8Array | string | null): void => {
   if (head.t === "req" && !("since" in head)) head.since = _event()?.since;
+  if (head.t === "req") _propagateTrace(head);
   __blade_send(payload ?? null, head);
 };
 
@@ -30,6 +31,7 @@ interface EventState {
   since?: unknown;
   /// Its trace, if a tail worker wants one.
   run?: Invocation;
+  otel?: OtelContext;
   /// Its `/tmp`, if the program has `node:fs`.
   files?: FsScope;
   hyperdrive?: Map<string, DatabaseAddress>;

@@ -1,0 +1,24 @@
+namespace egress
+
+test "the collector queue drops oldest batches and retains its fixed bound" {
+    let queue = OtelQueue {}
+    for id in 0..100 {
+        otel_queue_push(mut queue, Fetch { id, url: "http://localhost", method: "POST", headers: [], redirect: "error", length: .None, body: [] })
+    }
+    assert queue.pending.len() == OTEL_BATCHES
+    assert queue.dropped == 92
+    assert queue.pending[0].id == 92 && queue.pending[7].id == 99
+}
+
+test "OTLP base URLs append signal routes and exact paths remain exact" {
+    assert otel_url("http://localhost:4318", "traces") == "http://localhost:4318/v1/traces"
+    assert otel_url("https://collector/", "logs") == "https://collector/v1/logs"
+    assert otel_url("https://collector/custom", "logs") == "https://collector/custom"
+}
+
+test "OTLP auth header parsing keeps equals in tokens and refuses framing overrides" {
+    assert otel_header("Authorization=Bearer token==") == .Some(("authorization", "Bearer token=="))
+    for bad in ["no-equals", "=empty", "host=evil", "Content-Length=1", "Content-Type=text/plain", "X-Auth=one\r\ntwo", "bad name=value"] {
+        assert otel_header(bad).is_none()
+    }
+}

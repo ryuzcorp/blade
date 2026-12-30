@@ -1,0 +1,46 @@
+namespace config
+
+@derive(Copy)
+pub struct Observability {
+    traces: bool = false
+    logs: bool = false
+    trace_rate: f64 = 1.0
+    log_rate: f64 = 1.0
+    invocation_logs: bool = true
+}
+
+priv fn observation_bool(v: std.json.Value, path: str, key: str, fallback: bool) -> bool fails { AppError } {
+    let .Some(field) = v.get_view(key) else { return fallback }
+    field.as_bool() ?? fail refused("${path}.${key} must be a boolean")
+}
+
+priv fn observation_rate(v: std.json.Value, path: str, fallback: f64) -> f64 fails { AppError } {
+    let .Some(field) = v.get_view("head_sampling_rate") else { return fallback }
+    let rate = field.as_f64() ?? fail refused("${path}.head_sampling_rate must be a number from 0 to 1")
+    if !(rate >= 0.0 && rate <= 1.0) { fail refused("${path}.head_sampling_rate must be a number from 0 to 1") }
+    rate
+}
+
+/// Ignore deployment-only fields (including destinations and persistence), as earlier releases did.
+priv fn observability_of(root: std.json.Value) -> Observability fails { AppError } {
+    let .Some(value) = root.get_view("observability") else { return Observability {} }
+    let v = value.to_owned()
+    if !v.is_object() { fail refused("observability must be an object") }
+    let enabled = observation_bool(v, "observability", "enabled", false)?
+    let rate = observation_rate(v, "observability", 1.0)?
+    let out = Observability { traces: enabled, logs: enabled, trace_rate: rate, log_rate: rate }
+    for signal in ["logs", "traces"] {
+        let .Some(section) = v.get_view(signal) else { continue }
+        let path = "observability.${signal}"
+        if !section.is_object() { fail refused("${path} must be an object") }
+        let section = section.to_owned()
+        let active = observation_bool(section, path, "enabled", enabled)?
+        let sample = observation_rate(section, path, rate)?
+        if signal == "logs" {
+            out.logs = active
+            out.log_rate = sample
+            out.invocation_logs = observation_bool(section, path, "invocation_logs", true)?
+        } else { out.traces = active; out.trace_rate = sample }
+    }
+    out
+}

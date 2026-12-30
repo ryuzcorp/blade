@@ -16,6 +16,7 @@ priv fn usage() -> u8 needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("usage: blade serve [APP_DIR] [--env NAME] [--port N] [--host ADDR] [--data DIR] [--cells N] [--max-object-bytes N] [--max-data-bytes N]")
     std.sys.Stdio.eprintln("                   [--admin ADDR:PORT] [--secrets FILE] [--tls-cert FILE --tls-key FILE] [--mtls-cert ID=CERT,KEY]... [--email-endpoint URL] [--max-cpu-ms N] [--max-subrequests N]")
     std.sys.Stdio.eprintln("                   [--service DIR]... [--trust-proxy CIDR]... [--allow-fetch HOST]... [--allow-connect HOST:PORT]... [--ai-endpoint URL] [--hyperdrive ID=URL]...")
+    std.sys.Stdio.eprintln("                   [--otel-endpoint URL] [--otel-header NAME=VALUE]... (or BLADE_OTEL_HEADERS)")
     std.sys.Stdio.eprintln("                   [--bucket s3://NAME --endpoint URL [--region NAME] [--advertise ADDR:PORT] [--confirm bucket|peers]]")
     std.sys.Stdio.eprintln("       blade deploy APP_DIR [--env NAME] [--service DIR]... --bucket s3://NAME[/PREFIX] --endpoint URL [--region NAME] [--json]")
     std.sys.Stdio.eprintln("       blade build APP_DIR [--env NAME] [--out DIR]")
@@ -87,6 +88,14 @@ priv fn parse_options(raw: [str]) -> Option<keeper.Options> needs { std.sys.Env 
         url: "", endpoint: "", zone: std.sys.Env.var("AWS_REGION") ?? "auto", access_key: std.sys.Env.var("AWS_ACCESS_KEY_ID") ?? "",
         secret: std.sys.Env.var("AWS_SECRET_ACCESS_KEY") ?? "", token: std.sys.Env.var("AWS_SESSION_TOKEN"), advertise: std.sys.SocketAddr.localhost(DEFAULT_NODE_PORT),
     }
+    if !deploy {
+        let headers = std.sys.Env.var("BLADE_OTEL_HEADERS") ?? ""
+        for header in headers.split("\n") {
+            if header.is_empty() { continue }
+            let _ = egress.otel_header(header)?
+            o.otel_headers.push(header.clone())
+        }
+    }
     while i < args.len() {
         let value = args[i + 1]
         if deploy && args[i] != "--env" && args[i] != "--service" && args[i] != "--bucket" && args[i] != "--endpoint" && args[i] != "--region" { return .None }
@@ -130,6 +139,11 @@ priv fn parse_options(raw: [str]) -> Option<keeper.Options> needs { std.sys.Env 
             o.mtls.push(keeper.ClientCertificate { id: pair[0].clone(), cert: paths[0].clone(), key: paths[1].clone() })
         }
         else if args[i] == "--email-endpoint" { o.email_endpoint = egress.operator_endpoint(value)? }
+        else if args[i] == "--otel-endpoint" { o.otel_endpoint = egress.operator_endpoint(value)? }
+        else if args[i] == "--otel-header" {
+            let _ = egress.otel_header(value)?
+            o.otel_headers.push(value.clone())
+        }
         else if args[i] == "--ai-endpoint" { o.ai_endpoint = egress.ai_endpoint(value)? }
         else if args[i] == "--allow-connect" {
             if egress.parse_connect_rule(value) is .None { return .None }
@@ -163,11 +177,11 @@ priv fn run_jailed(role: str, link: i32, args: Vec<str>) -> u8 needs { std.os.Li
         let max_object_bytes = std.num.parse_u64(args[5]) ?? DEFAULT_MAX_OBJECT_BYTES
         let max_data_bytes = std.num.parse_u64(args[6]) ?? DEFAULT_MAX_DATA_BYTES
         let ceilings = config.Limits { cpu_ms: std.num.parse_u64(args[7]) ?? 1000, subrequests: std.num.parse_u64(args[8]) ?? 10_000 }
-        return provide { PartitionFs } { cell.run(link, args[0], args[1], std.num.parse_u64(args[2]) ?? 0, std.num.parse_u64(args[3]) ?? 1, args[4] == "replicated", max_object_bytes, max_data_bytes, ceilings, args[9], args[10] == "rest", args[11] == "webhook", std.sys.Env.var("BLADE_BINDINGS") ?? "{}", std.sys.Env.var("BLADE_HYPERDRIVE") ?? "{}", args[12..args.len()].to_vec(), std.sys.Env.var("BLADE_OIDC_ACCOUNT_ID") ?? "", std.sys.Env.var("BLADE_OIDC_ISSUER") ?? "") }
+        return provide { PartitionFs } { cell.run(link, args[0], args[1], std.num.parse_u64(args[2]) ?? 0, std.num.parse_u64(args[3]) ?? 1, args[4] == "replicated", max_object_bytes, max_data_bytes, ceilings, args[9], args[10] == "rest", args[11] == "webhook", std.sys.Env.var("BLADE_OTEL") == .Some("true"), std.sys.Env.var("BLADE_BINDINGS") ?? "{}", std.sys.Env.var("BLADE_HYPERDRIVE") ?? "{}", args[12..args.len()].to_vec(), std.sys.Env.var("BLADE_OIDC_ACCOUNT_ID") ?? "", std.sys.Env.var("BLADE_OIDC_ISSUER") ?? "") }
     }
     if role == "egress" {
         if (try handover.limit_threads(egress.MAX_THREADS)) is .Err(_) { fail front.StartError { message: "Cannot limit threads" } }
-        return egress.run(link, args, std.sys.Env.var("AI_BEARER") ?? "")
+        return egress.run(link, args, std.sys.Env.var("AI_BEARER") ?? "", std.sys.Env.var("BLADE_OTEL_HEADERS") ?? "")
     }
     if role == "fleet" && args.len() == 9 {
         if (try handover.limit_threads(fleet.MAX_THREADS)) is .Err(_) { fail front.StartError { message: "Cannot limit threads" } }

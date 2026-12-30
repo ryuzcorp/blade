@@ -1,0 +1,175 @@
+/// W3C IDs and OTLP JSON live outside the VM. Each invocation and its records are bounded by tail.blood.
+namespace cell
+
+priv struct OtelContext {
+    trace: str = ""
+    span: str = ""
+    parent: str = ""
+    state: str = ""
+    sampled: bool = false
+}
+
+priv struct OtelChild {
+    id: u64
+    span: str
+    start_ns: i64
+    end_ns: i64 = 0
+    method: str
+    url: str
+    kind: str
+    status: Option<u64> = .None
+    failed: bool = false
+}
+
+priv fn parse_traceparent(text: str) -> Option<OtelContext> {
+    if text.len() != 55 || !text.starts_with("00-") || text.byte(35) != '-' || text.byte(52) != '-' { return .None }
+    let trace = text[3..35].clone()
+    let parent = text[36..52].clone()
+    let flags = text[53..55]
+    if !std.enc.is_lower_hex(trace) || !std.enc.is_lower_hex(parent) || !std.enc.is_lower_hex(flags)
+        || trace == "00000000000000000000000000000000" || parent == "0000000000000000" { return .None }
+    .Some(OtelContext { trace, parent, sampled: (std.num.parse_u64_radix(flags, 16) ?? 0) % 2 == 1 })
+}
+
+priv fn otel_sample(trace: str, rate: f64) -> bool {
+    if rate <= 0.0 { return false }
+    if rate >= 1.0 { return true }
+    let n = std.num.parse_u64_radix(trace[0..8], 16) ?? 0
+    n.to_f64() / 4_294_967_296.0 < rate
+}
+
+priv fn trace_header(f: wire.Frame, name: str) -> str {
+    if f.text(name) is .Some(value) { return value }
+    let .Some(headers) = f.head.get_view("headers") else { return "" }
+    let found = ""
+    let seen = false
+    for i in 0..headers.len() {
+        let .Some(pair) = headers.at_view(i) else { continue }
+        let .Some(key) = pair.at_view(0) else { continue }
+        if std.text.eq_ignore_ascii_case(key.as_str() ?? "", name) {
+            if seen { return "" }
+            seen = true
+            found = match pair.at_view(1) { .Some(v) => v.as_str() ?? "", .None => "" }
+        }
+    }
+    found
+}
+
+priv fn valid_tracestate(text: str) -> bool {
+    if text.is_empty() { return true }
+    if text.len() > 512 || text.split(",").len() > 32 { return false }
+    for i in 0..text.len() { if text.byte(i) < 32 || text.byte(i) > 126 { return false } }
+    let seen = Set.new<str>()
+    for member in text.split(",") {
+        let pair = member.trim().split("=")
+        if pair.len() != 2 || pair[0].is_empty() || pair[0].len() > 256 || pair[1].is_empty() || pair[1].len() > 256 || seen.contains(pair[0]) { return false }
+        seen.insert(pair[0].clone())
+        for i in 0..pair[0].len() {
+            let b = pair[0].byte(i)
+            if !(b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b == '_' || b == '-' || b == '*' || b == '/' || b == '@') { return false }
+        }
+        for i in 0..pair[1].len() { if pair[1].byte(i) < 32 || pair[1].byte(i) > 126 { return false } }
+    }
+    true
+}
+
+pub fn Cell.otel_context(mut c: Cell, f: wire.Frame, o: config.Observability) -> OtelContext {
+    c.otel_serial += 1
+    let entropy = std.enc.hex_32(std.crypto.sha256("${c.otel_seed}/${c.shard}/${c.otel_serial}"))
+    let incoming = parse_traceparent(trace_header(f, "traceparent"))
+    let ctx = (incoming ?? OtelContext { trace: entropy[0..32].clone() }).clone()
+    ctx.span = entropy[32..48].clone()
+    let state = trace_header(f, "tracestate")
+    if incoming.is_some() && valid_tracestate(state) { ctx.state = state }
+    ctx.sampled = o.traces && otel_sample(ctx.trace, o.trace_rate) && (incoming.is_none() || ctx.sampled)
+    ctx
+}
+
+priv fn otel_context_json(c: OtelContext) -> str {
+    "{\"traceId\":\"${c.trace}\",\"spanId\":\"${c.span}\",\"sampled\":${c.sampled},\"tracestate\":${std.json.encode<str>(c.state)}}"
+}
+
+priv fn otel_string(key: str, value: str) -> str {
+    "{\"key\":${std.json.encode<str>(key)},\"value\":{\"stringValue\":${std.json.encode<str>(value)}}}"
+}
+
+priv fn otel_int(key: str, value: u64) -> str {
+    "{\"key\":${std.json.encode<str>(key)},\"value\":{\"intValue\":\"${value}\"}}"
+}
+
+priv fn otel_timestamp(data: std.json.Value) -> u64 {
+    let ms = head_number(data, "timestamp") ?? 0
+    if ms > 18_446_744_073_709 { return 0 }
+    ms * 1_000_000
+}
+
+priv fn otel_span(ctx: OtelContext, span: str, parent: str, name: str, kind: u64, start: i64, end: i64, attributes: Vec<str>, events: Vec<str>, failed: bool) -> str {
+    let link = if parent.is_empty() { "" } else { ",\"parentSpanId\":\"${parent}\"" }
+    "{\"traceId\":\"${ctx.trace}\",\"spanId\":\"${span}\"${link},\"traceState\":${std.json.encode<str>(ctx.state)},\"flags\":${if ctx.sampled { 1u64 } else { 0u64 }},\"name\":${std.json.encode<str>(name)},\"kind\":${kind},\"startTimeUnixNano\":\"${start}\",\"endTimeUnixNano\":\"${end}\",\"attributes\":[${std.text.join(attributes, ",")}],\"events\":[${std.text.join(events, ",")}],\"status\":{\"code\":${if failed { 2u64 } else { 0u64 }}}}"
+}
+
+priv fn otel_spans(trace: Trace, outcome: str, end: i64) -> str {
+    let request = std.json.Value.parse(trace.request) ?? std.json.object().finish()
+    let method = head_text(request, "method")
+    let event = std.json.Value.parse(trace.event) ?? std.json.object().finish()
+    let rpc = head_text(event, "rpcMethod")
+    let attrs: Vec<str> = [otel_string("faas.trigger", trace.trigger),
+        otel_int("faas.cpu_time_ns", trace.cpu_ns), otel_int("blade.telemetry.truncated", if trace.truncated { 1 } else { 0 })]
+    if !method.is_empty() { attrs.push(otel_string("http.request.method", method)); attrs.push(otel_string("url.full", head_text(request, "url"))) }
+    if !rpc.is_empty() { attrs.push(otel_string("rpc.system", "cloudflare")); attrs.push(otel_string("rpc.method", rpc)) }
+    if trace.status is .Some(status) && status >= 100 && status <= 599 { attrs.push(otel_int("http.response.status_code", status)) }
+    let events: Vec<str> = []
+    for item in trace.exceptions {
+        let data = std.json.Value.parse(item) ?? continue
+        let fields: Vec<str> = [otel_string("exception.type", head_text(data, "name")), otel_string("exception.message", head_text(data, "message"))]
+        events.push("{\"name\":\"exception\",\"timeUnixNano\":\"${otel_timestamp(data)}\",\"attributes\":[${std.text.join(fields, ",")}]}" )
+    }
+    let ctx = trace.otel
+    let name = if !method.is_empty() { method } else if !rpc.is_empty() { rpc } else { "Worker invocation" }
+    let spans: Vec<str> = [otel_span(ctx, ctx.span, ctx.parent, name, 2,
+        trace.timestamp * 1_000_000, end, attrs, events, outcome != "ok" || (trace.status ?? 0) >= 500)]
+    for child in trace.children {
+        let attrs: Vec<str> = [otel_string("rpc.system", if child.kind == "rpc" || child.kind == "cap-rpc" { "cloudflare" } else { "http" })]
+        if !child.url.is_empty() { attrs.push(otel_string("url.full", child.url)); attrs.push(otel_string("http.request.method", child.method)) }
+        if child.status is .Some(status) && status >= 100 && status <= 599 { attrs.push(otel_int("http.response.status_code", status)) }
+        spans.push(otel_span(ctx, child.span, ctx.span, child.method, 3, child.start_ns,
+            if child.end_ns == 0 { end } else { child.end_ns }, attrs, [], child.failed || child.end_ns == 0 || (child.status ?? 0) >= 500))
+    }
+    std.text.join(spans, ",")
+}
+
+priv fn otel_log(ctx: OtelContext, item: str, channel: bool) -> str {
+    let data = std.json.Value.parse(item) ?? std.json.object().finish()
+    let level = if channel { "INFO" } else { std.text.upper(head_text(data, "level")) }
+    let severity: u64 = if level == "ERROR" { 17 } else if level == "WARN" { 13 } else if level == "DEBUG" { 5 } else { 9 }
+    let message = match data.get_view("message") { .Some(v) => v.encode(), .None => "" }
+    let attrs = if channel { otel_string("diagnostics.channel", head_text(data, "channel")) } else { "" }
+    "{\"timeUnixNano\":\"${otel_timestamp(data)}\",\"traceId\":\"${ctx.trace}\",\"spanId\":\"${ctx.span}\",\"flags\":${if ctx.sampled { 1u64 } else { 0u64 }},\"severityText\":${std.json.encode<str>(level)},\"severityNumber\":${severity},\"body\":{\"stringValue\":${std.json.encode<str>(message)}},\"attributes\":[${attrs}]}"
+}
+
+priv fn Cell.otel_send(mut c: Cell, signal: str, body: str) needs { std.sys.Net } {
+    if body.len() > 262_144 || c.tailing.len() >= MAX_TAIL_CALLS { c.otel_dropped += 1; return }
+    let id: u64 = 2
+    while c.tailing.contains(id) { id += 1 }
+    c.tailing.insert(id)
+    c.send("{\"t\":\"req\",\"id\":${id},\"to\":\"net\",\"kind\":\"otel-${signal}\"}", body)
+}
+
+pub fn Cell.export_trace(mut c: Cell, at: u64, trace: Trace, outcome: str) needs { std.sys.Clock, std.sys.Net } {
+    let .Some(owner) = owner_of_class(c.app, c.vms[at].cls) else { return }
+    let resource = "{\"attributes\":[${otel_string("service.name", c.app.programs[owner].name)},${otel_int("blade.telemetry.dropped", c.otel_dropped)}]}"
+    let scope = "{\"name\":\"blade\"}"
+    let end = std.sys.Clock.wall().ns
+    if trace.observations.traces && trace.otel.sampled {
+        c.otel_send("traces", "{\"resourceSpans\":[{\"resource\":${resource},\"scopeSpans\":[{\"scope\":${scope},\"spans\":[${otel_spans(trace, outcome, end)}]}]}]}")
+    }
+    if trace.observations.logs && otel_sample(trace.otel.trace, trace.observations.log_rate) {
+        let records: Vec<str> = []
+        for item in trace.logs { records.push(otel_log(trace.otel, item, false)) }
+        for item in trace.channels { records.push(otel_log(trace.otel, item, true)) }
+        if trace.observations.invocation_logs {
+            records.push(otel_log(trace.otel, "{\"timestamp\":${end / 1_000_000},\"level\":\"info\",\"message\":${std.json.encode<str>("Worker invocation: ${outcome}")}}", false))
+        }
+        if !records.is_empty() { c.otel_send("logs", "{\"resourceLogs\":[{\"resource\":${resource},\"scopeLogs\":[{\"scope\":${scope},\"logRecords\":[${std.text.join(records, ",")}]}]}]}") }
+    }
+}

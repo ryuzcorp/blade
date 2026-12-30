@@ -42,6 +42,10 @@ pub struct Egress {
     email_endpoint: str
     ai_endpoint: str
     ai_token: str
+    otel_endpoint: str
+    otel_headers: Vec<(str, str)>
+    otel_queue: std.sync.Mutex<OtelQueue>
+    otel_ready: std.sync.Channel<()>
     jobs: std.sync.Channel<Job>
     /// Exchanged provider credentials by cache key, host-side only.
     fed_cache: std.sync.Mutex<Map<str, oidc.Cached>>
@@ -173,6 +177,7 @@ priv fn Egress.receive(e: Egress, f: wire.Frame) needs { std.sys.Net, std.sys.Ra
     } else if t == "req" {
         let id = f.number("id") ?? 0
         let kind = f.text("kind") ?? "http"
+        if kind == "otel-traces" || kind == "otel-logs" { return e.enqueue_otel(f, id) }
         if kind == "tcp" { return e.open_tcp(f, id) }
         if kind == "federated" {
             return e.receive_federated(f, id)
@@ -301,6 +306,8 @@ priv fn Egress.run_worker(e: Egress, me: u64, roots: keyless.TrustStore) needs {
         if move p is .Some(pol) {
             provide { http.tls.Pooled(e.sessions, .None) } { e.run_tcp_reactor(move pol, roots.clone()) }
         }
+    } else if me == 2 {
+        provide { http.tls.Live(.None) } { e.export_otel() }
     } else {
         e.work(me)
     }
@@ -322,11 +329,19 @@ priv fn test_base() -> str needs { std.sys.Env } {
     ""
 }
 
-pub fn run(link_fd: i32, raw_rules: Vec<str>, ai_token: str) -> u8 needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.TlsRoots, std.sys.Random, std.tasks.Tasks } {
+pub fn run(link_fd: i32, raw_rules: Vec<str>, ai_token: str, otel_auth: str) -> u8 needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.TlsRoots, std.sys.Random, std.tasks.Tasks } {
     let (identities, databases) = credentials(raw_rules) ?? return 1
     let email_endpoint = for rule in raw_rules {
         if rule.starts_with("mail:") { break rule[5..rule.len()].clone() }
     } else { "" }
+    let otel_endpoint = for rule in raw_rules {
+        if rule.starts_with("otel:") { break rule[5..rule.len()].clone() }
+    } else { "" }
+    let otel_headers: Vec<(str, str)> = [("content-type", "application/json")]
+    for header in otel_auth.split("\n") {
+        if header.is_empty() { continue }
+        otel_headers.push(otel_header(header) ?? return 1)
+    }
     let poller = (try std.sys.Poll.open()).ok() ?? return 1
     let waker = match (try poller.waker(std.sys.WAKE_TOKEN)) {
         .Ok(w) => move w,
@@ -348,6 +363,7 @@ pub fn run(link_fd: i32, raw_rules: Vec<str>, ai_token: str) -> u8 needs { std.s
     for _ in 0..MAX_UPLOADS { ready.push_linear(std.sync.Channel.new<()>(1)) }
     let e = Egress {
         identities, databases, email_endpoint, ai_endpoint, ai_token: ai_token.clone(), fed_test: test_base(),
+        otel_endpoint, otel_headers, otel_queue: std.sync.Mutex.new<OtelQueue>(OtelQueue {}), otel_ready: std.sync.Channel.new<()>(1),
         fed_cache: std.sync.Mutex.new<Map<str, oidc.Cached>>(Map.new<str, oidc.Cached>()),
         roots: roots.clone(), h2: std.sync.Mutex.new<Vec<H2Session>>(Vec.new_linear<H2Session>()),
         sessions: http.tls.Sessions.new(),
@@ -370,7 +386,7 @@ pub fn run(link_fd: i32, raw_rules: Vec<str>, ai_token: str) -> u8 needs { std.s
         },
     }
     // Only for the compiler: `read_link` has ended the process.
-    let Egress { link, sending, identities: _, roots: _, h2, sessions, pool, databases: _, email_endpoint: _, ai_endpoint: _, ai_token: _, rules: _, connect_rules: _, jobs, uploads, ready, serving, notes, tcp_cmds, tcp_waker, tcp_poller, tcp_tx, tcp_rx, fed_cache, fed_test: _ } = move e
+    let Egress { link, sending, identities: _, roots: _, h2, sessions, pool, databases: _, email_endpoint: _, ai_endpoint: _, ai_token: _, otel_endpoint: _, otel_headers: _, otel_queue, otel_ready, rules: _, connect_rules: _, jobs, uploads, ready, serving, notes, tcp_cmds, tcp_waker, tcp_poller, tcp_tx, tcp_rx, fed_cache, fed_test: _ } = move e
     Vec.drain_with(std.sync.Mutex.into_inner(move h2)) { move s =>
         let H2Session { tls, .. } = move s
         if move tls is .Some(t) { t.close() }
@@ -380,6 +396,8 @@ pub fn run(link_fd: i32, raw_rules: Vec<str>, ai_token: str) -> u8 needs { std.s
         Vec.drain_with(move idle) { move c => c.connection.close() }
     }
     sessions.close()
+    let _ = std.sync.Mutex.into_inner(move otel_queue)
+    otel_ready.release()
     tcp_waker.release()
     let left_poller = std.sync.Mutex.into_inner(move tcp_poller)
     if move left_poller is .Some(p) { let _ = try std.sys.Poll.close(mut p) }

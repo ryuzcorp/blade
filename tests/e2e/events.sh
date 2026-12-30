@@ -99,3 +99,45 @@ check "jail of egress: neither the app nor its data" "$(ls "$egress/root" | grep
 fresh tests/fetch
 check "nothing is allowed unless it is asked for" "$(get alone)" "TypeError: Outbound fetch is disabled; start blade with --allow-fetch HOST"
 kill "$server"
+
+echo "# OpenTelemetry"
+mkdir -p "$work/otel"
+cp tests/otel/worker.js "$work/otel/worker.js"
+jq -n --arg collector "http://127.0.0.1:$((port + 11))" --arg outbound "http://localhost:$((port + 12))" '{
+  name:"otel-test",main:"worker.js",compatibility_date:"2026-12-23",compatibility_flags:["nodejs_compat"],
+  vars:{COLLECTOR:$collector,OUTBOUND:$outbound},observability:{enabled:true},
+  durable_objects:{bindings:[{name:"OBJECT",class_name:"Counter"}]},
+  migrations:[{tag:"v1",new_sqlite_classes:["Counter"]}],
+  services:[{binding:"SERVICE",service:"otel-test",entrypoint:"Service"}]
+}' >"$work/otel/wrangler.json"
+python3 tests/otel/collector.py "$((port + 11))" "$((port + 12))" "$work/otel.jsonl" &
+server=$!
+for _ in $(seq 100); do curl -s -o /dev/null "127.0.0.1:$((port + 11))" && break; sleep 0.05; done
+BLADE_OTEL_HEADERS='Authorization=Bearer otel-test==' fresh "$work/otel" --cells 1 --otel-endpoint "http://127.0.0.1:$((port + 11))" --allow-fetch localhost
+otel_answer=$(curl -sf -H 'traceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01' -H 'tracestate: vendor=value' "localhost:$port/run")
+check "collector authority does not grant Worker fetch access" "$(jq -r .blocked <<<"$otel_answer")" true
+check "outbound fetch carries the incoming trace ID and a new span" "$(jq -r '.traceparent | test("^00-4bf92f3577b34da6a3ce929d0e0e4736-[a-f0-9]{16}-01$")' <<<"$otel_answer")" true
+check "uncaught exception still answers" "$(curl -s -o /dev/null -w '%{http_code}' "localhost:$port/error")" 500
+python3 tests/otel/verify.py "$work/otel.jsonl" || failed=1
+stop
+
+# No fetch allowlist is needed for either signal.
+BLADE_OTEL_HEADERS='Authorization=Bearer otel-test==' start "$work/otel" --cells 1 --otel-endpoint "http://127.0.0.1:$((port + 11))"
+before=$(wc -l <"$work/otel.jsonl")
+get simple >/dev/null
+for _ in $(seq 100); do [[ $(wc -l <"$work/otel.jsonl") -gt $before ]] && break; sleep 0.05; done
+check "operator export works without allow-fetch" "$([[ $(wc -l <"$work/otel.jsonl") -gt $before ]] && echo yes)" yes
+stop
+jq '.observability.head_sampling_rate = 0' "$work/otel/wrangler.json" >"$work/zero.json"
+mv "$work/zero.json" "$work/otel/wrangler.json"
+before=$(wc -l <"$work/otel.jsonl")
+start "$work/otel" --cells 1 --otel-endpoint "http://127.0.0.1:$((port + 11))"
+get simple >/dev/null
+sleep 0.2
+check "zero head sampling suppresses both signals" "$(wc -l <"$work/otel.jsonl")" "$before"
+stop
+jq '.observability.head_sampling_rate = 1' "$work/otel/wrangler.json" >"$work/full.json"
+mv "$work/full.json" "$work/otel/wrangler.json"
+start "$work/otel" --cells 1 --otel-endpoint "http://127.0.0.1:$((port + 13))"
+check "unreachable collector does not block the response" "$(curl -sf --max-time 2 "localhost:$port/simple")" ok
+kill "$server"

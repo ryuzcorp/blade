@@ -23,33 +23,42 @@ priv struct Trace {
     truncated: bool = false
     failed: bool = false
     done: bool = false
+    otel: OtelContext = OtelContext {}
+    observations: config.Observability = config.Observability {}
+    trigger: str = "other"
+    children: Vec<OtelChild> = []
     /// Turns resumed by a timer, an answer, or a request or response body count towards this invocation.
     timers: Set<u64>
     calls: Set<u64>
     streams: Set<u64>
 }
 
-/// Only an incoming Worker request opens a trace. In particular neither an object nor a tail delivery does.
+/// Tail consumers trace Worker requests; OTel also traces requests to user objects. Tail delivery never opens a trace.
 pub fn Cell.trace_frame(mut c: Cell, at: u64, f: wire.Frame) -> u64 needs { std.sys.Clock } {
-    if c.vms[at].tails.is_empty() && (at >= c.app.programs.len() || c.app.programs[at].tail_consumers.is_empty()) { return 0 }
+    let owner = owner_of_class(c.app, c.vms[at].cls)
+    let observations = match owner { .Some(i) => c.app.programs[i].observability, .None => config.Observability {} }
+    let exporting = c.otel && (observations.traces || observations.logs)
+    if !exporting && c.vms[at].tails.is_empty() && (at >= c.app.programs.len() || c.app.programs[at].tail_consumers.is_empty()) { return 0 }
     let id = f.number("id") ?? 0
     let t = f.text("t") ?? ""
     if t == "req" {
         let kind = f.text("kind") ?? ""
         let method = f.text("method") ?? ""
         let triggered = kind == "event" && (method == "scheduled" || method == "queue")
-        if !triggered && kind != "http" && kind != "rpc" && kind != "queue" && kind != "scheduled" { return 0 }
-        if c.tracing >= MAX_TRACES { return 0 }
+        if !triggered && kind != "http" && kind != "rpc" && kind != "cap-rpc" && kind != "queue" && kind != "scheduled" { return 0 }
+        if c.tracing >= MAX_TRACES { if exporting { c.otel_dropped += 1 }; return 0 }
         let request = ""
         let event = "null"
         if kind == "http" {
             let headers = match f.head.get_view("headers") { .Some(v) => v.encode(), .None => "[]" }
             request = "{\"url\":${std.json.encode<str>(f.text("url") ?? "")},\"method\":${std.json.encode<str>(method)},\"headers\":${headers}}"
-        } else if kind == "rpc" {
+        } else if kind == "rpc" || kind == "cap-rpc" {
             event = "{\"rpcMethod\":${std.json.encode<str>(method)}}"
         }
         let trace = Trace {
             id, timestamp: wall_ms(), start_ns: std.sys.Clock.now(), entrypoint: f.text("entrypoint") ?? "", request, event,
+            otel: c.otel_context(f, observations), observations: if exporting { observations } else { config.Observability {} },
+            trigger: if kind == "http" { "http" } else if kind == "scheduled" || method == "scheduled" { "timer" } else if kind == "queue" || method == "queue" { "pubsub" } else { "other" },
             timers: Set.new<u64>(), calls: Set.new<u64>(), streams: Set.new<u64>(),
         }
         trace.receive(f.head)
@@ -59,6 +68,9 @@ pub fn Cell.trace_frame(mut c: Cell, at: u64, f: wire.Frame) -> u64 needs { std.
     }
     for trace in mut c.vms[at].traces {
         if t == "res" && trace.calls.remove(id) {
+            for child in mut trace.children {
+                if child.id == id { child.end_ns = std.sys.Clock.wall().ns; child.status = f.number("status"); child.failed = f.head.get_view("error").is_some() }
+            }
             trace.receive(f.head)
             return trace.id
         }
@@ -107,7 +119,7 @@ priv fn Trace.record(mut trace: Trace, head: std.json.Value, payload: [u8]) {
 }
 
 /// Read telemetry even from a turn whose other posts must be discarded.
-pub fn Vm.capture(mut vm: Vm, cause: u64, spent: u64, posted: [Posted]) {
+pub fn Vm.capture(mut vm: Vm, cause: u64, spent: u64, posted: [Posted]) needs { std.sys.Clock } {
     for trace in mut vm.traces {
         if trace.id == cause { trace.cpu_ns += spent }
         for what in posted {
@@ -119,7 +131,17 @@ pub fn Vm.capture(mut vm: Vm, cause: u64, spent: u64, posted: [Posted]) {
                     trace.status = head_number(head, "status")
                     if head.get_view("error") is .Some(_) { trace.failed = true }
                 }
-                if t == "req" && trace.id == cause && vm.calls.contains(own_number(id)) { trace.calls.insert(own_number(id)) }
+                if t == "req" && trace.id == cause && vm.calls.contains(own_number(id)) {
+                    trace.calls.insert(own_number(id))
+                    if trace.observations.traces && trace.otel.sampled {
+                        let bytes = head_text(head, "method").len() + head_text(head, "url").len() + 256
+                        if trace.children.len() < 64 && trace.bytes + bytes <= MAX_TRACE_BYTES && parse_traceparent(head_text(head, "traceparent")) is .Some(ctx) {
+                            trace.bytes += bytes
+                            trace.children.push(OtelChild { id: own_number(id), span: ctx.parent, start_ns: std.sys.Clock.wall().ns,
+                                method: head_text(head, "method"), url: head_text(head, "url"), kind: head_text(head, "kind") })
+                        } else if trace.children.len() >= 64 || trace.bytes + bytes > MAX_TRACE_BYTES { trace.truncated = true }
+                    }
+                }
                 if t == "cancel" { trace.streams.remove(head_number(head, "sid") ?? 0) }
             } else if what is .Timer { id, delay_ms } {
                 if delay_ms is .None { trace.timers.remove(id) }
@@ -156,6 +178,7 @@ pub fn Cell.report_traces(mut c: Cell, at: u64, cause: u64, out: bless.OutcomeDa
             let k = out.error.kind
             if k == 5 || k == 10 || k == 11 { "exceededMemory" } else { "exceededCpu" }
         } else if dead || !trace.done { "canceled" } else if trace.failed { "exception" } else { "ok" }
+        c.export_trace(at, trace, outcome)
         if c.tailing.len() >= MAX_TAIL_CALLS { continue }
         let configured = at < c.app.programs.len()
         let item = trace.item(if configured { c.app.programs[at].name } else { c.vms[at].name() }, outcome)

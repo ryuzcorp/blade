@@ -14,6 +14,18 @@ priv fn binding(type_name: str, value: str) -> str { "{\"bindings\":[{\"type\":\
 
 priv const EMPTY: str = "{\"bindings\":[]}"
 
+test "observability validates known fields and preserves deployment options" {
+    let cfg = read(std.json.Value.parse(r#"{"observability":{"enabled":true,"head_sampling_rate":0.25,"destinations":["collector"],"logs":{"invocation_logs":false,"persist":true},"traces":{"enabled":false}}}"#)?)?
+    assert cfg.observability.logs && !cfg.observability.traces
+    assert cfg.observability.log_rate == 0.25 && !cfg.observability.invocation_logs
+    for bad in ["null", "false", "[]", r#"{"enabled":"true"}"#, r#"{"head_sampling_rate":-0.1}"#,
+        r#"{"head_sampling_rate":1.1}"#, r#"{"logs":{"head_sampling_rate":"1"}}"#, r#"{"traces":true}"#,
+        r#"{"logs":{"invocation_logs":1}}"#] {
+        assert reading("{\"observability\":${bad}}").contains("observability")
+    }
+    assert reading(r#"{"observability":{"enabled":true,"head_sampling_rate":0}}"#) == EMPTY
+}
+
 test "comments and last commas go, strings stay" {
     assert plain("{ // one\n\"a\": /* two\n * lines */ [1, 2, /* , */ ], }") == "{ \n\"a\":  [1, 2   ]  }"
     let text = "{\"a\": \"// \\\" /* ,}\", \"b\\\\\": \",]\"}"

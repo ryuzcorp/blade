@@ -42,6 +42,8 @@ pub struct Options {
     /// Where programs may open sockets, each a host and a port.
     connect_allowed: Vec<str>
     email_endpoint: str = ""
+    otel_endpoint: str = ""
+    otel_headers: Vec<str> = []
     mtls: Vec<ClientCertificate> = []
     hyperdrive: Map<str, str> = Map.new<str, str>()
     catalog: str = "{}"
@@ -157,7 +159,7 @@ priv fn front_jail(o: Options) -> Jailed {
     if nodes { binds.push("--share-net") }
     let args: Vec<str> = [
         "${o.cells}",
-        if o.allowed.is_empty() && o.email_endpoint.is_empty() { "no-fetch" } else { "fetch" },
+        if o.allowed.is_empty() && o.email_endpoint.is_empty() && o.otel_endpoint.is_empty() { "no-fetch" } else { "fetch" },
         if o.connect_allowed.is_empty() && o.hyperdrive.is_empty() { "no-connect" } else { "connect" },
         if nodes { "replicated" } else { "local" }, "${o.ceilings.cpu_ms}",
         if o.ai_endpoint.is_empty() { "no-ai" } else { "ai" },
@@ -194,7 +196,7 @@ priv fn cell_jail(o: Options, shard: u64, checking: bool) -> Jailed {
     // memory-only, so no bind and no identity cross into it.
     if !checking { binds.append_move(["--bind", "${o.data}/oidc", "/oidc"]) }
     if checking { args[1] = "" }
-    Jailed { role: .Cell, memory: CELL_MEMORY_BYTES, max_file: o.max_object_bytes + FILE_MARGIN_BYTES, binds, args, env: ["BLADE_BINDINGS=${o.bindings}", "BLADE_HYPERDRIVE=${o.catalog}", "BLADE_OIDC_ACCOUNT_ID=${o.oidc_account}", "BLADE_OIDC_ISSUER=${o.oidc_issuer}"] }
+    Jailed { role: .Cell, memory: CELL_MEMORY_BYTES, max_file: o.max_object_bytes + FILE_MARGIN_BYTES, binds, args, env: ["BLADE_BINDINGS=${o.bindings}", "BLADE_OTEL=${!o.otel_endpoint.is_empty()}", "BLADE_HYPERDRIVE=${o.catalog}", "BLADE_OIDC_ACCOUNT_ID=${o.oidc_account}", "BLADE_OIDC_ISSUER=${o.oidc_issuer}"] }
 }
 
 /// Before changing data, check the actual exports, including re-exports and top-level await.
@@ -232,9 +234,11 @@ priv fn egress_jail(o: Options) -> Jailed needs { std.sys.Env } {
     if o.ca_file is .Some(ca) { binds.append_move(["--ro-bind", ca.clone(), "/etc/blade-ca.pem"]) }
     let args: Vec<str> = []
     if !o.email_endpoint.is_empty() { args.push("mail:${o.email_endpoint}") }
+    if !o.otel_endpoint.is_empty() { args.push("otel:${o.otel_endpoint}") }
     for r in o.allowed { args.push("fetch:${r}") }
     for r in o.connect_allowed { args.push("connect:${r}") }
     let env: Vec<str> = []
+    env.push("BLADE_OTEL_HEADERS=${std.text.join(o.otel_headers, "\n")}")
     if !o.ai_endpoint.is_empty() {
         args.push("ai:${o.ai_endpoint}")
         if std.sys.Env.var("BLADE_AI_TOKEN") is .Some(token) { env.push("AI_BEARER=${token}") }
