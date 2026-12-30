@@ -53,6 +53,7 @@ const _reportError = {
     Object.defineProperty(event, "error", { value: error, enumerable: true, configurable: true });
     Object.defineProperties(event, {
       target: { value: _globalThis }, currentTarget: { get: () => event.eventPhase ? _globalThis : null },
+      isTrusted: { value: true },
     });
     if (_globalEvents.dispatchEvent(event)) console.error(message);
   },

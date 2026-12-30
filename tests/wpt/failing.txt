@@ -1292,3 +1292,15 @@ webidl/ecmascript-binding/no-regexp-special-casing.any.js	Conversion to a sequen
 webidl/idlharness.any.js	idl_test setup
 webmessaging/message-channels/close.any.js	close() detaches a MessagePort (but not the one its entangled with)
 websockets/Send-before-open.any.js?default	Send data on a WebSocket before connection is opened - INVALID_STATE_ERR is returned
+fetch/api/headers/headers-errors.any.js	Check headers append with an invalid name [object Object]
+fetch/api/headers/headers-errors.any.js	Check headers append with an invalid name invalidĀ
+fetch/api/headers/headers-errors.any.js	Check headers append with an invalid value invalidĀ
+fetch/api/headers/headers-errors.any.js	Check headers delete with an invalid name invalidĀ
+fetch/api/headers/headers-errors.any.js	Check headers get with an invalid name invalidĀ
+fetch/api/headers/headers-errors.any.js	Check headers has with an invalid name invalidĀ
+fetch/api/headers/headers-errors.any.js	Check headers set with an invalid name invalidĀ
+fetch/api/headers/headers-errors.any.js	Check headers set with an invalid value invalidĀ
+fetch/api/headers/headers-errors.any.js	Create headers giving bad header name as init argument
+fetch/api/headers/headers-errors.any.js	Create headers giving bad header value as init argument
+fetch/api/headers/headers-record.any.js	Correct operation ordering with two properties one of which has an invalid name
+fetch/api/headers/headers-record.any.js	Correct operation ordering with two properties one of which has an invalid value

@@ -149,22 +149,19 @@ const _defineLazily = (names: string[], load: () => Record<string, unknown>): vo
 };
 
 // The globals that `nodejs_compat` adds.
-const _defineNodeGlobals = (require: ModuleRequire, nodeDate: string): void => {
-  if (!nodeDate) return;
-  _defineGlobals({ global: _globalThis });
-  _defineLazily(["Buffer"], () => require("node:buffer") as Record<string, unknown>);
-  _defineLazily(["process"], () => ({ process: (require("node:process") as NodeProcessModule).default }));
-  const timers = ["setImmediate", "clearImmediate"];
-  if (nodeDate >= "2026-02-10") timers.push("setTimeout", "setInterval", "clearTimeout", "clearInterval");
-  else {
-    // Keep the legacy function descriptors while sharing cancellation with
-    // node:timers, whose handles may also reach a global clear function.
-    const clear = (name: "clearTimeout" | "clearInterval", native: typeof clearTimeout) => new Proxy(native, {
-      apply(_target, _receiver, args) { return (require("node:timers") as NodeTimersModule)[name](args[0]); },
-    });
-    _defineGlobals({ clearTimeout: clear("clearTimeout", clearTimeout), clearInterval: clear("clearInterval", clearInterval) });
+const _defineNodeGlobals = (require: ModuleRequire, node: boolean, modernTimers: boolean): void => {
+  if (node) {
+    _defineGlobals({ global: _globalThis });
+    _defineLazily(["Buffer"], () => require("node:buffer") as Record<string, unknown>);
+    _defineLazily(["process"], () => ({ process: (require("node:process") as NodeProcessModule).default }));
+    _defineLazily(["setImmediate", "clearImmediate"], () => require("node:timers") as Record<string, unknown>);
   }
-  _defineLazily(timers, () => require("node:timers") as Record<string, unknown>);
+  // The timers flag is independent of node:compat. Modern timers are Timeout
+  // objects; without them the VM's numeric timers stay, as on workerd.
+  if (modernTimers) {
+    _defineLazily(["setTimeout", "setInterval", "clearTimeout", "clearInterval"],
+      () => require("node:timers") as Record<string, unknown>);
+  }
 };
 
 const _start = (modules: ModuleTable, main: string, config: AppConfig, to: string, classes: string[], subrequests: number, rules: AssetRules | null, workflows: WorkflowDefinition[], tracing: boolean, aiRest: boolean, emailWebhook = false, version = "", timestamp = 0): typeof _exports | Promise<typeof _exports> => {
@@ -239,7 +236,7 @@ const _start = (modules: ModuleTable, main: string, config: AppConfig, to: strin
   if (!_compatDate) _env = _importedEnv;
   const registry = _moduleRegistry(modules, main, config);
   _defineIntl();
-  _defineNodeGlobals(registry.node, config.node && (_ownApp() || !config.legacyNode) ? config.node.date ?? "" : "");
+  _defineNodeGlobals(registry.node, !!config.node && (_ownApp() || !config.legacyNode), !!_compatibilityFlags.enable_nodejs_global_timers);
   const root = main ? registry.main() : null;
   _app = root?.namespace ?? {};
   const ready = (): typeof _exports => {

@@ -18,13 +18,14 @@ const _headerList = (headers: Headers): Map<string, string[]> => {
 };
 const _headerName = (value: unknown): string => {
   const name = `${value}`;
-  // Names are tokens of ASCII bytes: anything else (including non-Latin-1) fails like the engine's used to.
-  if (/[^\x21-\x7e]/.test(name) || /[()<>@,;:\\"/\[\]?={}]/.test(name)) throw new TypeError("Invalid header name.");
+  // Names stay ASCII tokens; workerd accepts wider values and names where the
+  // standard wants ByteStrings, so only the separators fail here (probed live).
+  if (/[\x00-\x20\x7f()<>@,;:\\"/\[\]?={}]/.test(name)) throw new TypeError("Invalid header name.");
   return name.replace(/[A-Z]/g, (c) => c.toLowerCase());
 };
 const _headerValue = (value: unknown): string => {
   const text = `${value}`.replace(/^[\t\n\r ]+|[\t\n\r ]+$/g, "");
-  if (/[^\x00-\xff]/.test(text) || /[\0\r\n]/.test(text)) throw new TypeError("Invalid header value.");
+  if (/[\0\r\n]/.test(text)) throw new TypeError("Invalid header value.");
   return text;
 };
 const _headerPairs = (headers: Headers): [string, string][] => {
