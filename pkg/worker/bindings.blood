@@ -41,3 +41,17 @@ pub fn Queue.send_later(q: Queue, move body: Value, delay: std.time.Duration) ne
 pub fn Queue.send_batch(q: Queue, bodies: [Value]) needs { Host } fails { Error } {
     let _ = q.object.wait("sendBatch", [Value.list([Value.map([Field { name: "body", value: b.clone() }]) for b in bodies])])?
 }
+
+/// An OIDC identity token binding (`oidc_tokens`).
+@derive(Copy)
+pub struct OidcToken { priv object: Object }
+
+pub fn oidc(name: str) -> OidcToken needs { Host } fails { Error } { OidcToken { object: binding(name)? } }
+
+/// Mints a signed JWT for the audience and algorithm declared by the binding.
+pub fn OidcToken.get_token(o: OidcToken) -> str needs { Host } fails { Error } {
+    o.object.wait("getToken", [])?.as_text() ?? fail failure("getToken gave no token")
+}
+
+/// A federated credential binding (`federated_credentials`), whose `fetch` exchanges and signs requests host-side.
+pub fn federated(name: str) -> Peer needs { Host } fails { Error } { Peer { object: binding(name)? } }

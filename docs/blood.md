@@ -83,7 +83,7 @@ alarm and WebSockets.
   so what a handler keeps outside of an object is not shared by all requests.
 - **Handlers of `w`:** `fetch`, `scheduled`, `queue`, `email` and `object`. Those of an object: `fetch`, `message`, `closed` and
   `alarm`.
-- **Bindings** go by their names: `worker.kv`, `bucket`, `d1`, `queue`, `objects`, `service`, `text`, `within_limit`,
+- **Bindings** go by their names: `worker.kv`, `bucket`, `d1`, `queue`, `objects`, `service`, `artifacts`, `oidc`, `federated`, `text`, `within_limit`,
   `write_point` and `run_model`. For anything else, `worker.binding(name)?.wait(method, args)` calls a method of the host's
   object.
 - **Failures** of the host are a `worker.Error`. A handler that returns one answers with status 500, and the log has the
