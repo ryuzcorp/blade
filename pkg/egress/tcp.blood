@@ -33,6 +33,7 @@ pub struct TcpOpen {
     pub allow_half_open: bool
     drive: str = ""
     password: str = ""
+    pub certificate: str = ""
 }
 
 /// What the reactor is told. A WebSocket comes with the bytes that ask for the upgrade.
@@ -64,7 +65,9 @@ pub fn TcpOpen.parse(f: wire.Frame, id: u64) -> Result<TcpOpen, str> {
         .Some(v) => v.as_bool() ?? false,
         .None => false,
     }
-    .Ok(TcpOpen { id, tx_sid, host, port: port_n.to_u16(), secure, allow_half_open })
+    let certificate = f.text("certificateId") ?? ""
+    if !certificate.is_empty() && secure is .Off { return .Err("mTLS requires secureTransport on or starttls") }
+    .Ok(TcpOpen { id, tx_sid, host, port: port_n.to_u16(), secure, allow_half_open, certificate })
 }
 
 priv fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
@@ -95,14 +98,14 @@ priv fn tls_error_text(err: keyless.Error) -> str {
     }
 }
 
-priv fn make_tls_handshake(server_host: str, move roots: keyless.TrustStore, move fd: std.os.Fd, timeout_ms: u64) -> Result<keyless.io.Handshake, (std.os.Fd, str)> needs { std.sys.Clock, std.sys.Net, std.sys.Random } {
+priv fn make_tls_handshake(server_host: str, move roots: keyless.TrustStore, move fd: std.os.Fd, timeout_ms: u64, identity: Option<keyless.ClientIdentity>) -> Result<keyless.io.Handshake, (std.os.Fd, str)> needs { std.sys.Clock, std.sys.Net, std.sys.Random } {
     let parsed_name = match (try keyless.ServerName.parse(server_host)) {
         .Ok(n) => n,
         .Err(_) => return .Err((move fd, "invalid TLS server hostname")),
     }
     let .Some(seed) = draw_seed() else { return .Err((move fd, "random source unavailable")) }
     let cfg = keyless.ClientConfig { server_name: parsed_name, roots, alpn: [], sig_schemes: [] }
-    let hs = keyless.io.Handshake.client(move cfg, move fd, seed, std.sys.Clock.wall(), now_ms(), timeout_ms)
+    let hs = keyless.io.Handshake.authenticated(move cfg, move fd, seed, std.sys.Clock.wall(), now_ms(), timeout_ms, identity)
     clear_seed(mut seed)
     .Ok(hs)
 }
@@ -124,6 +127,7 @@ pub struct TcpConn {
     tx_sid: u64
     rx_sid: u64
     host: str
+    certificate: str
     secure: SecureMode
     allow_half_open: bool
     /// Whether `res` has already been sent for `id`.
@@ -460,7 +464,7 @@ priv fn Reactor.on_tcp_connected(mut r: Reactor, e: Egress, idx: u64, move fd: s
         return
     }
     if r.conns[idx].secure is .On {
-        match move make_tls_handshake(r.conns[idx].host, r.roots.clone(), move fd, HANDSHAKE_TIMEOUT_MS) {
+        match move make_tls_handshake(r.conns[idx].host, r.roots.clone(), move fd, HANDSHAKE_TIMEOUT_MS, e.identities.lookup(r.conns[idx].certificate)) {
             .Ok(hs) => {
                 let old = std.mem.replace(mut r.conns[idx].state, .Handshaking { hs: move hs, deadline_ms: now_ms() + HANDSHAKE_TIMEOUT_MS, is_starttls: false })
                 close_state(move old)
@@ -538,7 +542,7 @@ priv fn Reactor.begin_starttls(mut r: Reactor, e: Egress, idx: u64) needs { std.
         other => { close_state(move other); return },
     }
     let sni = if server_name.is_empty() { r.conns[idx].host.clone() } else { server_name }
-    match move make_tls_handshake(sni, r.roots.clone(), move fd, HANDSHAKE_TIMEOUT_MS) {
+    match move make_tls_handshake(sni, r.roots.clone(), move fd, HANDSHAKE_TIMEOUT_MS, e.identities.lookup(r.conns[idx].certificate)) {
         .Ok(hs) => {
             let old = std.mem.replace(mut r.conns[idx].state, .Handshaking { hs: move hs, deadline_ms: now_ms() + HANDSHAKE_TIMEOUT_MS, is_starttls: true })
             close_state(move old)
@@ -790,7 +794,7 @@ priv fn Reactor.handle_cmd(mut r: Reactor, e: Egress, move cmd: TcpCmd) needs { 
                 r.by_rx.insert(req.id, token)
             }
             r.conns.push(TcpConn {
-                pg, database: !req.drive.is_empty(), token, id: req.id, tx_sid: req.tx_sid, rx_sid: req.id, host: req.host.clone(), secure: req.secure,
+                pg, database: !req.drive.is_empty(), token, id: req.id, tx_sid: req.tx_sid, rx_sid: req.id, host: req.host.clone(), certificate: req.certificate.clone(), secure: req.secure,
                 allow_half_open: req.allow_half_open, opened: false, tx_buf: hello, tx_at: 0,
                 post_tx: std.bytes.Bytes.new(), tls_uncredited: 0, starttls_name: .None, upgraded: false,
                 tx_ended: false, tx_shutdown: false, tx_cancelled: false, rx_pending: std.bytes.Bytes.new(),

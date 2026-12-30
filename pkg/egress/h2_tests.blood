@@ -1,0 +1,38 @@
+namespace egress
+
+test "HTTP2 session identity includes host port certificate and address policy" {
+    let anonymous = H2Origin { host: "example.test", port: 443, certificate: "", named: false }
+    assert anonymous == H2Origin { host: "example.test", port: 443, certificate: "", named: false }
+    assert anonymous != H2Origin { host: "example.test", port: 443, certificate: "client", named: false }
+    assert anonymous != H2Origin { host: "other.test", port: 443, certificate: "", named: false }
+    assert anonymous != H2Origin { host: "example.test", port: 8443, certificate: "", named: false }
+    assert anonymous != H2Origin { host: "example.test", port: 443, certificate: "", named: true }
+}
+
+test "HTTP2 headers preserve octets and exclude connection framing" {
+    let r = http.ClientRequest.new(.Post, "https://example.test:8443/path?q=1")
+    r.headers.append("connection", "keep-alive")?
+    r.headers.append("transfer-encoding", "chunked")?
+    r.headers.append_bytes("x-byte", [255])?
+    let fields = h2_fields(r, .Some(19))?
+    assert fields.any(|f: http.H2Field| -> bool { f.name == b":authority" && f.value == b"example.test:8443" })
+    assert fields.any(|f: http.H2Field| -> bool { f.name == b":path" && f.value == b"/path?q=1" })
+    assert fields.any(|f: http.H2Field| -> bool { f.name == b"content-length" && f.value == b"19" })
+    assert fields.any(|f: http.H2Field| -> bool { f.name == b"x-byte" && f.value == [255] })
+    assert !fields.any(|f: http.H2Field| -> bool { f.name == b"connection" || f.name == b"transfer-encoding" })
+}
+
+test "GOAWAY retries only unprocessed streams before response delivery" {
+    let exchanges: Vec<H2Exchange> = [H2Exchange { id: 1 }, H2Exchange { id: 3 }, H2Exchange { id: 5, status: 200 }]
+    h2_event(mut exchanges, http.H2StreamEvent.GoAway { last: 1, code: 0 })
+    assert !exchanges[0].retry
+    assert exchanges[1].retry
+    assert !exchanges[2].retry
+}
+
+test "HTTP2 reset after headers fails the response instead of replaying" {
+    let exchanges: Vec<H2Exchange> = [H2Exchange { id: 1, status: 200 }]
+    h2_event(mut exchanges, http.H2StreamEvent.Reset { stream: 1, code: 7 })
+    assert !exchanges[0].retry
+    assert exchanges[0].error.is_some()
+}

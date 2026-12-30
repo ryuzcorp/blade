@@ -50,10 +50,12 @@ order: 2
   content type and drops the old content length. [Parser limits](architecture.md#htmlrewriter) bound unfinished markup.
 - **HTTP** supports streamed uploads to the network, services and Durable Objects. A buffer, a
   `FixedLengthStream` or a stream with `expectedLength` supplies the length. Other streams use chunked
-  encoding even if the caller sets `Content-Length`. HTTP header values map each byte to the same code
+  encoding on HTTP/1.1 even if the caller sets `Content-Length`. HTTPS negotiates HTTP/2 and multiplexes
+  requests per host, port and client certificate. HTTP header values map each byte to the same code
   point in the range U+0000 to U+00FF. BLADE rejects line breaks and NUL in field values.
-- **Client certificates** support HTTPS `fetch` with TLS 1.3, the host allowlist and same-origin redirects.
-  The binding has no TCP or WebSocket client authentication.
+- **Client certificates** support HTTPS `fetch`, including WebSocket upgrades, with TLS 1.3, the host
+  allowlist and same-origin redirects. `env.CERT.connect(address, { secureTransport: "on" })`
+  authenticates TCP sockets under `--allow-connect`. Use `"starttls"` to authenticate when `socket.startTls()` upgrades the connection.
 - **Email Workers** support `cloudflare:email`, raw `EmailMessage` sends, local or service events,
   rejection, forwarding, replies and an optional outbound webhook. Messages are limited to 8 MiB
   with a header section within 64 KiB. SMTP and structured message builders are unavailable.

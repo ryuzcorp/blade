@@ -55,6 +55,10 @@ const _makeServiceStub = (to: string, entrypoint: string, props?: unknown) => {
 };
 
 const _mtlsFetcher = (certificateId: string) => ({
+  connect(address: string | SocketAddressInput, options?: SocketOptionsInput): Socket {
+    if (_outbound !== undefined) throw _outboundDenied();
+    return _dial(address, options, undefined, certificateId);
+  },
   async fetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
     const request = _fetchRequest(input, init);
     if (!request.url.startsWith("https://")) throw new TypeError("mTLS requires HTTPS");

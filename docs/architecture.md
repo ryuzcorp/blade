@@ -541,11 +541,22 @@ a transaction, with an answer due or partway through a message drops the socket.
 `DISCARD ALL` succeeds and the backend reports idle may another client use it. The reactor keeps
 up to four idle connections per ID, 32 in all, for 30 seconds.
 
+HTTPS offers ALPN `h2` and `http/1.1`. `pkg/egress/h2.blood` shares HTTP/2 sessions only within the
+same host, port, certificate ID and private-address policy. Anonymous requests have a separate identity. A dialing reservation
+keeps concurrent requests on one TLS connection. Workers drive the nonblocking connection under a short
+pool lock, respect the peer's stream limit, and return stream window capacity as response chunks are read.
+Uploads and decoded responses retain the existing wire credits. GOAWAY retries only streams above the
+peer's last processed ID, before any response reaches the caller, with at most two retries and 8 MiB of upload replay.
+Plain HTTP and servers that select HTTP/1.1 use the existing HTTP/1.1 client.
+For HTTPS fallback, the ALPN connection closes before that client reconnects. The HTTP/1.1 result is cached for up to 60 seconds.
+
 For `mtls_certificates`, keeper checks both canonical paths and opened inodes and validates the
 client chain, key and clientAuth usage. A dedicated Unix socket delivers the PEM bytes to egress
 at startup and closes. Neither front nor a cell inherits that socket. A cell checks the certificate
-ID against the owning Worker's grant on each request. Egress selects the identity for that fetch
-alone, refuses cleartext and cross-origin redirects and still verifies the remote server.
+ID against the owning Worker's grant on each request. Egress selects that identity for HTTPS fetch,
+WebSocket upgrades and binding TCP sockets. The socket reactor retains it through STARTTLS.
+Certificate bindings refuse cleartext fetches, cross-origin redirects and TCP connections with TLS disabled.
+TCP sockets still require `--allow-connect`.
 After verifying the server Finished, the TLS client answers CertificateRequest with its chain and
 a CertificateVerify signature using the TLS 1.3 client context and a mutually supported scheme.
 

@@ -106,3 +106,36 @@ check "limits reset with the process" "$(get RL)" '{"success":true}'
 check "webhook send" "$(get webhook)" sent
 check "webhook path and body" "$(cat "$work/received")" "/mail/ai/run/:out@example.org:in@example.org:body"
 check "stable version after restart" "$(get version)" "$version"
+
+echo "# outbound HTTP/2 and mTLS sockets"
+crash
+kill "$server"
+peer=$((port + 5))
+node tests/bindings/transport.mjs "$work" "$peer" >"$work/transport-log" 2>&1 &
+server=$!
+for _ in $(seq 100); do [[ -e "$work/transport-ready" ]] && break; sleep 0.05; done
+SSL_CERT_FILE="$work/ca.pem" fresh "$app" --service "$service" --cells 3 --allow-fetch 127.0.0.1 \
+    --allow-connect "127.0.0.1:$((peer + 2))" --allow-connect "127.0.0.1:$((peer + 3))" \
+    --mtls-cert "client=$work/client.pem,$work/client.key"
+check "H2 multiplexes twelve streams in one TLS handshake with peer limit four" "$(get "h2-burst?port=$peer")" "1:1:4:25:true"
+check "H2 isolates anonymous and certificate sessions" "$(get "h2-isolation?port=$peer")" "none:blade-client:true"
+check "anonymous fetch cannot reuse an authenticated H2 session" "$(get "h2-auth-first?port=$((peer + 4))")" "none:blade-client:true"
+check "H2 decodes compressed streaming bodies" "$(get "h2-large?port=$peer")" "1048576:true"
+check "H2 response flow control" "$(get "h2-stream?port=$peer")" "2097152:true"
+for route in h2-upload h2-replay; do
+    check "$route" "$(get "$route?port=$peer")" "1048576"
+done
+check "GOAWAY replays an unprocessed upload and drains an accepted stream once" "$(get "h2-goaway?port=$peer")" "1048576:1"
+for route in h2-denied h2-cert-redirect; do
+    result=$(get "$route?port=$peer")
+    check "$route" "${result%% *}" error
+done
+check "mTLS WebSocket" "$(get "mtls-ws?port=$((peer + 1))")" "blade-client"
+check "mTLS TCP" "$(get "mtls-tcp?port=$((peer + 2))")" "blade-client:hello"
+check "mTLS STARTTLS" "$(get "mtls-starttls?port=$((peer + 3))")" "blade-client:hello"
+for pair in "anonymous-ws:$((peer + 1))" "anonymous-tcp:$((peer + 2))" "mtls-off:$((peer + 2))" "mtls-tcp-denied:$((peer + 1))" "mtls-tcp-missing:$((peer + 2))"; do
+    result=$(get "${pair%:*}?port=${pair##*:}")
+    check "reject $pair" "${result%% *}" error
+done
+SSL_CERT_FILE="$work/ca.pem" fresh "$app" --service "$service" --allow-fetch 127.0.0.1 --allow-fetch localhost
+check "H2 isolates hosts and ports" "$(get "h2-host?port=$peer")" 3

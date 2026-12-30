@@ -24,6 +24,38 @@ pub struct Fetch {
 /// Why a request got no response, for the program to read.
 pub struct FetchFailed { why: str }
 
+pub enum FetchStream { Http1(http.HttpStream), Http2(H2Response) }
+
+pub fn FetchStream.status(s: FetchStream) -> u16 {
+    match s { .Http1(stream) => stream.status(), .Http2(response) => response.status }
+}
+
+pub fn FetchStream.headers(s: FetchStream) -> http.ClientHeaders {
+    match s { .Http1(stream) => stream.headers(), .Http2(response) => response.headers.clone() }
+}
+
+pub fn FetchStream.header(s: FetchStream, name: str) -> Option<str> { s.headers().get(name) }
+
+pub fn Egress.close_fetch(e: Egress, move s: FetchStream) needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    match move s { .Http1(stream) => stream.close(), .Http2(response) => e.h2_cancel(response.handle) }
+}
+
+priv fn Egress.next_chunk(e: Egress, mut s: FetchStream) -> Option<Vec<u8>> from {}
+    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FetchFailed } {
+    match move s {
+        .Http1(stream) => {
+            let result = try stream.next_chunk()
+            s = .Http1(move stream)
+            try { result? } catch { err => fail failure(err) }
+        },
+        .Http2(response) => {
+            let result = try e.h2_chunk(response.handle)
+            s = .Http2(response)
+            result?
+        },
+    }
+}
+
 priv fn request_headers(f: wire.Frame) -> Option<Vec<(str, str)>> {
     let headers: Vec<(str, str)> = []
     let list = f.head.get_view("headers")?
@@ -141,10 +173,10 @@ pub fn failure(e: http.ClientError) -> FetchFailed {
 }
 
 /// Sends the request, following redirects as `f` says. Returns the response and the URL it is from.
-pub fn Egress.open(e: Egress, f: Fetch) -> (http.HttpStream, str) from {} needs { http.Tls, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FetchFailed } {
+pub fn Egress.open(e: Egress, f: Fetch) -> (FetchStream, str) from {} needs { http.Tls, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { FetchFailed } {
     defer { e.stop_upload(f.upload) }
     let upload = f.upload
-    let replay = Replay { keep: f.redirect == "follow" }
+    let replay = Replay { keep: f.redirect == "follow" || f.url.starts_with("https://") }
     let url = f.url.clone()
     let method = parse_method(f.method) ?? fail FetchFailed { why: "the method ${f.method} is not supported" }
     // The HTTP client writes these itself, whatever it is given.
@@ -175,21 +207,23 @@ pub fn Egress.open(e: Egress, f: Fetch) -> (http.HttpStream, str) from {} needs 
         // The operator's AI endpoint may be private. A redirect fails, so no other host gets this.
         // The loopback test mode connects federated requests to a local
         // stub: no other fetch can be both federated and loopback.
-        let s = provide { PublicLookup(f.operator_endpoint || address_allowed(at.host, hosts) || (f.federated && is_loopback(at.host))) } {
+        let named = f.operator_endpoint || address_allowed(at.host, hosts) || (f.federated && is_loopback(at.host))
+        let h2 = e.h2_open(r, f.certificate, named, upload, f.length, if send_body { f.body.view_of() } else { f.body[0..0] }, mut replay)?
+        let s = if h2 is .Some(response) { FetchStream.Http2(response) } else { provide { PublicLookup(named) } {
             if upload is .Some(pipe) {
-                e.upload(pipe, move r, config, f.length, mut replay)?
+                FetchStream.Http1(e.upload(pipe, move r, config, f.length, mut replay)?)
             } else {
-                try { http.HttpStream.open(r, config)? } catch { err => fail failure(err) }
+                FetchStream.Http1(try { http.HttpStream.open(r, config)? } catch { err => fail failure(err) })
             }
-        }
+        } }
         let status = s.status()
         let location = s.header("location")
         if !f.federated && f.redirect == "error" && http.is_redirect(status) {
-            s.close()
+            e.close_fetch(move s)
             fail FetchFailed { why: "Received a redirect response with redirect mode set to \"error\"." }
         }
         if f.federated || f.redirect == "manual" || !http.is_redirect(status) || location is .None { return (move s, url) }
-        s.close()
+        e.close_fetch(move s)
         if f.redirect != "follow" { fail FetchFailed { why: "the response is a redirect" } }
         let to = try { http.resolve_location(at, location ?? "")? } catch { _ => fail FetchFailed { why: "the redirect goes nowhere" } }
         if http.redirects_to_get(status, method) {
@@ -208,17 +242,17 @@ pub fn Egress.open(e: Egress, f: Fetch) -> (http.HttpStream, str) from {} needs 
 }
 
 /// Makes the request and passes its response on. Worker `me` runs one at a time.
-pub fn Egress.fetch(e: Egress, f: Fetch, me: u64) needs { http.Tls, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+pub fn Egress.fetch(e: Egress, f: Fetch, me: u64) needs { http.Tls, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
     match move (try e.open(f)) {
         .Err(FetchFailed { why }) => e.refuse(f.id, why),
         .Ok((s, url)) => {
             e.respond(f, mut s, url, me)
-            s.close()
+            e.close_fetch(move s)
         },
     }
 }
 
-priv fn Egress.respond(e: Egress, f: Fetch, mut s: http.HttpStream, url: str, me: u64) needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+priv fn Egress.respond(e: Egress, f: Fetch, mut s: FetchStream, url: str, me: u64) needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let id = f.id
     let status = s.status()
     let headers: Vec<str> = []
@@ -273,13 +307,13 @@ priv fn Egress.send_pieces(e: Egress, id: u64, bytes: [u8], mut credit: u64, not
 }
 
 /// Sends the body as the program makes room for it, until it ends or is not wanted any more.
-pub fn Egress.stream_body(e: Egress, id: u64, mut s: http.HttpStream, move decoding: Option<Decoding>, notes: std.sync.Channel<Note>) needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+pub fn Egress.stream_body(e: Egress, id: u64, mut s: FetchStream, move decoding: Option<Decoding>, notes: std.sync.Channel<Note>) needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let credit = wire.STREAM_CREDIT
     let decoder = move decoding
     let out: Vec<u8> = []
     loop {
-        let chunk = match try { s.next_chunk()? } catch {
-            err => return e.send("{\"t\":\"end\",\"sid\":${id},\"error\":${std.json.encode<str>(failure(err).why)}}", []),
+        let chunk = match try { e.next_chunk(mut s)? } catch {
+            err => return e.send("{\"t\":\"end\",\"sid\":${id},\"error\":${std.json.encode<str>(err.why)}}", []),
         } {
             .Some(bytes) => bytes,
             .None => break,

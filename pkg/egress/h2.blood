@@ -1,0 +1,372 @@
+/// Shared HTTPS sessions. Workers hold the pool lock only for nonblocking protocol steps;
+/// dialing and waiting for an application or peer happen outside it.
+namespace egress
+
+@derive(Eq)
+pub struct H2Origin { host: str, port: u16, certificate: str, named: bool }
+
+@derive(Copy)
+priv enum H2State { Dialing, Http1, Ready, Closed }
+
+@derive(Copy)
+priv enum H2Opening { Open(u32), Wait, Retry, Invalid }
+
+priv struct H2Exchange {
+    id: u32
+    status: u16 = 0
+    headers: http.ClientHeaders = http.ClientHeaders.new()
+    chunks: std.VecDeque<Vec<u8>> = std.VecDeque.new<Vec<u8>>()
+    ended: bool = false
+    retry: bool = false
+    error: Option<str> = .None
+}
+
+priv struct H2Session {
+    origin: H2Origin
+    generation: u64
+    state: H2State = .Dialing
+    tls: Option<keyless.io.Stream> = .None
+    conn: http.H2Conn
+    out: std.bytes.Bytes
+    exchanges: Vec<H2Exchange> = []
+    touched: u64
+}
+
+@derive(Copy)
+pub struct H2Handle { session: u64, stream: u32 }
+
+pub struct H2Response { handle: H2Handle, status: u16, headers: http.ClientHeaders }
+
+priv fn H2Session.new(origin: H2Origin, now: u64) -> H2Session {
+    let out = std.bytes.Bytes.new()
+    let conn = http.H2Conn.open(.Client, http.H2Config {
+        mode: .Streaming, max_body: std.u64.MAX, max_streams: WORKERS.to_u32(), huffman: true,
+        initial_stream_window: wire.STREAM_CREDIT.to_u32(), connection_window: 1_048_576,
+        max_header_list: wire.MAX_HEAD / 2 - 1024, max_header_fields: 100,
+        max_send_body: std.u64.MAX, max_send_buffered: wire.STREAM_CREDIT * WORKERS,
+    }, mut out)
+    H2Session { origin: origin.clone(), generation: std.sync.next_unique_id(), conn, out, touched: now }
+}
+
+priv fn h2_find(exchanges: [H2Exchange], id: u32) -> Option<u64> {
+    for i in 0..exchanges.len() { if exchanges[i].id == id { return .Some(i) } }
+    .None
+}
+
+priv fn H2Session.find(s: H2Session, id: u32) -> Option<u64> { h2_find(s.exchanges, id) }
+
+priv fn H2Session.close(mut s: H2Session, why: str) needs { std.sys.Net } {
+    if move std.mem.replace(mut s.tls, .None) is .Some(tls) { tls.close() }
+    s.state = .Closed
+    for i in 0..s.exchanges.len() {
+        if !s.exchanges[i].ended && !s.exchanges[i].retry { s.exchanges[i].error = .Some(why.clone()) }
+    }
+}
+
+priv fn h2_event(mut exchanges: Vec<H2Exchange>, move event: http.H2StreamEvent) {
+    match move event {
+        .GoAway { last, .. } => {
+            for i in 0..exchanges.len() {
+                if exchanges[i].id > last && exchanges[i].status == 0 { exchanges[i].retry = true }
+            }
+        },
+        .Headers { stream, headers, end_stream } => {
+            let i = h2_find(exchanges, stream) ?? return
+            for field in headers {
+                let name = std.text.from_utf8_lossy(field.name)
+                if name == ":status" { exchanges[i].status = (std.num.parse_u64(std.text.from_utf8_lossy(field.value)) ?? 0).to_u16() }
+                else if !name.starts_with(":") {
+                    if (try exchanges[i].headers.append_bytes(name, field.value)).is_err() { exchanges[i].error = .Some("invalid HTTP header") }
+                }
+            }
+            exchanges[i].ended = end_stream
+        },
+        .Data { stream, bytes, end_stream } => {
+            let i = h2_find(exchanges, stream) ?? return
+            if !bytes.is_empty() { exchanges[i].chunks.push_back(move bytes) }
+            exchanges[i].ended = end_stream
+        },
+        .Trailers { stream, .. } => { if h2_find(exchanges, stream) is .Some(i) { exchanges[i].ended = true } },
+        .Reset { stream, code } => {
+            let i = h2_find(exchanges, stream) ?? return
+            if code == 7 && exchanges[i].status == 0 { exchanges[i].retry = true }
+            else if !exchanges[i].ended { exchanges[i].error = .Some("the HTTP/2 stream was reset") }
+        },
+        .Informational { .. } => (),
+    }
+}
+
+priv fn H2Session.drive(mut s: H2Session) needs { std.sys.Net, std.sys.Clock } {
+    let .Some(tls) = move std.mem.replace(mut s.tls, .None) else { return }
+    let broken = false
+    for _ in 0..32 {
+        if tls.wants_write() {
+            match tls.flush() { .Done => (), .Pending => break, .Failed { .. } => { broken = true; break } }
+        }
+        if s.out.is_empty() { break }
+        let n = std.num.min(s.out.len(), TLS_RECORD_MAX)
+        let (next, flow) = tls.write(s.out.view_of()[0..n])
+        tls = move next
+        match flow {
+            .Moved { n } => { s.out.consume(n); s.touched = now_ms() },
+            .Blocked => break,
+            _ => { broken = true; break },
+        }
+    }
+    for _ in 0..32 {
+        if broken { break }
+        let bytes = std.bytes.Bytes.new()
+        let (next, flow) = tls.read(mut bytes)
+        tls = move next
+        match flow {
+            .Blocked => break,
+            .Moved { .. } => {
+                s.touched = now_ms()
+                let at: u64 = 0
+                while at < bytes.len() {
+                    match move (try s.conn.receive_stream(bytes.view_of(), mut at, mut s.out)) {
+                        .Ok(.Some(event)) => h2_event(mut s.exchanges, move event),
+                        .Ok(.None) => break,
+                        .Err(err) => {
+                            if err.stream == 0 { broken = true; break }
+                            if s.find(err.stream) is .Some(i) { s.exchanges[i].error = .Some("the response is malformed") }
+                        },
+                    }
+                }
+            },
+            _ => { broken = true; break },
+        }
+    }
+    let old = std.mem.replace(mut s.tls, .Some(move tls))
+    if move old is .Some(t) { t.close() }
+    if broken || s.out.len() > wire.STREAM_CREDIT * WORKERS { s.close("the HTTP/2 connection broke") }
+}
+
+priv fn Egress.h2_dial(e: Egress, host: str, port: u16, named: bool, certificate: str) -> keyless.io.Stream from {}
+    needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { FetchFailed } {
+    let ips = try { resolve_ips(host, named)? } catch { _ => fail FetchFailed { why: "no public address for ${host}" } }
+    let deadline = now_ms() + CONNECT_TIMEOUT_MS
+    for ip in ips {
+        let now = now_ms()
+        if now >= deadline { break }
+        let .Some(addr) = (try std.sys.SocketAddr.parse_ip(ip, port)).ok() else { continue }
+        let left = deadline - now
+        let timeout = std.os.Timespec { sec: (left / 1000).to_i64(), nsec: ((left % 1000) * 1_000_000).to_i64() }
+        let .Ok(fd) = move (try std.sys.Net.connect(addr, .Some(timeout))) else { continue }
+        if (try std.sys.Net.set_nonblocking(fd, true)).is_err() { std.sys.Net.close_quiet(move fd); continue }
+        let .Some(name) = (try keyless.ServerName.parse(plain_host(host))).ok() else { std.sys.Net.close_quiet(move fd); break }
+        let .Some(seed) = draw_seed() else { std.sys.Net.close_quiet(move fd); break }
+        let cfg = keyless.ClientConfig { server_name: name, roots: e.roots.clone(), alpn: ["h2", "http/1.1"], sig_schemes: [] }
+        let hs = keyless.io.Handshake.authenticated(move cfg, move fd, seed, std.sys.Clock.wall(), now_ms(), HANDSHAKE_TIMEOUT_MS, e.identities.lookup(certificate))
+        clear_seed(mut seed)
+        loop {
+            match move (try hs.drive(now_ms())) {
+                .Ok(.Open { stream }) => return move stream,
+                .Ok(.Waiting { hs: next }) => { hs = move next; std.sys.Clock.sleep(std.time.nanos(1_000_000)) },
+                .Err(_) => fail FetchFailed { why: "the certificate or the TLS handshake failed" },
+            }
+        }
+    }
+    fail FetchFailed { why: "the connection was refused" }
+}
+
+/// A dialing reservation prevents a burst of concurrent fetches from opening duplicate TLS sessions.
+priv fn Egress.h2_session(e: Egress, origin: H2Origin, named: bool) -> Option<(u64, u64)>
+    needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { FetchFailed } {
+    let until = now_ms() + CONNECT_TIMEOUT_MS + HANDSHAKE_TIMEOUT_MS
+    loop {
+        let selected = e.h2.with(|mut pool: Vec<H2Session>| -> Option<(u64, bool)> {
+            let free: Option<u64> = .None
+            for i in 0..pool.len() {
+                if pool[i].exchanges.is_empty() && !(pool[i].state is .Dialing) && now_ms() > pool[i].touched + 60_000 { pool[i].close("idle") }
+                if pool[i].state is .Closed && pool[i].exchanges.is_empty() { free = .Some(i); continue }
+                if pool[i].origin == origin && !(pool[i].state is .Closed) && !pool[i].conn.draining() { return .Some((i, false)) }
+            }
+            let i = free ?? pool.len()
+            if i >= 128 { return .None }
+            if i < pool.len() {
+                let old = std.mem.replace(mut pool[i], H2Session.new(origin, now_ms()))
+                let H2Session { tls, .. } = move old
+                if move tls is .Some(t) { t.close() }
+            } else { pool.push(H2Session.new(origin, now_ms())) }
+            .Some((i, true))
+        }) ?? fail FetchFailed { why: "too many HTTPS sessions" }
+        let (slot, dial) = selected
+        if dial {
+            let opened = try e.h2_dial(origin.host, origin.port, named, origin.certificate)
+            let result = e.h2.with(|mut pool: Vec<H2Session>| -> Option<str> {
+                match move opened {
+                    .Ok(tls) => {
+                        if tls.alpn() == .Some("h2") { let old = std.mem.replace(mut pool[slot].tls, .Some(move tls)); if move old is .Some(t) { t.close() }; pool[slot].state = .Ready }
+                        else { tls.close(); pool[slot].state = .Http1 }
+                        .None
+                    },
+                    .Err(FetchFailed { why }) => { pool[slot].state = .Closed; .Some(why) },
+                }
+            })
+            if result is .Some(why) { fail FetchFailed { why: why.clone() } }
+        }
+        let (state, generation) = e.h2.with(|mut pool: Vec<H2Session>| -> (H2State, u64) { (pool[slot].state, pool[slot].generation) })
+        match state {
+            .Http1 => return .None,
+            .Ready => return .Some((slot, generation)),
+            .Closed => (),
+            .Dialing => (),
+        }
+        if now_ms() >= until { fail FetchFailed { why: "it took too long" } }
+        std.sys.Clock.sleep(std.time.nanos(1_000_000))
+    }
+}
+
+priv fn h2_fields(req: http.ClientRequest, length: Option<u64>) -> Vec<http.H2Field> fails { FetchFailed } {
+    let url = (try http.parse_url(req.url)).ok() ?? fail FetchFailed { why: "the URL is invalid" }
+    let authority = if url.port == 443 { url.host.clone() } else { "${url.host}:${url.port}" }
+    let fields = [http.H2Field.new(":method", http.method_name(req.method)), http.H2Field.new(":scheme", "https"),
+        http.H2Field.new(":authority", authority), http.H2Field.new(":path", url.target)]
+    for h in req.headers.entries() {
+        if !is_connection_header(h.name) && !std.text.eq_ignore_ascii_case(h.name, "host") && !std.text.eq_ignore_ascii_case(h.name, "content-length") {
+            fields.push(http.H2Field.new(std.text.lower(h.name), h.value.view_of()))
+        }
+    }
+    if !req.headers.contains("accept") { fields.push(http.H2Field.new("accept", "*/*")) }
+    if !req.headers.contains("user-agent") { fields.push(http.H2Field.new("user-agent", "blood")) }
+    if length is .Some(n) { fields.push(http.H2Field.new("content-length", "${n}")) }
+    fields
+}
+
+pub fn Egress.h2_cancel(e: Egress, h: H2Handle) needs { std.sys.Net, std.sys.Clock } {
+    e.h2.with(|mut pool: Vec<H2Session>| {
+        pool[h.session].conn.cancel(h.stream, mut pool[h.session].out)
+        if pool[h.session].find(h.stream) is .Some(i) { let _ = pool[h.session].exchanges.swap_remove(i) ?? return }
+        pool[h.session].drive()
+        if pool[h.session].conn.draining() && pool[h.session].exchanges.is_empty() { pool[h.session].close("drained") }
+    })
+}
+
+pub fn Egress.h2_chunk(e: Egress, h: H2Handle) -> Option<Vec<u8>> needs { std.sys.Net, std.sys.Clock } fails { FetchFailed } {
+    let until = now_ms() + 60_000
+    loop {
+        let result = e.h2.with(|mut pool: Vec<H2Session>| -> Result<Chunk, str> {
+            pool[h.session].drive()
+            let i = pool[h.session].find(h.stream) ?? return .Err("the HTTP/2 stream was closed")
+            if pool[h.session].exchanges[i].error is .Some(why) { return .Err(why.clone()) }
+            if pool[h.session].exchanges[i].chunks.pop_front() is .Some(bytes) {
+                if (try pool[h.session].conn.release_stream_capacity(h.stream, bytes.len(), mut pool[h.session].out)).is_err() {
+                    return .Err("the HTTP/2 receive window is invalid")
+                }
+                return .Ok(.Data(move bytes))
+            }
+            .Ok(if pool[h.session].exchanges[i].ended { .End } else { .Wait })
+        })
+        match move result {
+            .Err(why) => fail FetchFailed { why: why.clone() },
+            .Ok(.Data(bytes)) => return .Some(move bytes),
+            .Ok(.End) => return .None,
+            _ => (),
+        }
+        if now_ms() >= until { fail FetchFailed { why: "it took too long" } }
+        std.sys.Clock.sleep(std.time.nanos(1_000_000))
+    }
+}
+
+/// Returns None only when the server negotiated HTTP/1.1. GOAWAY retries are limited to
+/// streams the peer explicitly says it did not process, before any response is exposed.
+pub fn Egress.h2_open(e: Egress, req: http.ClientRequest, certificate: str, named: bool, upload: Option<Pipe>, length: Option<u64>, body: [u8], mut replay: Replay) -> Option<H2Response>
+    needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { FetchFailed } {
+    let url = (try http.parse_url(req.url)).ok() ?? fail FetchFailed { why: "the URL is invalid" }
+    if !(url.scheme is .Https) { return .None }
+    let fields = h2_fields(req, if upload.is_some() { length } else if body.is_empty() { .None } else { .Some(body.len()) })?
+    let origin = H2Origin { host: std.text.lower(plain_host(url.host)), port: url.port, certificate: certificate.clone(), named }
+    for _ in 0..3 {
+        if upload.is_some() && replay.sent > 0 && !replay.keep { fail FetchFailed { why: "cannot replay a streamed body over 8 MiB" } }
+        let .Some((slot, generation)) = e.h2_session(origin, named)? else { return .None }
+        let until = now_ms() + 60_000
+        let opened_handle: Option<H2Handle> = loop {
+            let opened = e.h2.with(|mut pool: Vec<H2Session>| -> H2Opening {
+                if pool[slot].generation != generation || pool[slot].origin != origin { return .Retry }
+                pool[slot].drive()
+                if pool[slot].state is .Closed || pool[slot].conn.draining() { return .Retry }
+                if pool[slot].conn.frames_received() == 0 { return .Wait }
+                match try pool[slot].conn.open_stream(fields.clone(), upload.is_none() && body.is_empty(), mut pool[slot].out) {
+                    .Ok(id) => { pool[slot].exchanges.push(H2Exchange { id }); .Open(id) },
+                    .Err(err) => if err.code is .RefusedStream { .Wait } else { .Invalid },
+                }
+            })
+            match move opened {
+                .Open(stream) => break .Some(H2Handle { session: slot, stream }),
+                .Retry => break .None,
+                .Invalid => fail FetchFailed { why: "invalid HTTP/2 request" },
+                .Wait => (),
+            }
+            if now_ms() >= until { fail FetchFailed { why: "it took too long" } }
+            std.sys.Clock.sleep(std.time.nanos(1_000_000))
+        }
+        let .Some(h) = opened_handle else { continue }
+        let result = try e.h2_exchange(h, upload, length, body, mut replay)
+        match result {
+            .Ok(.Some(response)) => return .Some(response),
+            .Ok(.None) => e.h2_cancel(h),
+            .Err(err) => { e.h2_cancel(h); fail err },
+        }
+    }
+    fail FetchFailed { why: "the HTTP/2 peer repeatedly refused the request" }
+}
+
+priv fn Egress.h2_exchange(e: Egress, h: H2Handle, upload: Option<Pipe>, length: Option<u64>, body: [u8], mut replay: Replay) -> Option<H2Response>
+    needs { std.sys.Net, std.sys.Clock } fails { FetchFailed } {
+    let at: u64 = 0
+    let ended = upload.is_none() && body.is_empty()
+    let until = now_ms() + 60_000
+    loop {
+        let ready = e.h2.with(|mut pool: Vec<H2Session>| -> Result<(bool, Option<H2Response>, bool), str> {
+            pool[h.session].drive()
+            let i = pool[h.session].find(h.stream) ?? return .Err("the HTTP/2 stream was closed")
+            let x = pool[h.session].exchanges[i]
+            if x.retry { return .Ok((true, .None, false)) }
+            if x.error is .Some(why) { return .Err(why.clone()) }
+            let response: Option<H2Response> = if x.status >= 200 { .Some(H2Response { handle: h, status: x.status, headers: x.headers.clone() }) } else { .None }
+            .Ok((false, response, pool[h.session].conn.queued_out(h.stream) == 0 && pool[h.session].out.is_empty()))
+        })
+        let (retry, response, writable) = match ready { .Ok(value) => value, .Err(why) => fail FetchFailed { why: why.clone() } }
+        if retry { return .None }
+        if response is .Some(r) { return .Some(r) }
+        if !ended && writable {
+            let from_pipe = false
+            let chunk: Chunk = if upload is .Some(pipe) {
+                if at < replay.sent { .Data(replay.bytes[at..std.num.min(at + wire.MAX_PIECE, replay.sent)].to_vec()) }
+                else if replay.ended || length == .Some(at) { .End }
+                else {
+                    from_pipe = true
+                    match move std.mem.replace(mut replay.pending, .None) {
+                        .Some(bytes) => .Data(move bytes),
+                        .None => e.uploads.with(|mut all: Vec<Upload>| -> Chunk { all[pipe.slot].take_chunk() }),
+                    }
+                }
+            } else if at < body.len() { .Data(body[at..std.num.min(at + wire.MAX_PIECE, body.len())].to_vec()) } else { .End }
+            let bytes = match move chunk {
+                .Wait => { if now_ms() >= until { fail FetchFailed { why: "it took too long" } }; std.sys.Clock.sleep(std.time.nanos(1_000_000)); continue },
+                .Error(why) => fail FetchFailed { why: why.clone() },
+                .End => {
+                    if upload.is_some() && (length ?? at) != at { fail FetchFailed { why: "the body is shorter than Content-Length" } }
+                    ended = true
+                    if upload.is_some() { replay.ended = true }
+                    []
+                },
+                .Data(bytes) => bytes,
+            }
+            if upload.is_some() && length is .Some(n) && bytes.len() > n - at { bytes.truncate(n - at) }
+            let written = e.h2.with(|mut pool: Vec<H2Session>| -> bool {
+                (try pool[h.session].conn.send_data(h.stream, bytes, ended, mut pool[h.session].out)).is_ok()
+            })
+            if !written { fail FetchFailed { why: "the HTTP/2 upload failed" } }
+            at += bytes.len()
+            if from_pipe && upload is .Some(pipe) && !bytes.is_empty() {
+                replay.wrote(bytes)
+                e.send("{\"t\":\"credit\",\"sid\":${pipe.sid},\"bytes\":${bytes.len()}}", [])
+            }
+            until = now_ms() + 60_000
+        }
+        if now_ms() >= until { fail FetchFailed { why: "it took too long" } }
+        std.sys.Clock.sleep(std.time.nanos(1_000_000))
+    }
+}

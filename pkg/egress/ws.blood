@@ -16,6 +16,7 @@ pub struct WsDial {
     pub url: str
     pub headers: Vec<(str, str)>
     pub protocols: Vec<str>
+    pub certificate: str = ""
 }
 
 /// More than one protocol, of which the server takes one. `http.WsClient` can only offer one, so the
@@ -63,7 +64,7 @@ pub fn WsDial.parse(f: wire.Frame, id: u64) -> Option<WsDial> {
             headers.push((name.clone(), value.clone()))
         }
     }
-    .Some(WsDial { id, url: to_ws_url(url), headers, protocols })
+    .Some(WsDial { id, url: to_ws_url(url), headers, protocols, certificate: f.text("certificateId") ?? "" })
 }
 
 priv fn to_ws_url(url: str) -> str {
@@ -133,6 +134,10 @@ priv fn chosen_protocol(answer: [u8]) -> str {
 pub fn Egress.open_ws(e: Egress, move d: WsDial) needs { std.sys.Net, std.sys.Random } {
     let id = d.id
     let .Some(to) = (try http.ws_parse_url(d.url)).ok() else { return e.ws_refuse(id, "SyntaxError", "Invalid WebSocket URL.") }
+    if !d.certificate.is_empty() {
+        if !(to.scheme is .Https) { return e.ws_refuse(id, "TypeError", "mTLS requires HTTPS") }
+        if !e.identities.contains(d.certificate) { return e.ws_refuse(id, "TypeError", "no --mtls-cert for this certificate_id") }
+    }
     let hosts = fetch_hosts_for_port(e.rules, to.port)
     if !host_allowed(to.host, hosts) {
         return e.ws_refuse(id, "TypeError", "fetch failed: ${to.host} is not allowed; start blade with --allow-fetch ${to.host}")
@@ -153,7 +158,7 @@ pub fn Egress.open_ws(e: Egress, move d: WsDial) needs { std.sys.Net, std.sys.Ra
     }
     if !e.claim(id, id) { return e.ws_refuse(id, "Error", "too many open sockets") }
     let secure = if to.scheme is .Https { SecureMode.On } else { SecureMode.Off }
-    let req = TcpOpen { id, tx_sid: id, host: to.host.clone(), port: to.port, secure, allow_half_open: false }
+    let req = TcpOpen { id, tx_sid: id, host: to.host.clone(), port: to.port, secure, allow_half_open: false, certificate: d.certificate.clone() }
     let offers: Option<WsOffers> = .None
     if d.protocols.len() > 1 {
         let line = "\r\nSec-WebSocket-Protocol: "

@@ -478,7 +478,7 @@ const _databaseRoute = (host: string, port: number) => {
   return undefined;
 };
 
-const _dial = (address: string | SocketAddressInput, options?: SocketOptionsInput, binding?: SocketBinding): Socket => {
+const _dial = (address: string | SocketAddressInput, options?: SocketOptionsInput, binding?: SocketBinding, certificateId?: string): Socket => {
   const { hostname, port } = binding ? _bindingAddress(address) : _parseTcpAddress(address);
   if (binding) options = _bindingOptions(options);
   const secure = options?.secureTransport ?? "off";
@@ -486,12 +486,15 @@ const _dial = (address: string | SocketAddressInput, options?: SocketOptionsInpu
     throw new TypeError("Unsupported value in secureTransport socket option: " + String(secure));
   }
   if (binding && secure === "on") throw new Error("Incoming CONNECT with TLS not supported");
+  if (certificateId !== undefined && secure === "off") throw new TypeError("mTLS requires secureTransport on or starttls");
   const allowHalfOpen = Boolean(options?.allowHalfOpen);
   const st = _tcpState(binding !== undefined, _socketAddress(hostname, port), allowHalfOpen);
   const sock = new Socket(st, secure, st.rx);
   const sent = _call((id) => {
     const target = binding ? { to: binding.to, kind: "connect", ...binding.service } : { to: "net", kind: "tcp", ..._databaseRoute(hostname, port) };
-    _send({ t: "req", id, ...target, host: hostname, port, secure, allowHalfOpen, body: st.txSid });
+    const head: FrameHead = { t: "req", id, ...target, host: hostname, port, secure, allowHalfOpen, body: st.txSid };
+    if (certificateId !== undefined) head.certificateId = certificateId;
+    _send(head);
   });
   sent.then(({ head }) => {
     const sid = head.body;

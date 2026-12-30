@@ -1,5 +1,25 @@
 namespace egress
 
+test "certificate sockets require TLS and retain their identity for STARTTLS" {
+    for mode in ["on", "starttls", "off"] {
+        let frame = wire.Frame { head: std.json.Value.parse("{\"host\":\"example.test\",\"port\":443,\"body\":2,\"secure\":\"${mode}\",\"certificateId\":\"client\"}")?, payload: [] }
+        let result = TcpOpen.parse(frame, 1)
+        if mode == "off" { assert result.is_err() }
+        else {
+            let .Ok(req) = result else { assert false; return }
+            assert req.certificate == "client"
+        }
+    }
+}
+
+test "WebSocket fetch retains the configured certificate identity" {
+    let frame = wire.Frame { head: std.json.Value.parse("{\"url\":\"https://example.test/\",\"certificateId\":\"client\",\"headers\":[[\"Upgrade\",\"websocket\"]]}")?, payload: [] }
+    assert is_ws_upgrade(frame)
+    let .Some(dial) = WsDial.parse(frame, 1) else { assert false; return }
+    assert dial.certificate == "client"
+    assert dial.url == "wss://example.test/"
+}
+
 test "a quick refusal leaves its unused connect time for the remaining addresses" {
     assert connect_deadline(1000, 11000, 3) == .Some(4333)
     assert connect_deadline(1100, 11000, 2) == .Some(6050)

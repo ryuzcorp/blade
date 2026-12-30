@@ -473,7 +473,8 @@ pub fn Cell.may_send_req(c: Cell, at: u64, head: std.json.Value) -> bool {
     }
     if head.get_view("certificateId").is_some() {
         let owner = owner_of_class(c.app, cls) ?? return false
-        return head_text(head, "kind") == "http" && head_text(head, "to") == "net"
+        let kind = head_text(head, "kind")
+        return (kind == "http" || kind == "tcp" || kind == "ws") && head_text(head, "to") == "net"
             && c.app.programs[owner].certificates.contains(head_text(head, "certificateId"))
     }
     if head_text(head, "kind") == "email" || head_text(head, "kind") == "mail-webhook" {

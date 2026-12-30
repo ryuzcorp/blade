@@ -1,0 +1,14 @@
+--- a/tls/io/stream.blood
++++ b/tls/io/stream.blood
+@@ -93,6 +93,11 @@
+     let hs = Handshake.client_manual(move cfg, move fd, seed, now)
+     hs.deadline_ms = .Some(deadline_at(now_ms, timeout_ms))
+     hs
++}
++
++/// Starts a deadline-bound handshake with an optional configured client identity.
++pub fn Handshake.authenticated(move cfg: tls.ClientConfig, move fd: std.os.Fd, seed: [u8; 32], now: std.time.Timestamp, now_ms: u64, timeout_ms: u64, identity: Option<tls.ClientIdentity>) -> Handshake {
++    Handshake { role: Role.Client { hs: tls.TlsHandshake.authenticated(move cfg, seed, now, identity) }, wire: Wire.new(move fd), deadline_ms: .Some(deadline_at(now_ms, timeout_ms)) }
+ }
+
+ /// Deadline-enforcing counterpart to `from_client_manual`; borrows rather than consumes `client`.
