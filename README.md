@@ -30,7 +30,7 @@ Linux on x86-64 or arm64, with `bwrap` (package `bubblewrap`) and `prlimit` (`ut
 [mise](https://mise.jdx.dev):
 
 ```sh
-mise use -g 'github:ryuzcorp/blade[prerelease=true]@0.1.0-beta.8'
+mise use -g 'github:ryuzcorp/blade[prerelease=true]@0.1.0-beta.9'
 ```
 
 Or into `/usr/local/bin` or `~/.local/bin`:

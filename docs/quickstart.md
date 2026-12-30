@@ -22,7 +22,7 @@ curl -fsSL https://raw.githubusercontent.com/ryuzcorp/blade/main/scripts/install
 
 Both check the download against the release's `SHA256SUMS`. `gh attestation verify FILE --repo ryuzcorp/blade` shows
 that a file was built here. There are only betas so far; both commands ask for the newest. mise takes a release a day
-after it came out, unless you name it: `'github:ryuzcorp/blade[prerelease=true]@0.1.0-beta.7'`.
+after it came out, unless you name it: `'github:ryuzcorp/blade[prerelease=true]@0.1.0-beta.9'`.
 
 If `bwrap` has "no permissions", the system forbids user namespaces, as Ubuntu 24.04 and containers do. On Ubuntu:
 `sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0`. That permits them for every program.
