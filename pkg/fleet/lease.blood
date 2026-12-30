@@ -9,9 +9,6 @@ priv const RELY_MS: u64 = LEASE_MS - 1500
 priv const RENEW_MS: u64 = 2000
 priv const RETRY_MS: u64 = 500
 priv const LOCK_RETRY_MS: u64 = 50
-/// How far the clocks of two nodes may be apart without one of them losing objects needlessly.
-/// Nothing depends on it for being correct: an owner whose object was taken cannot confirm a write.
-priv const CLOCK_SLACK_MS: u64 = 1000
 priv const NAME_BYTES: u64 = 16
 priv const SECRET_BYTES: u64 = 32
 
@@ -24,6 +21,32 @@ pub struct Held {
     /// other can be set back.
     until_ms: u64
     until_wall_ms: u64
+}
+
+@derive(Eq)
+priv enum Renewal { Legacy { etag: str }, Generation { stamp: u64 } }
+priv struct ObservedLease { renewal: Renewal, until_ms: u64 }
+priv struct LeaseCache { gone: Set<str>, seen: Map<str, ObservedLease> }
+
+priv fn lease_cache() -> LeaseCache { LeaseCache { gone: Set.new<str>(), seen: Map.new<str, ObservedLease>() } }
+
+/// A renewal must stay unchanged for a full lease interval on the observer's steady clock.
+/// Charge expiry at request start: a reply can predate a renewal that raced its delivery.
+priv fn renewal_of(l: Lease, etag: str) -> Renewal {
+    if l.generation == 0 { .Legacy { etag: etag.clone() } } else { .Generation { stamp: l.generation } }
+}
+
+priv fn observe_lease(mut cache: LeaseCache, node: str, renewal: Renewal, began: u64, now: u64) -> Option<u64> {
+    if cache.gone.contains(node) { return .None }
+    if cache.seen.get_view(node) is .Some(before) && before.renewal == renewal {
+        if began < before.until_ms { return .Some(before.until_ms) }
+        cache.gone.insert(node.clone())
+        let _ = cache.seen.remove(node)
+        return .None
+    }
+    let until_ms = std.u64.saturating_add(now, LEASE_MS)
+    cache.seen.insert(node.clone(), ObservedLease { renewal: renewal.clone(), until_ms })
+    .Some(until_ms)
 }
 
 /// The lease that is about to be written. The write may take its time, and that counts.
@@ -86,6 +109,8 @@ pub fn join(s: Settings, data: str, link: std.os.Fd) -> Member needs { FleetServ
                     send_frame(link, "{\"t\":\"waiting\"}")
                     pause(RETRY_MS)
                 }
+                // Other nodes may have observed the deleted lease. A dead name is never reused.
+                node = random_hex(NAME_BYTES)?
                 continue
             }
             break (held, etag, pointer)
@@ -158,7 +183,7 @@ priv fn clear_data(b: bucket.Bucket, data: str, node: str) needs { FleetServices
 }
 
 priv fn Held.record(h: Held, node: str, address: str) -> str {
-    Lease { node: node.clone(), address: address.clone(), expires_ms: h.until_wall_ms + (LEASE_MS - RELY_MS), app: h.app.clone() }.encode()
+    Lease { node: node.clone(), address: address.clone(), expires_ms: h.until_wall_ms + (LEASE_MS - RELY_MS), generation: h.until_ms, app: h.app.clone() }.encode()
 }
 
 /// Back off between batches of S3 retries. No failed attempt extends either deadline.
@@ -232,9 +257,29 @@ priv fn Fleet.fence(_f: Fleet, why: str) needs { std.sys.Process, std.sys.Stdio 
 /// Where the node `name` is, or `None` when it is gone. Nobody has the name of one that is gone
 /// again, so that is asked once and not for each of its objects.
 pub fn Fleet.address_of(f: Fleet, name: str) -> Option<str> needs { FleetServices } fails { bucket.Unavailable } {
-    if f.gone.with(|mut gone: Set<str>| -> bool { gone.contains(name) }) { return .None }
-    let lease: Option<Lease> = match f.bucket.get(lease_key(name))? { .Some(found) => Lease.parse(found.body), .None => .None }
-    if lease is .Some(l) && l.expires_ms + CLOCK_SLACK_MS >= wall_ms() { return .Some(l.address) }
-    f.gone.with(|mut gone: Set<str>| { gone.insert(name.clone()) })
-    .None
+    match live_lease(f, name)? { .Some(l) => .Some(l.address), .None => .None }
+}
+
+priv fn live_lease(f: Fleet, name: str) -> Option<Lease> needs { FleetServices } fails { bucket.Unavailable } {
+    if f.leases.with(|mut cache: LeaseCache| -> bool { cache.gone.contains(name) }) { return .None }
+    let began = mono_ms()
+    let raw = f.bucket.get(lease_key(name))?
+    let .Some(record) = raw else {
+        f.leases.with(|mut cache: LeaseCache| {
+            cache.gone.insert(name.clone())
+            let _ = cache.seen.remove(name)
+        })
+        return .None
+    }
+    let l = Lease.parse(record.body) ?? fail bucket.Unavailable { why: "damaged lease" }
+    if l.node != name { fail bucket.Unavailable { why: "lease has the wrong name" } }
+    let now = mono_ms()
+    let until = f.leases.with(|mut cache: LeaseCache| -> Option<u64> { observe_lease(mut cache, name, renewal_of(l, record.etag), began, now) })
+    match until { .Some(observed_until_ms) => .Some(Lease { observed_until_ms, ..l }), .None => .None }
+}
+
+test "lease renewals stay distinct when wall-clock deadlines repeat" {
+    let first = Held { etag: "", until_ms: 10_500, until_wall_ms: 10_500 }
+    let next = Held { etag: "", until_ms: 12_500, until_wall_ms: 10_500 }
+    assert first.record("node", "address") != next.record("node", "address")
 }

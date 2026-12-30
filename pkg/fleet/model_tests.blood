@@ -1,0 +1,720 @@
+/// Deterministic schedules against the real Bucket, ownership CAS, recovery and LTX merger.
+/// The oracle records successful confirmations independently of the bucket's segment layout.
+namespace fleet
+
+priv const MODEL_ID: str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+priv fn model_change(path: str, min: u64, max: u64, pages: u32, changed: [u32], value: u8) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.bytes.Bytes.new()
+    let e = ltx.Encoder.new(ltx.Header { page_size: 512, pages, min, max, timestamp_ms: 0 }, mut bytes)
+    for n in changed { e.page(n, std.Vec.filled<u8>(512, value), mut bytes) }
+    e.finish(mut bytes)
+    std.sys.Fs.write(path, bytes.into_vec())?
+}
+
+priv struct ModelStore {
+    objects: Map<str, bucket.Object> = Map.new<str, bucket.Object>()
+    bodies: Map<u32, Vec<u8>> = Map.new<u32, Vec<u8>>()
+    serial: u32 = 0
+    offline: bool = false
+    lose_reply: bool = false
+    mono: u64 = 0
+    wall: u64 = 0
+    requests: u64 = 0
+    lease_read_delay: u64 = 0
+    renewal_during_read: Option<Lease> = .None
+}
+
+priv shareable service ModelControl {
+    fn partition(offline: bool);
+    fn lose_reply();
+    fn clocks(mono: u64, wall: u64);
+    fn requests() -> u64;
+    fn delay_lease_read(ms: u64, renewal: Option<Lease>);
+}
+
+priv fn model_transport(req: http.ClientRequest) -> http.ClientError {
+    http.ClientError.Request { method: req.method, url: req.url.clone(), kind: .Transport { detail: "seeded partition or lost answer" } }
+}
+
+priv fn model_request(mut s: ModelStore, req: http.ClientRequest) -> (u16, str, Vec<u8>) {
+    let target = req.url["https://model.test/objects".len()..req.url.len()].clone()
+    let parts = target.split("?")
+    let key = bucket.percent_decode(parts[0]) ?? ""
+    let key = if key.starts_with("/") { key[1..key.len()].clone() } else { key }
+    if req.method is .Get && parts.len() > 1 {
+        let prefix = ""
+        for field in parts[1].split("&") {
+            if field.starts_with("prefix=") { prefix = bucket.percent_decode(field[7..field.len()]) ?? "" }
+        }
+        let names = s.objects.keys()
+        names.sort()
+        let xml = "<ListBucketResult><IsTruncated>false</IsTruncated>"
+        for name in names {
+            if name.starts_with(prefix) && s.objects.get_view(name) is .Some(o) {
+                xml = "${xml}<Contents><Key>${bucket.encode_query(name)}</Key><Size>${o.body.len()}</Size></Contents>"
+            }
+        }
+        return (200, "", std.bytes.of_str("${xml}</ListBucketResult>"))
+    }
+    let old = s.objects.get_view(key)
+    if req.method is .Put {
+        if req.headers.get("if-none-match") is .Some(_) && old is .Some(_) { return (412, "", []) }
+        if req.headers.get("if-match") is .Some(expected) {
+            if old is .None { return (412, "", []) }
+            if old is .Some(o) && o.etag != expected { return (412, "", []) }
+        }
+        let bytes = match req.body { .Bytes { data } => data.clone(), _ => [] }
+        if req.headers.get("x-amz-copy-source") is .Some(source) {
+            let source_key = bucket.percent_decode(source) ?? ""
+            let slash = source_key.find_from("/", 1) ?? source_key.len()
+            let copied = s.objects.get_view(source_key[std.num.min(slash + 1, source_key.len())..source_key.len()])
+            if copied is .Some(o) { bytes = o.body.clone() } else { return (404, "", []) }
+        }
+        s.serial += 1
+        let etag = "v${s.serial}"
+        s.objects.insert(key, bucket.Object { body: bytes, etag: etag.clone() })
+        return (200, etag, [])
+    }
+    if req.method is .Delete {
+        let _ = s.objects.remove(key)
+        return (204, "", [])
+    }
+    if old is .Some(o) {
+        return (200, o.etag.clone(), if req.method is .Head { [] } else { o.body.clone() })
+    }
+    (404, "", [])
+}
+
+/// S3's linearization point is model_request, before an optional lost response. Body handles
+/// remain independent so the production fetch workers can overlap without sharing a cursor.
+priv layer ModelBucket: http.Client, std.sys.Clock, ModelControl {
+    let state: std.sync.Shared<std.sync.Mutex<ModelStore>> = std.sync.Shared.new_mutex<ModelStore>(ModelStore {})
+    let cap: http.BodyMintCap = http.next_client_issuer()
+
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        let result = std.sync.Shared.with_mutex<ModelStore, Result<(u16, str, u32), http.ClientError>>(state, |mut s: ModelStore| -> Result<(u16, str, u32), http.ClientError> {
+            s.requests += 1
+            if s.offline { return .Err(model_transport(req)) }
+            let (status, etag, bytes) = model_request(mut s, req)
+            if req.method is .Get && req.url.starts_with("https://model.test/objects/nodes/") && s.lease_read_delay > 0 {
+                if std.mem.replace(mut s.renewal_during_read, .None) is .Some(lease) {
+                    let _ = model_put(mut s, lease_key(lease.node), std.bytes.of_str(lease.encode()), .Any)
+                }
+                let delay = std.mem.replace(mut s.lease_read_delay, 0)
+                s.mono += delay
+                s.wall += delay
+            }
+            if s.lose_reply && req.method is .Put {
+                s.lose_reply = false
+                return .Err(model_transport(req))
+            }
+            s.serial += 1
+            let slot = s.serial
+            s.bodies.insert(slot, bytes)
+            .Ok((status, etag, slot))
+        })
+        let (status, etag, slot) = match result { .Ok(x) => x, .Err(e) => fail e }
+        let headers = http.ClientHeaders.new()
+        if !etag.is_empty() { headers.set("etag", etag) ?? () }
+        http.OpenedResponse.new(status, move headers, move http.BodyHandle.mint(cap, slot, 0))
+    }
+    fn read_body(mut handle: http.BodyHandle, max_bytes: u64) -> http.ClientBodyChunk fails { http.ClientError } {
+        let (slot, _) = http.BodyHandle.parts(cap, handle) ?? { assert false; (0u32, 0u32) }
+        std.sync.Shared.with_mutex<ModelStore, http.ClientBodyChunk>(state, |mut s: ModelStore| -> http.ClientBodyChunk {
+            let bytes = s.bodies.remove(slot) ?? []
+            let n = std.num.min(max_bytes, bytes.len())
+            let chunk = bytes[0..n].to_vec()
+            let rest = bytes[n..bytes.len()].to_vec()
+            let done = rest.is_empty()
+            s.bodies.insert(slot, rest)
+            http.ClientBodyChunk { data: chunk, done }
+        })
+    }
+    fn close_body(move handle: http.BodyHandle) fails { http.ClientError } {
+        let (slot, _) = http.BodyHandle.unpack(cap, move handle) ?? { assert false; (0u32, 0u32) }
+        std.sync.Shared.with_mutex<ModelStore, ()>(state, |mut s: ModelStore| { let _ = s.bodies.remove(slot) })
+    }
+    fn execute_all(reqs: [http.ClientRequest], max_in_flight: u64) -> Vec<Result<http.ClientResponse, http.ClientError>> {
+        let _ = max_in_flight
+        // Fleet uses streaming opens, including its parallel download jobs.
+        assert reqs.is_empty()
+        []
+    }
+    fn partition(offline: bool) { std.sync.Shared.with_mutex<ModelStore, ()>(state, |mut s: ModelStore| { s.offline = offline }) }
+    fn lose_reply() { std.sync.Shared.with_mutex<ModelStore, ()>(state, |mut s: ModelStore| { s.lose_reply = true }) }
+    fn clocks(mono: u64, wall: u64) { std.sync.Shared.with_mutex<ModelStore, ()>(state, |mut s: ModelStore| { s.mono = mono; s.wall = wall }) }
+    fn requests() -> u64 { std.sync.Shared.with_mutex<ModelStore, u64>(state, |mut s: ModelStore| -> u64 { s.requests }) }
+    fn delay_lease_read(ms: u64, renewal: Option<Lease>) {
+        std.sync.Shared.with_mutex<ModelStore, ()>(state, |mut s: ModelStore| { s.lease_read_delay = ms; s.renewal_during_read = renewal.clone() })
+    }
+    fn now() -> u64 { std.sync.Shared.with_mutex<ModelStore, u64>(state, |mut s: ModelStore| -> u64 { s.mono * 1_000_000 }) }
+    fn wall() -> std.time.Timestamp { std.sync.Shared.with_mutex<ModelStore, std.time.Timestamp>(state, |mut s: ModelStore| -> std.time.Timestamp { std.time.Timestamp { ns: (s.wall * 1_000_000).to_i64() } }) }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+    fn sleep(d: std.time.Duration) {
+        std.sync.Shared.with_mutex<ModelStore, ()>(state, |mut s: ModelStore| {
+            let ms = if d.ns > 0 { d.ns.to_u64() / 1_000_000 } else { 0 }
+            s.mono += ms
+            s.wall += ms
+        })
+    }
+}
+
+priv fn model_bucket() -> bucket.Bucket {
+    let .Some(b) = bucket.Bucket.new("s3://objects", "https://model.test", "zone", "key", "secret", .None) else { assert false }
+    b
+}
+
+priv fn model_fleet(node: str, dir: str) -> Fleet needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    Fleet {
+        transfers: std.sync.Mutex.new<Transfers>(Transfers {}), initial: .None, applied: std.sync.Channel.unbounded<bool>(),
+        link: move std.sys.Fs.open("/dev/null", .ReadWrite)?, sending: std.sync.Mutex.new<()>(()),
+        bucket: model_bucket(), data: dir.clone(), journal: dir.clone(), keys_etag: "", confirming: false, cells: 1,
+        node: node.clone(), address: "", peers: std.sync.Mutex.new<Peers>(Peers.new()),
+        lease: std.sync.Mutex.new<Held>(Held { etag: "", until_ms: 1_000_000, until_wall_ms: 1_000_000 }),
+        leases: std.sync.Mutex.new<LeaseCache>(lease_cache()), objects: std.sync.Mutex.new<Map<str, Jobs>>(Map.new<str, Jobs>()),
+        errands: std.sync.Channel.unbounded<Errand>(), litter: std.sync.Channel.unbounded<Litter>(), asked: std.sync.Mutex.new<Map<u64, Asked>>(Map.new<u64, Asked>()),
+    }
+}
+
+priv fn model_close(move f: Fleet) needs { std.sys.Fs } {
+    let Fleet { link, sending, transfers, lease, leases, peers, objects, errands, litter, asked, applied, .. } = move f
+    std.sys.Fs.close_quiet(move link)
+    std.sync.Mutex.into_inner(move sending)
+    let _ = std.sync.Mutex.into_inner(move transfers)
+    let _ = std.sync.Mutex.into_inner(move lease)
+    let _ = std.sync.Mutex.into_inner(move leases)
+    let _ = std.sync.Mutex.into_inner(move peers)
+    let _ = std.sync.Mutex.into_inner(move objects)
+    let _ = std.sync.Mutex.into_inner(move asked)
+    applied.release()
+    errands.release()
+    litter.release()
+}
+
+priv fn model_random(mut seed: u64) -> u64 {
+    seed ^= seed << 13
+    seed ^= seed >> 7
+    seed ^= seed << 17
+    seed
+}
+
+priv struct ModelOracle { confirmed: Vec<u8> = [], epochs: u64 = 0, checks: u64 = 0 }
+
+priv fn model_pieces(f: Fleet, epoch: u64) -> Vec<Piece> needs { FleetServices } fails { bucket.Unavailable } {
+    let prefix = ObjectId { cls: "Thing", id: MODEL_ID }.epoch_prefix(epoch)
+    let page = f.bucket.list(prefix, .None, 1000)?
+    assert !page.more
+    let found: Vec<Piece> = []
+    for entry in page.entries {
+        let .Some((from, to)) = ltx.parse_name(entry.key[prefix.len()..entry.key.len()]) else { assert false }
+        found.push(Piece { from, to, size: entry.size, level: 0, kept: true })
+    }
+    choose_pieces(found) ?? { assert false; [] }
+}
+
+priv fn model_assert(f: Fleet, mine: Owned, mut oracle: ModelOracle) needs { FleetServices } fails { BadChanges, bucket.Unavailable } {
+    assert mine.epoch == oracle.epochs
+    assert f.is_owner(ObjectId { cls: "Thing", id: MODEL_ID }, mine.epoch, mine.etag)?
+    let pieces = model_pieces(f, mine.epoch)?
+    let state: Vec<u8> = []
+    for p in pieces {
+        let raw = f.bucket.get(change_key(ObjectId { cls: "Thing", id: MODEL_ID }, mine.epoch, p))? ?? { assert false; bucket.Object { etag: "", body: [] } }
+        let d = ltx.Decoder.new()
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_bytes(raw.body)
+        let h = try { ltx.read_header(bytes.view_of()[0..ltx.HEADER_BYTES])? } catch { ltx.Corrupt { why } => fail BadChanges { why } }
+        assert h.min == p.from && h.max == p.to
+        state.resize_u8(h.pages.to_u64() * 512, 0)
+        while (try { d.next(mut bytes)? } catch { ltx.Corrupt { why } => fail BadChanges { why } }) is .Some(page) {
+            let at = (page.number.to_u64() - 1) * 512
+            for byte in 0..512 { state[at + byte] = page.data[byte] }
+        }
+        assert d.is_done() && bytes.is_empty()
+    }
+    assert state.len() >= oracle.confirmed.len() * 512
+    for i in 0..oracle.confirmed.len() {
+        assert state.view_of()[i * 512..(i + 1) * 512] == std.Vec.filled<u8>(512, oracle.confirmed[i]).view_of()
+    }
+    oracle.checks += 1
+}
+
+priv fn model_merge(f: Fleet, o: ObjectId, mine: Owned) -> Piece needs { FleetServices } fails { BadChanges, bucket.Unavailable, std.sys.IoError } {
+    let p = Piece { from: mine.pieces[0].from, to: mine.last(), level: 0, kept: true }
+    let paths = [wire.change_file(f.data, o.cls, o.id, mine.epoch, old.from, old.to) for old in mine.pieces]
+    let path = wire.change_file(f.data, o.cls, o.id, mine.epoch, p.from, p.to)
+    merge_changes(paths, path)?
+    f.bucket.put_file(change_key(o, mine.epoch, p), path)?
+    p
+}
+
+priv fn model_compact(f: Fleet, mine: Owned, mut oracle: ModelOracle) -> Owned needs { FleetServices, ModelControl } fails { BadChanges, bucket.Unavailable, std.sys.IoError } {
+    if mine.pieces.len() < 2 { return mine.clone() }
+    let o = ObjectId { cls: "Thing", id: MODEL_ID }
+    // Crash before publishing: the old segments must still reconstruct the confirmed state.
+    ModelControl.partition(true)
+    let unpublished: Option<Piece> = try model_merge(f, o, mine)
+    assert unpublished is .None
+    ModelControl.partition(false)
+    model_assert(f, mine, mut oracle)?
+    let merged = model_merge(f, o, mine)?
+    let next = Owned { pieces: [merged], ..mine.clone() }
+    // Crash after publication, and after each individual deletion. Readers can use either layout.
+    model_assert(f, next, mut oracle)?
+    for old in mine.pieces {
+        f.bucket.delete(change_key(o, mine.epoch, old))?
+        model_assert(f, next, mut oracle)?
+    }
+    next
+}
+
+priv fn model_write(f: Fleet, o: ObjectId, mine: Owned, value: u8) -> Owned needs { FleetServices } fails { BadChanges, bucket.Unavailable, std.sys.IoError } {
+    let n = mine.last() + 1
+    std.sys.Fs.make_dir_all("${wire.part_dir(f.data, wire.partition_of(o.id))}/${o.cls}")?
+    model_change(wire.change_file(f.data, o.cls, o.id, mine.epoch, n, n), n, n, n.to_u32(), [n.to_u32()], value)?
+    f.commit(o, mine, n, .None)?
+}
+
+priv fn model_schedule(seed: u64, dir: str) needs { FleetServices, ModelControl } fails { Lost, BadChanges, bucket.Unavailable, std.sys.IoError } {
+    let a = model_fleet("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "${dir}/a")?
+    defer model_close(move a)
+    let b = model_fleet("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "${dir}/b")?
+    defer model_close(move b)
+    let o = ObjectId { cls: "Thing", id: MODEL_ID }
+    let .Here { mine: first } = a.find_owner(o)? else { assert false; return }
+    let current = first
+    let stale: Option<Owned> = .None
+    let leader_a = true
+    let oracle = ModelOracle { epochs: current.epoch }
+    let trace: Vec<u64> = [1, 1, 1, 7, 0, 4, 1, 1, 5, 6, 1, 1, 7, 6, 4, 0]
+    let _ = seed
+    for step in 0..trace.len() {
+        let op = trace[step]
+        // Wall-clock jumps cannot change an object's epoch or resurrect a superseded CAS token.
+        ModelControl.clocks(step * 100, if op == 0 { 900_000 } else { step * 31 })
+        if op == 0 {
+            ModelControl.partition(true)
+            assert (try a.bucket.get(o.owner_key())).is_err()
+            ModelControl.partition(false)
+        } else if op <= 3 {
+            let value = (step + 1).to_u8()
+            current = if leader_a { model_write(a, o, current, value)? } else { model_write(b, o, current, value)? }
+            let yes = if leader_a { a.is_owner(o, current.epoch, current.etag)? } else { b.is_owner(o, current.epoch, current.etag)? }
+            assert yes && current.epoch == oracle.epochs
+            oracle.confirmed.push(value)
+        } else if op == 4 {
+            // A response lost after CAS is recovered by the actual swap_owner read-back path.
+            let next = Owner { node: if leader_a { a.node.clone() } else { b.node.clone() }, epoch: current.epoch, base: current.base, revision: current.revision + 1 }
+            ModelControl.lose_reply()
+            current.etag = if leader_a { a.swap_owner(o, next, current.etag)? } else { b.swap_owner(o, next, current.etag)? }
+            current.revision = next.revision
+        } else if op == 5 {
+            // Both contenders read the same ETag. The real bucket must reject the delayed CAS.
+            let token = current.etag.clone()
+            stale = .Some(current.clone())
+            let next = if leader_a { b.find_owner(o)? } else { a.find_owner(o)? }
+            let .Here { mine } = next else { assert false; return }
+            assert mine.epoch > oracle.epochs
+            oracle.epochs = mine.epoch
+            current = if leader_a { b.adopt(o, mine)? } else { a.adopt(o, mine)? }
+            leader_a = !leader_a
+            let old = Owner { node: "stale", epoch: current.epoch, base: current.base }
+            assert a.bucket.put(o.owner_key(), old.encode(), .Matches { etag: token })? is .Refused
+        } else if op == 6 {
+            if stale is .Some(old) {
+                // A paused upload can finish in its old epoch after adoption. It must not be
+                // confirmed, answer a fenced read, or alter the reconstructed current prefix.
+                let old_a = old.epoch % 2 == 1
+                let rejected = if old_a { model_write(a, o, old, 255)? } else { model_write(b, o, old, 255)? }
+                assert !(if old_a { a.is_owner(o, rejected.epoch, rejected.etag)? } else { b.is_owner(o, rejected.epoch, rejected.etag)? })
+                stale = .None
+            }
+        } else {
+            current = if leader_a { model_compact(a, current, mut oracle)? } else { model_compact(b, current, mut oracle)? }
+            // A simulated crash drops all volatile knowledge. Restore and adopt use only S3.
+            stale = .Some(current.clone())
+            let next = if leader_a { b.find_owner(o)? } else { a.find_owner(o)? }
+            let .Here { mine } = next else { assert false; return }
+            assert mine.epoch > oracle.epochs
+            oracle.epochs = mine.epoch
+            current = if leader_a { b.adopt(o, mine)? } else { a.adopt(o, mine)? }
+            leader_a = !leader_a
+        }
+        if stale is .Some(old) {
+            assert !(if old.epoch % 2 == 1 { a.is_owner(o, old.epoch, old.etag)? } else { b.is_owner(o, old.epoch, old.etag)? })
+        }
+        if leader_a { model_assert(a, current, mut oracle)? } else { model_assert(b, current, mut oracle)? }
+    }
+    assert oracle.checks >= 16 && ModelControl.requests() > 16
+}
+
+test "the production fleet follows the fault model through CAS loss and takeover" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.SystemProcess, std.sys.Random.Fixed, std.sys.SystemStdio, std.tasks.PoolTasks, std.sys.Clock.Live } {
+        let dir = "/tmp/blade-model-${std.sys.Clock.now()}"
+        std.sys.Fs.make_dir_all(dir)?
+        defer { let _ = try std.sys.Fs.remove_tree(dir) }
+        let began = std.sys.Clock.now()
+        for seed in 1..2 {
+            provide { ModelBucket } { model_schedule(seed, "${dir}/${seed}")? }
+        }
+        std.sys.Stdio.eprintln("production fault schedule: ${(std.sys.Clock.now() - began) / 1_000_000} ms")
+    }
+}
+
+test "seeded production compactions equal an independent page image through shrink and regrowth" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemStdio } {
+        let dir = "/tmp/blade-compact-model-${std.sys.Clock.now()}"
+        std.sys.Fs.make_dir_all(dir)?
+        defer { let _ = try std.sys.Fs.remove_tree(dir) }
+        let began = std.sys.Clock.now()
+        for seed in 1..2 {
+            let random = seed
+            let expected: Vec<u8> = []
+            let paths: Vec<str> = []
+            for tx in 1..7 {
+                let pages = (model_random(mut random) % 8 + 1).to_u32()
+                let changed: Vec<u32> = []
+                expected.resize_u8(pages.to_u64() * 512, 0)
+                for n in 1u32..=pages {
+                    if tx == 1 || model_random(mut random) % 3 == 0 {
+                        changed.push(n)
+                        let at = (n.to_u64() - 1) * 512
+                        for byte in 0..512 { expected[at + byte] = tx.to_u8() }
+                    }
+                }
+                let path = "${dir}/${tx}"
+                model_change(path, tx, tx, pages, changed, tx.to_u8())?
+                paths.push(path)
+            }
+            build_database(paths, "${dir}/plain")?
+            assert std.sys.Fs.read("${dir}/plain")? == expected
+            merge_changes(paths, "${dir}/merged")?
+            build_database(["${dir}/merged"], "${dir}/compact")?
+            assert std.sys.Fs.read("${dir}/compact")? == expected
+            let raw = std.sys.Fs.read("${dir}/merged")?
+            let header = ltx.read_header(raw.view_of()[0..ltx.HEADER_BYTES])?
+            assert header.min == 1 && header.max == 6
+            merge_changes(paths[1..paths.len()], "${dir}/tail")?
+            build_database([paths[0].clone(), "${dir}/tail"], "${dir}/compact")?
+            assert std.sys.Fs.read("${dir}/compact")? == expected
+        }
+        std.sys.Stdio.eprintln("production compaction schedules: ${(std.sys.Clock.now() - began) / 1_000_000} ms")
+    }
+}
+
+test "takeover rejects a sound LTX whose header disagrees with its bucket key" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.SystemProcess, std.sys.Random.Fixed, std.sys.SystemStdio, std.tasks.PoolTasks, std.sys.Clock.Live } {
+        let dir = "/tmp/blade-key-model-${std.sys.Clock.now()}"
+        std.sys.Fs.make_dir_all(dir)?
+        defer { let _ = try std.sys.Fs.remove_tree(dir) }
+        provide { ModelBucket } {
+            let f = model_fleet("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", dir)?
+            defer model_close(move f)
+            let o = ObjectId { cls: "Thing", id: MODEL_ID }
+            let _ = f.bucket.put(o.owner_key(), Owner { node: "a", epoch: 1, base: 1 }.encode(), .New)?
+            model_change("${dir}/wrong", 1, 2, 1, [1], 7)?
+            f.bucket.put_file(change_key(o, 1, Piece { from: 1, to: 1, level: 0, kept: true }), "${dir}/wrong")?
+            let found: Option<Whereabouts> = try f.find_owner(o)
+            assert found is .None
+        }
+    }
+}
+
+test "recovery closes an epoch before delayed peer acknowledgements can confirm" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.SystemProcess, std.sys.Random.Fixed, std.sys.SystemStdio, std.tasks.PoolTasks, std.sys.Clock.Live } {
+        let dir = "/tmp/blade-peer-model-${std.sys.Clock.now()}"
+        std.sys.Fs.make_dir_all(dir)?
+        defer { let _ = try std.sys.Fs.remove_tree(dir) }
+        provide { ModelBucket } {
+            let f = model_fleet("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", dir)?
+            defer model_close(move f)
+            let o = ObjectId { cls: "Thing", id: MODEL_ID }
+            let peer = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            let names = "${f.node},${peer}"
+            let mine = Owned { epoch: 5, base: 5, etag: "", voters: names.clone(), pieces: [], hint: .None }
+            f.peers.with(|mut p: Peers| {
+                p.fresh = 10_000
+                p.others = [Lease { node: peer.clone(), address: "", expires_ms: 20_000, observed_until_ms: 20_000 }]
+                p.voters = names.clone()
+            })
+            f.arm(o, mine)
+            f.peers.with(|mut p: Peers| {
+                let v = p.votes.remove(o.key()) ?? { assert false; Votes { epoch: 0, voters: "", through: 0, heard: Set.new<str>() } }
+                v.pending = 1
+                p.votes.insert(o.key(), v)
+            })
+            let change = Change { object: o.clone(), epoch: 5, number: 1, alarm: .None }
+            // Wrong epoch, wrong change, duplicate and foreign voter messages cannot advance it.
+            f.ack(peer, Change { epoch: 4, ..change.clone() })
+            f.ack(peer, Change { number: 2, ..change.clone() })
+            f.ack("cccccccccccccccccccccccccccccccc", change)
+            f.close_epoch(o.key(), 5)
+            f.close_epoch(o.key(), 4)
+            f.ack(peer, change)
+            f.ack(peer, change)
+            assert f.peers.with(|mut p: Peers| -> bool {
+                let v = p.votes.get_view(o.key()) ?? return false
+                v.through == 0 && v.pending == 1 && p.closed.lookup(o.key()) == .Some(5)
+            })
+            // A later epoch remains usable: the fence must neither reopen 5 nor close 6.
+            f.arm(o, Owned { epoch: 6, ..mine.clone() })
+            f.peers.with(|mut p: Peers| {
+                let v = p.votes.remove(o.key()) ?? { assert false; Votes { epoch: 0, voters: "", through: 0, heard: Set.new<str>() } }
+                v.pending = 1
+                p.votes.insert(o.key(), v)
+            })
+            f.ack(peer, Change { epoch: 6, ..change.clone() })
+            assert f.peers.with(|mut p: Peers| -> bool { (p.votes.get_view(o.key()) ?? return false).through == 1 })
+        }
+    }
+}
+
+priv fn model_count(mask: u64) -> u64 {
+    let n: u64 = 0
+    for i in 0..5 { if mask & (1u64 << i) != 0 { n += 1 } }
+    n
+}
+
+/// The bounded protocol model uses page values directly, avoiding compression, disk and request
+/// signing in its inner loop. Production schedules above verify the mapping to real LTX and S3.
+@derive(Copy)
+priv struct ModelWrite { epoch: u64, number: u64, value: u8, uploaded: bool = false }
+priv struct ModelNode {
+    name: str = ""
+    epoch: u64 = 0
+    etag: str = ""
+    pending: Option<ModelWrite> = .None
+    online: bool = true
+    running: bool = true
+    wall_ms: u64 = 0
+    held: Held = Held { etag: "", until_ms: 10_500, until_wall_ms: 10_500 }
+}
+priv struct ModelMerge { epoch: u64, image: Vec<u8>, old: Vec<str>, published: bool = false }
+
+priv fn model_put(mut store: ModelStore, key: str, move bytes: Vec<u8>, condition: bucket.Condition) -> Option<str> {
+    let req = http.ClientRequest.new(.Put, "https://model.test/objects/${key}").with_bytes_body(move bytes)
+    match condition {
+        .Any => (),
+        .New => { req.headers.set("if-none-match", "*") ?? () },
+        .Matches { etag } => { req.headers.set("if-match", etag) ?? () },
+    }
+    let (status, etag, _) = model_request(mut store, req)
+    if status == 200 { .Some(etag) } else { .None }
+}
+
+priv fn model_image(store: ModelStore, epoch: u64) -> Vec<u8> {
+    let prefix = "e${epoch}/"
+    let found: Vec<Piece> = []
+    for key in store.objects.keys() {
+        if !key.starts_with(prefix) { continue }
+        let .Some((from, to)) = ltx.parse_name(key[prefix.len()..key.len()]) else { assert false }
+        found.push(Piece { from, to, level: 0, kept: true })
+    }
+    let pieces = choose_pieces(found) ?? { assert false; [] }
+    let image: Vec<u8> = []
+    for p in pieces {
+        let .Some(raw) = store.objects.get_view("${prefix}${ltx.file_name(p.from, p.to)}") else { assert false }
+        assert raw.body.len() == p.to - p.from + 1
+        for value in raw.body { image.push(value) }
+    }
+    image
+}
+
+priv fn model_key(epoch: u64, number: u64) -> str { "e${epoch}/${ltx.file_name(number, number)}" }
+
+priv fn model_protocol(seed: u64) -> u64 {
+    let store = ModelStore {}
+    let first = Owner { node: "n0", epoch: 1, base: 1 }
+    let token = model_put(mut store, "own", std.bytes.of_str(first.encode()), .New) ?? { assert false; "" }
+    let nodes = [ModelNode {} for _ in 0..3]
+    for i in 0..nodes.len() { nodes[i].name = "n${i}" }
+    let observed = [lease_cache() for _ in 0..3]
+    nodes[0].epoch = 1
+    nodes[0].etag = token
+    nodes[0].held.etag = model_put(mut store, lease_key("n0"), std.bytes.of_str(Lease { node: "n0", address: "", expires_ms: LEASE_MS, generation: RELY_MS }.encode()), .New) ?? { assert false; "" }
+    // Independent linearizable history: only successful confirmation events append here.
+    let confirmed = Map.new<u64, u8>()
+    let initial = (seed % 254 + 1).to_u8()
+    let _ = model_put(mut store, model_key(1, 1), [initial], .Any)
+    confirmed.insert(1, initial)
+    let maximum: u64 = 1
+    let merging: Option<ModelMerge> = .None
+    let random = seed
+    let coverage: u64 = 0
+    let mono: u64 = 0
+    // Every seed includes the same critical counterexample shape before its random suffix:
+    // confirmed write, paused writer, takeover, late upload and rejection, adoption, compaction,
+    // crash before flush, partition, clock jump, and a stale renewal/CAS attempt.
+    let prelude: Vec<(u64, u64)> = [(0, 0), (1, 0), (2, 0), (0, 0), (3, 1), (10, 1), (3, 1), (1, 0), (2, 0), (4, 1),
+        (0, 1), (1, 1), (2, 1), (5, 1), (6, 1), (7, 1), (7, 1), (7, 1), (0, 1), (8, 1),
+        (9, 1), (10, 0), (11, 1), (3, 2), (10, 2), (3, 2), (4, 2), (11, 0), (9, 1)]
+    for step in 0..96 {
+        let chosen = (model_random(mut random) % 12, model_random(mut random) % 3)
+        let (op, node) = if step < prelude.len() { prelude[step] } else { chosen }
+        let wall = nodes[node].wall_ms
+        coverage |= 1u64 << op
+        let .Some(record) = store.objects.get_view("own") else { assert false }
+        let .Some(owner) = Owner.parse(record.body) else { assert false }
+        let etag = record.etag.clone()
+        let image = model_image(store, owner.base)
+        let eligible = nodes[node].online && nodes[node].running && mono < nodes[node].held.until_ms && wall < nodes[node].held.until_wall_ms
+        let owns = owner.node == nodes[node].name && owner.epoch == nodes[node].epoch && owner.base == owner.epoch
+        if op == 0 && eligible && owns && nodes[node].pending is .None {
+            nodes[node].pending = .Some(ModelWrite { epoch: owner.epoch, number: image.len() + 1, value: (step + 1).to_u8() })
+        } else if op == 1 && nodes[node].online {
+            if nodes[node].pending is .Some(write) {
+                // A request sent before a partition can arrive even after its sender crashed.
+                let _ = model_put(mut store, model_key(write.epoch, write.number), [write.value], .Any)
+                nodes[node].pending = .Some(ModelWrite { uploaded: true, ..write })
+            }
+        } else if op == 2 {
+            if nodes[node].pending is .Some(write) && write.uploaded {
+                if eligible && owns && write.epoch == maximum {
+                    confirmed.insert(write.number, write.value)
+                    nodes[node].pending = .None
+                } else {
+                    // Rejection cannot change the visible prefix or the reference history.
+                    assert model_image(store, owner.base) == image
+                }
+            }
+        } else if op == 3 && nodes[node].online {
+            let live = match store.objects.get_view(lease_key(owner.node)) {
+                .Some(raw) => {
+                    let .Some(lease) = Lease.parse(raw.body) else { assert false }
+                    observe_lease(mut observed[node], owner.node, renewal_of(lease, raw.etag), mono, mono) is .Some(_)
+                },
+                .None => false,
+            }
+            if !live {
+                let name = "n${node}-${maximum + 1}"
+                let lease = Lease { node: name.clone(), address: "", expires_ms: wall + LEASE_MS, generation: mono + RELY_MS }
+                let registered = model_put(mut store, lease_key(name), std.bytes.of_str(lease.encode()), .New) ?? { assert false; "" }
+                let next = Owner { node: name.clone(), epoch: owner.epoch + 1, base: owner.base }
+                let claimed = model_put(mut store, "own", std.bytes.of_str(next.encode()), .Matches { etag: etag.clone() }) ?? { assert false; "" }
+                maximum += 1
+                assert next.epoch == maximum
+                nodes[node].name = name
+                nodes[node].epoch = maximum
+                nodes[node].etag = claimed
+                nodes[node].pending = .None
+                nodes[node].running = true
+                nodes[node].held = Held { etag: registered, until_ms: mono + RELY_MS, until_wall_ms: wall + RELY_MS }
+                // A second contender that read the same object cannot also win.
+                assert model_put(mut store, "own", std.bytes.of_str(first.encode()), .Matches { etag }) is .None
+            }
+        } else if op == 4 && eligible && owner.node == nodes[node].name && owner.base != owner.epoch {
+            if !image.is_empty() {
+                let _ = model_put(mut store, "e${owner.epoch}/${ltx.file_name(1, image.len())}", image.clone(), .Any)
+            }
+            let next = Owner { base: owner.epoch, ..owner.clone() }
+            nodes[node].etag = model_put(mut store, "own", std.bytes.of_str(next.encode()), .Matches { etag }) ?? { assert false; "" }
+            assert model_image(store, next.base) == image
+        } else if op == 5 && merging is .None && !image.is_empty() {
+            merging = .Some(ModelMerge { epoch: owner.base, image: image.clone(), old: [key.clone() for key in store.objects.keys() if key.starts_with("e${owner.base}/")] })
+        } else if op == 6 && merging is .Some(m) {
+            let before = model_image(store, m.epoch)
+            let _ = model_put(mut store, "e${m.epoch}/${ltx.file_name(1, m.image.len())}", m.image.clone(), .Any)
+            assert model_image(store, m.epoch) == before
+            merging = .Some(ModelMerge { published: true, ..m.clone() })
+        } else if op == 7 && merging is .Some(m) && m.published {
+            let before = model_image(store, m.epoch)
+            let replacement = "e${m.epoch}/${ltx.file_name(1, m.image.len())}"
+            if m.old.is_empty() { merging = .None }
+            else {
+                let old = m.old.clone()
+                let key = old.pop() ?? ""
+                if key != replacement { let _ = store.objects.remove(key) }
+                assert model_image(store, m.epoch) == before
+                merging = .Some(ModelMerge { old, ..m.clone() })
+            }
+        } else if op == 8 {
+            nodes[node].running = false
+            // An unflushed local write has no bucket object or successful confirmation.
+            if nodes[node].pending is .Some(write) && !write.uploaded { nodes[node].pending = .None }
+        } else if op == 9 { nodes[node].online = !nodes[node].online }
+        else if op == 10 {
+            let elapsed = if step < prelude.len() { LEASE_MS + 1 } else { random % 4000 + 1 }
+            mono += elapsed
+            for i in 0..nodes.len() { nodes[i].wall_ms += elapsed }
+            // Skew one node independently while the other nodes' clocks keep advancing.
+            nodes[node].wall_ms = if random & 1 == 0 { wall + 15_000 } else { std.u64.saturating_sub(wall, 20_000) }
+        } else if op == 11 {
+            let before = nodes[node].held.clone()
+            // Lost renewals and responses arriving after the old deadline cannot revive a node.
+            if eligible && random & 1 == 0 {
+                let lease = Lease { node: nodes[node].name.clone(), address: "", expires_ms: wall + LEASE_MS, generation: mono + RELY_MS }
+                if model_put(mut store, lease_key(nodes[node].name), std.bytes.of_str(lease.encode()), .Matches { etag: before.etag.clone() }) is .Some(renewed) {
+                    if mono + RELY_MS > before.until_ms { coverage |= 1u64 << 12 }
+                    nodes[node].held = Held { etag: renewed, until_ms: mono + RELY_MS, until_wall_ms: wall + RELY_MS }
+                }
+            } else {
+                if eligible && random & 2 != 0 {
+                    let lease = Lease { node: nodes[node].name.clone(), address: "", expires_ms: wall + LEASE_MS, generation: mono + RELY_MS }
+                    let _ = model_put(mut store, lease_key(nodes[node].name), std.bytes.of_str(lease.encode()), .Matches { etag: before.etag.clone() })
+                }
+                assert nodes[node].held.until_ms == before.until_ms && nodes[node].held.until_wall_ms == before.until_wall_ms
+                if mono >= before.until_ms || wall >= before.until_wall_ms { nodes[node].running = false }
+            }
+            if !nodes[node].etag.is_empty() && nodes[node].epoch < maximum {
+                assert model_put(mut store, "own", std.bytes.of_str(first.encode()), .Matches { etag: nodes[node].etag.clone() }) is .None
+            }
+        }
+        let .Some(now) = store.objects.get_view("own") else { assert false }
+        let .Some(current) = Owner.parse(now.body) else { assert false }
+        assert current.epoch == maximum
+        // Production read-only turns may return under their local lease alone. A later
+        // owner therefore cannot publish while any prior live process can rely on that lease.
+        for n in nodes {
+            if n.running && n.epoch > 0 && n.epoch < maximum { assert mono >= n.held.until_ms }
+        }
+        let recovered = model_image(store, current.base)
+        for n in confirmed.keys() {
+            assert n <= recovered.len() && recovered[n - 1] == (confirmed.lookup(n) ?? 0)
+        }
+    }
+    coverage
+}
+
+test "128 seeded state machine schedules fence stale epochs and preserve confirmed prefixes" {
+    provide { std.sys.Clock.Live, std.sys.SystemStdio } {
+        let began = std.sys.Clock.now()
+        let coverage: u64 = 0
+        for seed in 1..129 { coverage |= model_protocol(seed) }
+        assert coverage == 8191
+        std.sys.Stdio.eprintln("128 schedules, 12288 steps: ${(std.sys.Clock.now() - began) / 1_000_000} ms")
+    }
+}
+
+test "lease observations charge expiry at request start and never resurrect dead names" {
+    let seen = lease_cache()
+    assert observe_lease(mut seen, "a", .Generation { stamp: 1 }, 0, 0) == .Some(LEASE_MS)
+    // The response can be older than a concurrent renewal; its delivery time proves no expiry.
+    assert observe_lease(mut seen, "a", .Generation { stamp: 1 }, RELY_MS - 1, 2 * LEASE_MS) == .Some(LEASE_MS)
+    assert observe_lease(mut seen, "a", .Generation { stamp: 2 }, 2 * LEASE_MS, 2 * LEASE_MS) == .Some(3 * LEASE_MS)
+    assert observe_lease(mut seen, "a", .Generation { stamp: 2 }, 3 * LEASE_MS, 3 * LEASE_MS) is .None
+    assert observe_lease(mut seen, "a", .Generation { stamp: 3 }, 3 * LEASE_MS, 3 * LEASE_MS) is .None
+}
+
+test "every five disk confirmation intersects every allowed crash recovery set" {
+    let names = ["a", "b", "c", "d", "e"]
+    for written in 0..32 {
+        let v = Votes { epoch: 7, voters: "a,b,c,d,e", through: 0, pending: 1, heard: Set.new<str>() }
+        let confirmed = false
+        // Reverse delivery, duplicates, and acknowledgements from a different epoch.
+        for step in 0..4 {
+            let i = 4 - step
+            assert !v.count(names[i], 6, 1)
+            if written & (1u64 << i) != 0 && written & 1 != 0 {
+                if v.count(names[i], 7, 1) { confirmed = true }
+                assert !v.count(names[i], 7, 1)
+            }
+        }
+        assert confirmed == (written & 1 != 0 && model_count(written) >= 3)
+        for recovered in 0..32 {
+            if confirmed && (model_count(recovered) >= 3 || recovered & 1 != 0) {
+                assert written & recovered != 0
+            }
+        }
+    }
+}

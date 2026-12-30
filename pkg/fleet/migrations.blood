@@ -76,14 +76,16 @@ priv fn active_nodes(b: bucket.Bucket, mut seen: Map<str, u64>) -> bool needs { 
         let page = b.list("nodes/", after, 1000)?
         for entry in page.entries {
             after = .Some(entry.key.clone())
+            let began = mono_ms()
             let raw = b.get(entry.key)? ?? continue
             let l = Lease.parse(raw.body) ?? fail bucket.Unavailable { why: "Bad lease at ${entry.key}" }
-            // Also wait out an unchanged lease by our own steady clock. A fast wall
-            // clock on the deploying machine must not let it pass a live writer.
+            if lease_key(l.node) != entry.key { fail bucket.Unavailable { why: "Lease has the wrong name" } }
+            // Wait out an unchanged renewal on a steady clock. A delayed response must
+            // not expire a writer that renewed after this GET started.
             let now = mono_ms()
-            let key = "${entry.key}:${raw.etag}"
+            let key = if l.generation == 0 { "${entry.key}:etag:${raw.etag}" } else { "${entry.key}:mono:${l.generation}" }
             if !seen.contains(key) { seen.insert(key.clone(), now) }
-            if l.expires_ms + CLOCK_SLACK_MS >= wall_ms() || now < (seen.lookup(key) ?? now) + RELY_MS { active = true }
+            if began < (seen.lookup(key) ?? now) + LEASE_MS { active = true }
         }
         if !page.more { return active }
     }

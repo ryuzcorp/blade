@@ -38,8 +38,8 @@ pub struct Fleet {
     node: str
     address: str
     lease: std.sync.Mutex<Held>
-    /// Nodes that turned out to be gone.
-    gone: std.sync.Mutex<Set<str>>
+    /// Renewals timed by this node, and names that are permanently gone.
+    leases: std.sync.Mutex<LeaseCache>
     objects: std.sync.Mutex<Map<str, Jobs>>
     errands: std.sync.Channel<Errand>
     litter: std.sync.Channel<Litter>
@@ -169,17 +169,17 @@ priv fn serve(link_fd: i32, data: str, cells: u64, settings: Settings) -> u8 nee
         transfers: std.sync.Mutex.new<Transfers>(Transfers {}),
         initial, applied: std.sync.Channel.unbounded<bool>(),
         link: move link, sending: std.sync.Mutex.new<()>(()), bucket, data: data.clone(), cells, node, address, journal, keys_etag: keys.etag, confirming: settings.peers, peers: std.sync.Mutex.new<Peers>(Peers.new()),
-        lease: std.sync.Mutex.new<Held>(lease), gone: std.sync.Mutex.new<Set<str>>(Set.new<str>()), objects: std.sync.Mutex.new<Map<str, Jobs>>(Map.new<str, Jobs>()),
+        lease: std.sync.Mutex.new<Held>(lease), leases: std.sync.Mutex.new<LeaseCache>(lease_cache()), objects: std.sync.Mutex.new<Map<str, Jobs>>(Map.new<str, Jobs>()),
         errands: std.sync.Channel.unbounded<Errand>(), litter: std.sync.Channel.unbounded<Litter>(), asked: std.sync.Mutex.new<Map<u64, Asked>>(Map.new<u64, Asked>()),
     }
     let _ = std.tasks.run_workers<()>(7 + SWEEPERS + WORKERS, |me: u64| { f.run_thread(me) })
     // Only for the compiler: `stop` has ended the process.
-    let Fleet { link, sending, transfers, lease, gone, peers, objects, errands, litter, asked, applied, .. } = move f
+    let Fleet { link, sending, transfers, lease, leases, peers, objects, errands, litter, asked, applied, .. } = move f
     std.sys.Net.close_quiet(move link)
     let _ = std.sync.Mutex.into_inner(move transfers)
     std.sync.Mutex.into_inner(move sending)
     let _ = std.sync.Mutex.into_inner(move lease)
-    let _ = std.sync.Mutex.into_inner(move gone)
+    let _ = std.sync.Mutex.into_inner(move leases)
     let _ = std.sync.Mutex.into_inner(move peers)
     let _ = std.sync.Mutex.into_inner(move objects)
     let _ = std.sync.Mutex.into_inner(move asked)

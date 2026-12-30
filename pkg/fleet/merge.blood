@@ -36,6 +36,11 @@ priv fn Pages.close(move p: Pages) needs { std.sys.Fs } {
 priv fn Pages.advance(mut p: Pages) needs { std.sys.Fs } fails { BadChanges } {
     loop {
         let page = try { p.decoder.next(mut p.input)? } catch { ltx.Corrupt { why } => fail BadChanges { why } }
+        if p.decoder.is_done() {
+            if !p.input.is_empty() || (try { std.sys.Fs.read_some(p.fd, mut p.input)? } catch { e => fail disk_failure(e) }) != 0 {
+                fail BadChanges { why: "bytes follow the LTX trailer" }
+            }
+        }
         if page is .Some(_) || p.decoder.is_done() {
             p.page = page
             return
@@ -46,6 +51,22 @@ priv fn Pages.advance(mut p: Pages) needs { std.sys.Fs } fails { BadChanges } {
 
 priv fn Pages.header(p: Pages) -> ltx.Header fails { BadChanges } {
     p.decoder.header() ?? fail BadChanges { why: "the file has no header" }
+}
+
+/// A valid checksum cannot make a segment with a different transaction range fit its key.
+priv fn check_piece(path: str, expected: Piece) needs { std.sys.Fs } fails { BadChanges } {
+    let pages = Pages.open(path)?
+    let header = try Pages.header(pages)
+    Pages.close(move pages)
+    let h = header?
+    if h.min != expected.from || h.max != expected.to { fail BadChanges { why: "the change has the wrong name" } }
+}
+
+/// A range is applied exactly once, with the same page size throughout the chain.
+priv fn follows(before: ltx.Header, after: ltx.Header) fails { BadChanges } {
+    if before.max == std.u64.MAX || after.min != before.max + 1 || after.page_size != before.page_size {
+        fail BadChanges { why: "the change files do not follow each other" }
+    }
 }
 
 /// Makes the change files `paths`, oldest first and without gaps, one file at `to`.
@@ -62,19 +83,21 @@ pub fn merge_changes(paths: [str], to: str) needs { std.sys.Fs } fails { BadChan
 priv fn merge_sources(mut sources: Vec<Pages>, to: str) needs { std.sys.Fs } fails { BadChanges } {
     let first = sources[0].header()?
     let last = sources[sources.len() - 1].header()?
+    // A version past any subsequent truncation is gone, even after the database grows.
+    let limits = std.Vec.filled<u32>(sources.len(), last.pages)
+    let limit = last.pages
+    for step in 0..sources.len() {
+        let i = sources.len() - step - 1
+        let h = sources[i].header()?
+        limit = std.num.min(limit, h.pages)
+        limits[i] = limit
+        if i > 0 { follows(sources[i - 1].header()?, h)? }
+    }
+    let erased_from = limit
     let file = (try { std.sys.Fs.open(to, .Truncate)? } catch { e => fail disk_failure(e) })
     defer std.sys.Fs.close_quiet(move file)
     let out = std.bytes.Bytes.new()
     let encoder = ltx.Encoder.new(ltx.Header { page_size: last.page_size, pages: last.pages, min: first.min, max: last.max, timestamp_ms: last.timestamp_ms }, mut out)
-    // A restore can shrink the file. Later growth must not bring a page
-    // of the discarded tail back, even when all three changes merge.
-    let live = std.Vec.filled<u32>(sources.len(), last.pages)
-    let limit = last.pages
-    for step in 0..sources.len() {
-        let i = sources.len() - 1 - step
-        limit = std.num.min(limit, sources[i].header()?.pages)
-        live[i] = limit
-    }
     let filled: u32 = 0
     loop {
         // The lowest page any file is at. Of several versions the last file's counts.
@@ -85,9 +108,10 @@ priv fn merge_sources(mut sources: Vec<Pages>, to: str) needs { std.sys.Fs } fai
             if comes_first { next = .Some((page.number, i)) }
         }
         let .Some((number, newest)) = next else { break }
-        if number <= live[newest] && sources[newest].page is .Some(page) {
+        if number <= limits[newest] && sources[newest].page is .Some(page) {
             // Files that begin with the first change have to have every page.
-            while first.min == 1 && filled + 1 < number {
+            if first.min != 1 { filled = std.num.max(filled, erased_from) }
+            while filled + 1 < number {
                 filled += 1
                 if filled != ltx.lock_page(last.page_size) { encoder.page(filled, std.Vec.filled<u8>(last.page_size.to_u64(), 0), mut out) }
             }
@@ -102,6 +126,16 @@ priv fn merge_sources(mut sources: Vec<Pages>, to: str) needs { std.sys.Fs } fai
             out.clear()
         }
     }
+    // Regrowth without a page frame must erase old bytes when this is an incremental merge too.
+    if first.min != 1 { filled = std.num.max(filled, erased_from) }
+    while filled < last.pages {
+        filled += 1
+        if filled != ltx.lock_page(last.page_size) { encoder.page(filled, std.Vec.filled<u8>(last.page_size.to_u64(), 0), mut out) }
+        if out.len() >= IO_BYTES {
+            (try { std.sys.Fs.write_all(file, out.view_of())? } catch { e => fail disk_failure(e) })
+            out.clear()
+        }
+    }
     encoder.finish(mut out)
     (try { std.sys.Fs.write_all(file, out.view_of())? } catch { e => fail disk_failure(e) })
 }
@@ -110,10 +144,14 @@ priv fn merge_sources(mut sources: Vec<Pages>, to: str) needs { std.sys.Fs } fai
 pub fn build_database(paths: [str], to: str) needs { std.sys.Fs } fails { BadChanges } {
     let db = (try { std.sys.Fs.open(to, .Truncate)? } catch { e => fail disk_failure(e) })
     defer std.sys.Fs.close_quiet(move db)
+    let previous: Option<ltx.Header> = .None
     for i in 0..paths.len() {
         let pages = Pages.open(paths[i])?
         let done = try {
             let h = pages.header()?
+            if previous is .Some(before) { follows(before, h)? }
+            else if h.min != 1 { fail BadChanges { why: "the database has no initial snapshot" } }
+            previous = .Some(h)
             while std.mem.replace(mut pages.page, .None) is .Some(page) {
                 let _ = (try { std.sys.Fs.write_at(db, (page.number - 1).to_u64() * h.page_size.to_u64(), page.data)? } catch { e => fail disk_failure(e) })
                 pages.advance()?

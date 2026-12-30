@@ -112,6 +112,8 @@ priv fn Decoder.read_index(mut d: Decoder, mut input: std.bytes.Bytes) -> bool f
 
 priv fn Decoder.read_trailer(mut d: Decoder, mut input: std.bytes.Bytes) -> bool fails { Corrupt } {
     if input.len() < TRAILER_BYTES { return false }
+    let trailer = std.bytes.Reader.new(input)
+    if (trailer.u64_be() ?? 1) != 0 { fail Corrupt { why: "a database checksum is not supported" } }
     d.take(mut input, 8)
     let r = std.bytes.Reader.new(input)
     if (r.u64_be() ?? 0) != d.crc.sum() { fail Corrupt { why: "the checksum is wrong" } }

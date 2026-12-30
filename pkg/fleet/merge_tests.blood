@@ -1,0 +1,207 @@
+namespace fleet
+
+test "compaction never resurrects pages erased by an intermediate truncation" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+        let dir = "/tmp/blade-merge-${std.sys.Clock.now()}"
+        std.sys.Fs.make_dir_all(dir)?
+        defer { let _ = try std.sys.Fs.remove_tree(dir) }
+        model_change("${dir}/a", 1, 1, 4, [1, 2, 3, 4], 7)?
+        model_change("${dir}/b", 2, 2, 1, [1], 8)?
+        model_change("${dir}/c", 3, 3, 4, [3], 9)?
+        let paths = ["${dir}/a", "${dir}/b", "${dir}/c"]
+        build_database(paths, "${dir}/plain")?
+        merge_changes(paths, "${dir}/merged")?
+        build_database(["${dir}/merged"], "${dir}/compact")?
+        assert std.sys.Fs.read("${dir}/plain")? == std.sys.Fs.read("${dir}/compact")?
+        // A non-base merge must explicitly erase regrown pages in the preceding database.
+        merge_changes(["${dir}/b", "${dir}/c"], "${dir}/tail")?
+        build_database(["${dir}/a", "${dir}/tail"], "${dir}/compact")?
+        assert std.sys.Fs.read("${dir}/plain")? == std.sys.Fs.read("${dir}/compact")?
+    }
+}
+
+test "recovery and merge reject transaction gaps overlaps and reversed chains" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+        let dir = "/tmp/blade-chain-${std.sys.Clock.now()}"
+        std.sys.Fs.make_dir_all(dir)?
+        defer { let _ = try std.sys.Fs.remove_tree(dir) }
+        model_change("${dir}/a", 1, 2, 1, [1], 7)?
+        model_change("${dir}/b", 4, 4, 1, [1], 8)?
+        model_change("${dir}/c", 2, 3, 1, [1], 9)?
+        for paths in [["${dir}/a", "${dir}/b"], ["${dir}/a", "${dir}/c"], ["${dir}/c", "${dir}/a"]] {
+            assert (try merge_changes(paths, "${dir}/merged")).is_err()
+            assert (try build_database(paths, "${dir}/db")).is_err()
+        }
+    }
+}
+
+test "recovery refuses trailing bytes after a valid LTX checksum" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+        let dir = "/tmp/blade-tail-${std.sys.Clock.now()}"
+        std.sys.Fs.make_dir_all(dir)?
+        defer { let _ = try std.sys.Fs.remove_tree(dir) }
+        model_change("${dir}/a", 1, 1, 1, [1], 7)?
+        let bytes = std.sys.Fs.read("${dir}/a")?
+        bytes.push(1)
+        std.sys.Fs.write("${dir}/a", bytes)?
+        assert (try build_database(["${dir}/a"], "${dir}/db")).is_err()
+    }
+}
+
+test "the maximum transaction range terminates selection without wrapping" {
+    let top = std.u64.MAX
+    assert chosen([piece(1, top, 0)]) == "1-${top}"
+    assert chosen([piece(1, top - 1, 0), piece(top, top, 0)]) == "1-${top - 1} ${top}-${top}"
+    assert choose_pieces([piece(0, 1, 0)]) is .None
+    assert choose_pieces([piece(3, 2, 0)]) is .None
+}
+
+test "the fleet merger survives a failed upload and retires only an old epoch during takeover" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.SystemProcess, std.sys.Random.Fixed, std.sys.SystemStdio, std.tasks.PoolTasks, std.sys.Clock.Live } {
+        let dir = "/tmp/blade-merge-takeover-${std.sys.Clock.now()}"
+        std.sys.Fs.make_dir_all(dir)?
+        defer { let _ = try std.sys.Fs.remove_tree(dir) }
+        provide { ModelBucket } {
+            let a = model_fleet("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "${dir}/a")?
+            defer model_close(move a)
+            let b = model_fleet("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "${dir}/b")?
+            defer model_close(move b)
+            let o = ObjectId { cls: "Thing", id: ID }
+            let .Here { mine: first } = a.find_owner(o)? else { assert false; return }
+            let mine = first
+            let oracle = ModelOracle {}
+            for n in 1..=MERGE_COUNT {
+                mine = model_write(a, o, mine, n.to_u8())?
+                oracle.confirmed.push(n.to_u8())
+            }
+            // The new owner has listed/fetched the old layout, but has not yet published its base.
+            let .Here { mine: taking } = b.find_owner(o)? else { assert false; return }
+            assert taking.epoch > mine.epoch && taking.base == mine.epoch
+            ModelControl.partition(true)
+            let failed: Option<Owned> = try a.merge(o, mine)
+            assert failed is .None
+            ModelControl.partition(false)
+            for p in mine.pieces {
+                assert std.sys.Fs.exists(wire.change_file(a.data, o.cls, o.id, mine.epoch, p.from, p.to))?
+            }
+            let compacted = a.merge(o, mine)?
+            assert compacted.pieces.len() == 1 && compacted.last() == MERGE_COUNT
+            // Finish the old sweeper's delayed deletions before the recipient adopts its fetched files.
+            for p in mine.pieces { a.bucket.delete(change_key(o, mine.epoch, p))? }
+            let adopted = b.adopt(o, taking)?
+            oracle.epochs = adopted.epoch
+            model_assert(b, adopted, mut oracle)?
+            assert !a.is_owner(o, mine.epoch, mine.etag)?
+        }
+    }
+}
+
+test "wall clock skew cannot take an object from a leader with a live monotonic lease" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.SystemProcess, std.sys.Random.Fixed, std.sys.SystemStdio, std.tasks.PoolTasks, std.sys.Clock.Live } {
+        let dir = "/tmp/blade-skew-${std.sys.Clock.now()}"
+        std.sys.Fs.make_dir_all(dir)?
+        defer { let _ = try std.sys.Fs.remove_tree(dir) }
+        provide { ModelBucket } {
+            let f = model_fleet("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", dir)?
+            defer model_close(move f)
+            let o = ObjectId { cls: "Thing", id: ID }
+            let node = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            let old = Owner { node: node.clone(), epoch: 1, base: 1 }
+            let _ = f.bucket.put(o.owner_key(), old.encode(), .New)?
+            let _ = f.bucket.put(lease_key(node), Lease { node: node.clone(), address: "leader:1", expires_ms: LEASE_MS }.encode(), .New)?
+            // The leader's clocks are both at zero and its monotonic reliance lasts RELY_MS.
+            // Only the observer's wall clock jumps; no monotonic time has elapsed on either node.
+            ModelControl.clocks(0, 100_000)
+            let found = f.find_owner(o)?
+            assert found is .There { node: at, .. } && at == node
+            let record = f.bucket.get(o.owner_key())? ?? { assert false; bucket.Object { body: [], etag: "" } }
+            assert Owner.parse(record.body) == .Some(old)
+        }
+    }
+}
+
+test "a delayed lease reply cannot hide a renewal and advance ownership" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.SystemProcess, std.sys.Random.Fixed, std.sys.SystemStdio, std.tasks.PoolTasks, std.sys.Clock.Live } {
+        let dir = "/tmp/blade-slow-lease-${std.sys.Clock.now()}"
+        std.sys.Fs.make_dir_all(dir)?
+        defer { let _ = try std.sys.Fs.remove_tree(dir) }
+        provide { ModelBucket } {
+            let f = model_fleet("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", dir)?
+            defer model_close(move f)
+            let o = ObjectId { cls: "Thing", id: ID }
+            let node = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            let owner = Owner { node: node.clone(), epoch: 1, base: 1 }
+            let _ = f.bucket.put(o.owner_key(), owner.encode(), .New)?
+            let _ = f.bucket.put(lease_key(node), Lease { node: node.clone(), address: "leader:1", expires_ms: LEASE_MS, generation: RELY_MS }.encode(), .New)?
+            assert f.find_owner(o)? is .There { .. }
+            ModelControl.clocks(RELY_MS - 1, 100_000)
+            ModelControl.delay_lease_read(5000, .Some(Lease { node, address: "leader:1", expires_ms: 22_000, generation: 20_500 }))
+            assert f.find_owner(o)? is .There { .. }
+            let raw = f.bucket.get(o.owner_key())? ?? { assert false; bucket.Object { body: [], etag: "" } }
+            assert Owner.parse(raw.body) == .Some(owner)
+        }
+    }
+}
+
+test "deployment draining also charges lease expiry at the start of its GET" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.SystemProcess, std.sys.Random.Fixed, std.sys.SystemStdio, std.tasks.PoolTasks, std.sys.Clock.Live } {
+        provide { ModelBucket } {
+            let b = model_bucket()
+            let node = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            let _ = b.put(lease_key(node), Lease { node: node.clone(), address: "", expires_ms: LEASE_MS, generation: RELY_MS }.encode(), .New)?
+            let seen = Map.new<str, u64>()
+            assert active_nodes(b, mut seen)?
+            ModelControl.clocks(RELY_MS - 1, 100_000)
+            ModelControl.delay_lease_read(5000, .Some(Lease { node, address: "", expires_ms: 22_000, generation: 20_500 }))
+            assert active_nodes(b, mut seen)?
+        }
+    }
+}
+
+test "a damaged lease fails closed instead of declaring its writer dead" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.SystemProcess, std.sys.Random.Fixed, std.sys.SystemStdio, std.tasks.PoolTasks, std.sys.Clock.Live } {
+        let dir = "/tmp/blade-damaged-lease-${std.sys.Clock.now()}"
+        std.sys.Fs.make_dir_all(dir)?
+        defer { let _ = try std.sys.Fs.remove_tree(dir) }
+        provide { ModelBucket } {
+            let f = model_fleet("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", dir)?
+            defer model_close(move f)
+            let node = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            let _ = f.bucket.put(lease_key(node), "broken", .New)?
+            assert (try f.address_of(node)).is_err()
+        }
+    }
+}
+
+test "peer discovery uses generation and monotonic time instead of wall time or ETags" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.SystemProcess, std.sys.Random.Fixed, std.sys.SystemStdio, std.tasks.PoolTasks, std.sys.Clock.Live } {
+        let dir = "/tmp/blade-peer-clock-${std.sys.Clock.now()}"
+        std.sys.Fs.make_dir_all(dir)?
+        defer { let _ = try std.sys.Fs.remove_tree(dir) }
+        provide { ModelBucket } {
+            let f = model_fleet("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", dir)?
+            defer model_close(move f)
+            let node = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            let lease = Lease { node: node.clone(), address: "peer:1", expires_ms: LEASE_MS, generation: RELY_MS }
+            let _ = f.bucket.put(lease_key(node), lease.encode(), .New)?
+            ModelControl.clocks(0, 100_000)
+            let first = f.members()?
+            assert first.len() == 1 && first[0].observed_until_ms == LEASE_MS
+            ModelControl.clocks(LEASE_MS - 1, 0)
+            let still = f.members()?
+            assert still.len() == 1 && still[0].observed_until_ms == LEASE_MS
+            // Some stores change ETags for the same body. It is not a new renewal.
+            let _ = f.bucket.put(lease_key(node), lease.encode(), .Any)?
+            ModelControl.clocks(LEASE_MS, 0)
+            assert f.members()?.is_empty()
+        }
+    }
+}
+
+test "legacy leases remain readable and remote records cannot supply observation deadlines" {
+    let old = Lease.parse("{\"node\":\"a\",\"address\":\"peer:1\",\"expires_ms\":12}") ?? { assert false; Lease { node: "", address: "", expires_ms: 0 } }
+    assert old.generation == 0 && old.observed_until_ms == 0
+    let remote = Lease.parse("{\"node\":\"a\",\"address\":\"peer:1\",\"expires_ms\":12,\"generation\":7,\"observed_until_ms\":999999}") ?? { assert false; Lease { node: "", address: "", expires_ms: 0 } }
+    assert remote.generation == 7 && remote.observed_until_ms == 0
+    assert Lease.parse("{\"node\":\"a\",\"address\":\"peer:1\",\"expires_ms\":12,\"generation\":\"bad\"}") is .None
+}

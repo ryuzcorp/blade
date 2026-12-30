@@ -58,6 +58,7 @@ priv fn page_map(move indexes: Vec<ltx.Index>) -> Hydration fails { BadChanges }
     for step in 0..indexes.len() {
         let i = indexes.len() - 1 - step
         let h = indexes[i].header
+        if i > 0 { follows(indexes[i - 1].header, h)? }
         if h.page_size != last.page_size { fail BadChanges { why: "the page size changed" } }
         limit = std.num.min(limit, h.pages.to_u64())
         for at in 0..indexes[i].places.len() {

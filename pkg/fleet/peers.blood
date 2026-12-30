@@ -76,12 +76,7 @@ pub fn Fleet.members(f: Fleet) -> Vec<Lease> needs { FleetServices } fails { buc
             if !entry.key.starts_with("nodes/") || entry.key == lease_key(f.node) { continue }
             let name = entry.key[6..entry.key.len()]
             if !name.ends_with(".json") || !node_name(name[0..name.len() - 5]) { continue }
-            if f.gone.with(|mut gone: Set<str>| -> bool { gone.contains(name[0..name.len() - 5]) }) { continue }
-            let raw = f.bucket.get(entry.key)? ?? continue
-            let l = Lease.parse(raw.body) ?? fail bucket.Unavailable { why: "damaged lease" }
-            if lease_key(l.node) != entry.key { fail bucket.Unavailable { why: "lease has the wrong name" } }
-            if l.expires_ms + CLOCK_SLACK_MS >= wall_ms() { others.push(l) }
-            else { f.gone.with(|mut gone: Set<str>| { gone.insert(l.node.clone()) }) }
+            if live_lease(f, name[0..name.len() - 5].clone())? is .Some(l) { others.push(l) }
         }
         if !page.more { return others }
     }
@@ -162,7 +157,7 @@ pub fn Fleet.enlist(f: Fleet, o: ObjectId, mine: Owned) -> Owned needs { FleetSe
 
 priv fn Peers.can_vote(p: Peers, key: str, epoch: u64) -> bool needs { std.sys.Clock } {
     if p.fresh <= mono_ms() || p.others.is_empty() || (p.closed.lookup(key) ?? 0) >= epoch { return false }
-    for l in p.others { if l.expires_ms <= wall_ms() + MARGIN_MS { return false } }
+    for l in p.others { if l.observed_until_ms <= mono_ms() + MARGIN_MS { return false } }
     true
 }
 

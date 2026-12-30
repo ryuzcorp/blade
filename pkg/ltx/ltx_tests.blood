@@ -115,6 +115,35 @@ test "file names round trip" {
     assert parse_name("0000000000000001_0000000000000001.ltx") is .None
     assert parse_name("000000000000000g-0000000000000001.ltx") is .None
     assert parse_name("000000000000001-0000000000000001.ltx") is .None
+    assert parse_name(file_name(0, 1)) is .None
+    assert parse_name(file_name(2, 1)) is .None
+}
+
+test "duplicate and reordered frames never complete even with a matching checksum" {
+    for numbers in [[1u32, 1u32], [2u32, 1u32]] {
+        let out = std.bytes.Bytes.new()
+        let e = Encoder.new(Header { page_size: 512, pages: 2, min: 2, max: 2, timestamp_ms: 0 }, mut out)
+        for n in numbers { e.page(n, zeros(512), mut out) }
+        e.finish(mut out)
+        assert (try decode_all(out.view_of())).is_err()
+        assert (try read_index(out.view_of()[0..HEADER_BYTES], out.len(), out.view_of())).is_err()
+    }
+}
+
+test "streaming and indexed readers both reject a database checksum" {
+    let out = std.bytes.Bytes.new()
+    let e = Encoder.new(Header { page_size: 512, pages: 1, min: 2, max: 2, timestamp_ms: 0 }, mut out)
+    e.finish(mut out)
+    let bytes = out.into_vec()
+    bytes[bytes.len() - 9] = 1
+    // No page frames: the CRC covers these raw bytes exactly.
+    let crc = Crc.new()
+    crc.update(bytes.view_of()[0..bytes.len() - 8])
+    let fixed = std.bytes.Bytes.new()
+    fixed.push_bytes(bytes.view_of()[0..bytes.len() - 8])
+    fixed.push_u64_be(crc.sum())
+    assert (try read_index(fixed.view_of()[0..HEADER_BYTES], fixed.len(), fixed.view_of())).is_err()
+    assert (try decode_all(fixed.view_of())).is_err()
 }
 
 test "lock page" {

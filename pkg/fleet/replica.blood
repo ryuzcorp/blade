@@ -95,6 +95,7 @@ priv fn Fleet.restore(f: Fleet, o: ObjectId, owner: Owner) -> (Vec<Piece>, Optio
                 for p in mut found { p.kept = false }
                 if f.start_copy(o, owner, found)? is .Some(copy) { return (found, .Some(copy)) }
             } else if f.fetch(o, owner, found)? {
+                for p in found { check_piece(f.change_path(o, owner.epoch, p), p)? }
                 build_database(f.change_paths(o, owner.epoch, found), wire.local_file(f.data, o.cls, o.id, owner.epoch))?
                 return (found, .None)
             }
@@ -157,7 +158,10 @@ priv fn Fleet.list_pieces(f: Fleet, o: ObjectId, epoch: u64) -> Option<Vec<Piece
 priv fn choose_pieces(found: [Piece]) -> Option<Vec<Piece>> {
     let chosen: Vec<Piece> = []
     let last: u64 = 0
-    for i in 0..found.len() { last = std.num.max(last, found[i].to) }
+    for i in 0..found.len() {
+        if found[i].from == 0 || found[i].from > found[i].to { return .None }
+        last = std.num.max(last, found[i].to)
+    }
     let from: u64 = 1
     while from <= last {
         let best: Option<Piece> = .None
@@ -166,8 +170,9 @@ priv fn choose_pieces(found: [Piece]) -> Option<Vec<Piece>> {
             if found[i].from == from && longer { best = .Some(found[i]) }
         }
         let .Some(piece) = best else { return .None }
-        from = piece.to + 1
         chosen.push(piece)
+        if piece.to == last { break }
+        from = piece.to + 1
     }
     .Some(chosen)
 }

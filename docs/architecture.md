@@ -653,7 +653,7 @@ hears how that ended, then looks for the next change.
 
 **A migration.** The deploy command conditionally replaces `app.json` with the target digest, a writer's
 name and a deadline. Nodes register their leases before reading that pointer. A node that sees the fence
-on joining withdraws its lease and waits. One already serving stops its cells, drains uploads and votes,
+on joining withdraws its temporary lease and waits, then registers a fresh name. One already serving stops its cells, drains uploads and votes,
 then rejoins. The writer waits out the leases and checks the receipts of the last voters before moving a
 class. The same rule as for takeover tells it when every confirmed change is in the bucket.
 
@@ -721,7 +721,10 @@ looks there first, so a page from the bucket can never take the place of a newer
 
 **Leases** last 12 seconds. Every two seconds `fleet` starts a conditional renewal. Before the PUT it reads the
 monotonic and wall clocks. On success it sends `front` both readings plus 10.5 seconds. A late reply cannot extend
-an expired deadline. Other nodes wait an extra second past the recorded expiry before taking over.
+an expired deadline. Each renewal includes a monotonic generation, so wall-clock rollback cannot repeat it.
+Other nodes wait for an unchanged generation over a full lease interval on their own monotonic clock,
+charging expiry at GET start so a delayed reply cannot hide a renewal. A new observer can need one lease
+interval to establish expiry. [The verification suite](fleet-verification.md) records the assumptions and fault schedules.
 
 `front` checks both clocks after each poll and before each socket write, including retries of buffered bytes.
 If either deadline has passed, it closes the links without dispatching another turn or sending a queued reply.
