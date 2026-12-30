@@ -1,0 +1,273 @@
+Keep the transport of a drained HttpStream on explicit keep-alive. A reused
+connection reports a peer close separately until the first response byte.
+TLS handles belong to their provider, so let successive requests share its
+slot table while choosing the client identity for each new handshake.
+
+--- a/http/client/error.blood
++++ b/http/client/error.blood
+@@ -41,6 +41,7 @@
+     Tls { kind: TlsErrorKind, detail: str },
+     Timeout { phase: TimeoutPhase },
+     Cancelled,
++    PeerClosed,
+     Transport { detail: str },
+     BodyRead { detail: str },
+ }
+@@ -99,7 +100,7 @@
+                 TimeoutPhase.Header | TimeoutPhase.Idle | TimeoutPhase.Total =>
+                     allow_non_idempotent || method.is_idempotent(),
+             },
+-            RequestError.Transport { .. } | RequestError.BodyRead { .. } =>
++            RequestError.PeerClosed | RequestError.Transport { .. } | RequestError.BodyRead { .. } =>
+                 allow_non_idempotent || method.is_idempotent(),
+             RequestError.InvalidUrl { .. }
+                 | RequestError.InvalidHeader { .. }
+@@ -227,6 +228,7 @@
+             s.push(client_timeout_phase_name(phase))
+         },
+         RequestError.Cancelled => s.push("cancelled"),
++        RequestError.PeerClosed => s.push("connection closed"),
+         RequestError.Transport { detail } => { s.push("transport: "); s.push(detail) },
+         RequestError.BodyRead { detail } => { s.push("body read: "); s.push(detail) },
+     }
+--- a/http/client/request.blood
++++ b/http/client/request.blood
+@@ -152,6 +152,7 @@
+                 },
+                 .Timeout(phase) => .Timeout(phase),
+                 .Cancelled => .Cancelled,
++                .PeerClosed => .PeerClosed,
+                 .Transport(detail) => {
+                     std.text.zeroize(mut detail)
+                     .Transport(detail)
+--- a/http/client_core_tests.blood
++++ b/http/client_core_tests.blood
+@@ -740,7 +740,7 @@
+                 .Dns { host, detail } => host.len() == 0 && detail.len() == 0,
+                 .Tls { detail, .. } => detail.len() == 0,
+                 .Timeout => true,
+-                .Cancelled => true,
++                .Cancelled | .PeerClosed => true,
+                 .Transport(detail) => detail.len() == 0,
+                 .BodyRead(detail) => detail.len() == 0,
+             }
+--- a/http/h1/stream_client.blood
++++ b/http/h1/stream_client.blood
+@@ -116,6 +116,7 @@
+     priv req_method: Method,
+     priv req_url: str,
+     priv finished: bool,
++    priv keep_alive: bool,
+     priv secure: bool,
+ }
+
+@@ -397,6 +398,7 @@
+ /// `EADDRNOTAVAIL`) also stay `Transport` rather than pre-wire `RequestError.Connect` because
+ /// request bytes may already be on the wire (and `Connect` is retryable for every method).
+ priv fn stream_io_err(method: Method, url: str, err: std.sys.IoError) -> ClientError {
++    if http.internal.io_kind_is_peer_closed(err.kind) { return stream_req_err(method, url, .PeerClosed) }
+     stream_req_err(method, url, RequestError.Transport { detail: std.text.show(err) })
+ }
+
+@@ -533,7 +535,7 @@
+             .Some(n) => {
+                 if n == 0u64 {
+                     stream_check_cancel(cancel, method, url)?
+-                    fail stream_req_err(method, url, RequestError.Transport { detail: "HTTP request write made no progress" })
++                    fail stream_req_err(method, url, .PeerClosed)
+                 }
+                 if n > total - sent { sent = total } else { sent += n }
+             },
+@@ -637,7 +639,7 @@
+             .Some(n) => {
+                 if n == 0u64 {
+                     stream_check_cancel(cancel, method, url)?
+-                    fail stream_req_err(method, url, RequestError.Transport { detail: "TLS request write made no progress" })
++                    fail stream_req_err(method, url, .PeerClosed)
+                 }
+                 if n > total - sent { sent = total } else { sent += n }
+             },
+@@ -921,12 +923,16 @@
+                 } catch {
+                     err => {
+                         if is_tls { step_buf.zeroize() }
++                        if (interim > 0 || !rx.is_empty()) && stream_peer_closed(err) {
++                            fail stream_req_err(method, url, .BodyRead { detail: "incomplete response head" })
++                        }
+                         fail err
+                     },
+                 }
+                 if got == 0u64 {
+                     if is_tls { step_buf.zeroize() }
+                     stream_check_cancel(cancel, method, url)?
++                    if interim == 0 && rx.is_empty() { fail stream_req_err(method, url, .PeerClosed) }
+                     fail stream_req_err(method, url, RequestError.BodyRead { detail: "connection ended before response headers completed" })
+                 }
+                 if rx.len() == 0u64 && step_buf.cap() <= max_rx {
+@@ -994,7 +1000,10 @@
+         .Ok((h, hdrs)) => {
+             let rem: u64 = if h.framing is BodyFraming.Sized { len } { len } else { 0u64 }
+             let empty_body: bool = h.framing is BodyFraming.Empty
+-            let final_transport: StreamTransport = if empty_body {
++            let conn = fetch_conn_tokens(h.headers)
++            let keep_alive = h.minor == 1 && h.status >= 200 && !conn.close && !conn.upgrade
++                && !(h.framing is .UntilClose) && req.headers.get_all("connection") == ["keep-alive"]
++            let final_transport: StreamTransport = if empty_body && (!keep_alive || !rx.is_empty()) {
+                 stream_transport_drop(move transport)
+                 if secure { rx.zeroize() }
+                 rx = std.bytes.Bytes.new()
+@@ -1019,6 +1028,7 @@
+                 req_method: req.method,
+                 req_url: req.url.clone(),
+                 finished: empty_body,
++                keep_alive,
+                 secure,
+             }
+         },
+@@ -1468,6 +1478,11 @@
+     rem - add
+ }
+
++priv fn stream_finish_body(mut s: HttpStream) needs { http.Tls, std.sys.Net, std.sys.Poll } {
++    if s.keep_alive && s.rx.is_empty() { s.finished = true }
++    else { stream_finish_discard(mut s) }
++}
++
+ priv fn stream_fill_body_inner(
+     mut s: HttpStream,
+     cancel: Option<std.tasks.CancelToken>,
+@@ -1494,7 +1509,7 @@
+     }
+     if s.body.len() > s.body_pos { return true }
+     if response_decode_done(s.head, s.chunked, s.rem) {
+-        stream_finish_discard(mut s)
++        stream_finish_body(mut s)
+         return false
+     }
+     let idle_at: Option<u64> = if s.idle_timeout_ms == 0u64 {
+@@ -1594,7 +1609,7 @@
+         .Ok(fill) => match fill {
+             .Ready => true,
+             .Eof => {
+-                stream_finish_discard(mut s)
++                stream_finish_body(mut s)
+                 false
+             },
+             .IdleTimeout => fail stream_req_err(s.req_method, s.req_url, RequestError.Timeout { phase: TimeoutPhase.Idle }),
+@@ -1615,7 +1630,7 @@
+     }
+     let chunk: Vec<u8> = stream_take_buffered_chunk(mut s)
+     if s.body.len() <= s.body_pos && response_decode_done(s.head, s.chunked, s.rem) {
+-        stream_finish_discard(mut s)
++        stream_finish_body(mut s)
+     }
+     .Some(chunk)
+ }
+--- /dev/null
++++ b/http/h1/reuse.blood
+@@ -0,0 +1,49 @@
++/// A caller that sends Connection: keep-alive may take the transport at clean EOF.
++/// The caller checks the origin and credentials before the next request.
++namespace http
++
++pub linear struct IdleConnection { priv transport: StreamTransport }
++
++pub fn HttpStream.release(move s: HttpStream) -> Option<IdleConnection> from {}
++    needs { http.Tls, std.sys.Net, std.sys.Poll } {
++    if !s.finished || !s.keep_alive || s.is_closed() || !s.rx.is_empty() || s.body_pos < s.body.len() {
++        s.close()
++        return .None
++    }
++    let transport = std.mem.replace(mut s.transport, .Closed)
++    s.close()
++    .Some(IdleConnection { transport })
++}
++
++pub fn IdleConnection.close(move c: IdleConnection) needs { http.Tls, std.sys.Net, std.sys.Poll } {
++    let IdleConnection { transport } = move c
++    stream_transport_drop(move transport)
++}
++
++priv fn stream_peer_closed(err: ClientError) -> bool {
++    err is .Request { kind: .PeerClosed, .. } || err is .Request { kind: .Tls { kind: .Closed, .. }, .. }
++}
++
++/// None means the peer closed before sending even the first byte of a reply.
++pub fn IdleConnection.reopen(move c: IdleConnection, req: ClientRequest, cfg: StreamConfig) -> Option<HttpStream> from {}
++    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { ClientError } {
++    let wire = try {
++        let parsed = client_fetch_parse_url(req.method, req.url)?
++        stream_format_request(req, parsed, "*/*")?
++    } catch { err => {
++        c.close()
++        fail err
++    } }
++    defer wire.zeroize()
++    let IdleConnection { transport } = move c
++    let secure = transport is .Tls { .. }
++    let total = stream_opt_deadline(std.sys.Clock.now(), req.timeout.total_ms)
++    provide { std.tasks.Tasks.Deterministic } {
++        try {
++            .Some(stream_exchange_open(move transport, std.bytes.Bytes.new(), secure, req, cfg, wire, total, .None)?)
++        } catch { err => {
++            if stream_peer_closed(err) { return .None }
++            fail err
++        } }
++    }
++}
+--- /dev/null
++++ b/http/tls/native_tls/sessions.blood
+@@ -0,0 +1,53 @@
++/// Keep the issuer and its slots across requests. Only a new handshake uses the
++/// identity of the current request. The slot table is never locked across I/O.
++namespace http.tls
++
++pub struct Sessions { priv store: std.sync.Shared<std.sync.Mutex<NativeTlsState>> }
++
++pub fn Sessions.new() -> Sessions {
++    Sessions { store: std.sync.Shared.new_mutex<NativeTlsState>(native_tls_state_new()) }
++}
++
++pub fn Sessions.close(move sessions: Sessions) needs { std.sys.Net, std.sys.Poll } {
++    let Sessions { store } = move sessions
++    native_shutdown(store)
++    std.sync.Shared.release_mutex<NativeTlsState>(move store)
++}
++
++pub layer Pooled(sessions: Sessions, identity: Option<tls.ClientIdentity>): http.Tls
++    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
++
++    fn connect(fd_raw_or_token: u64, config: http.TlsConnectConfig) -> http.TlsOpened fails { http.ClientError } {
++        native_connect(sessions.store, fd_raw_or_token, config, identity)?
++    }
++
++    fn connect_start(fd_raw_or_token: u64, config: http.TlsConnectConfig) -> http.TlsStream fails { http.ClientError } {
++        native_connect_start(sessions.store, fd_raw_or_token, config, identity)?
++    }
++
++    fn handshake_within(s: http.TlsStream, timeout_ns: Option<u64>) -> Option<http.TlsAlpn> fails { http.ClientError } {
++        let cap = native_tls_cap(sessions.store)
++        let .Some((slot, gen)) = http.TlsStream.parts(cap, s) else { fail foreign_issuer_error() }
++        native_handshake_within(sessions.store, cap.id(), slot, gen, timeout_ns)?
++    }
++
++    fn read_within(s: http.TlsStream, max_bytes: u64, timeout_ns: Option<u64>) -> Option<Vec<u8>> fails { http.ClientError } {
++        let cap = native_tls_cap(sessions.store)
++        let .Some((slot, gen)) = http.TlsStream.parts(cap, s) else { fail foreign_issuer_error() }
++        native_read_within(sessions.store, cap.id(), slot, gen, max_bytes, timeout_ns)?
++    }
++
++    fn write_some_within(s: http.TlsStream, data: [u8], timeout_ns: Option<u64>) -> Option<u64> fails { http.ClientError } {
++        let cap = native_tls_cap(sessions.store)
++        let .Some((slot, gen)) = http.TlsStream.parts(cap, s) else { fail foreign_issuer_error() }
++        native_write_some_within(sessions.store, cap.id(), slot, gen, data, timeout_ns)?
++    }
++
++    fn peer_info(s: http.TlsStream) -> http.TlsPeerInfo fails { http.ClientError } {
++        let cap = native_tls_cap(sessions.store)
++        let .Some((slot, gen)) = http.TlsStream.parts(cap, s) else { fail foreign_issuer_error() }
++        native_peer_info(sessions.store, cap.id(), slot, gen)?
++    }
++
++    fn close(move s: http.TlsStream) { native_close(sessions.store, move s) }
++}

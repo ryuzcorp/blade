@@ -539,6 +539,11 @@ before dialing. It checks IPv4-mapped addresses against the IPv4 policy and excl
 documentation, local and multicast ranges. A redirect repeats these checks at the new host and port.
 TLS verifies the original host against the system's certificates or those in `SSL_CERT_FILE`.
 
+`egress` keeps up to four idle HTTP/1.1 connections per scheme, host, port, certificate ID and
+operator endpoint flag, 64 in all. It closes the oldest idle one first. A connection is good for
+30 seconds idle and one minute from lookup. Only a complete reply with no bytes left over permits
+reuse. If the peer has closed before the first byte of the next reply, `egress` tries once on a
+fresh connection. A live upload always starts on a fresh connection.
 For Hyperdrive, keeper takes database URLs out of the secret bindings and sends them to `egress`
 over the same private startup socket as client certificates. The cell gets the database name and kind.
 Each invocation has its own synthetic host, IP and password. A socket opened by address and one
@@ -997,7 +1002,7 @@ refuses the rest. Access that a caller passes on is not limited by it, but shows
 | `pkg/delta` | Bytes as their differences from others |
 | `pkg/ltx` | Reading and writing LTX files. No capabilities |
 | `pkg/storage` | An object's SQLite file, with its alarm and snapshot. `capture.blood` takes changes out of SQLite's log |
-| `pkg/egress` | `egress.blood` the link and the threads, `fetch.blood` one request, `ai.blood` authenticated inference, `tcp.blood` the sockets, `hosts.blood` which hosts and addresses are allowed |
+| `pkg/egress` | `egress.blood` the link and the threads, `fetch.blood` one request, `pool.blood` idle connections, `ai.blood` authenticated inference, `tcp.blood` the sockets, `hosts.blood` which hosts and addresses are allowed |
 | `js/` | What BLADE adds to Bless's runtime: requests, sockets, storage and bindings, and in `js/system/` the built-in objects. `scripts/js.sh` puts both together and embeds them in `pkg/cell` |
 | `vendor/` | `bsqlite`, `http` and `tls` of Blood, which we patch. Not in the repository: `scripts/deps.sh` fetches them and applies `patches/`, where each patch says why it is needed. [Bless](https://github.com/ryuzcorp/bless), the JavaScript engine with the web's interfaces, `Intl` and the `node:` modules, is a dependency: `scripts/use-bless.sh` sets its release |
 | `tests/` | `e2e.sh` runs the parts in `e2e/`, all at once: `apps/` are programs that check themselves, `fleet.py` runs several nodes on `fleet/s3.py`, an S3 server in memory, `escape.py` tries to leave the jails, `npm/` uses packages from npm, `workerd/` runs the same programs on workerd and compares the answers, `node/` does so for the `node:` modules, on Node too, `intl/` asks workerd and BLADE random questions about `Intl`, and `sql/` compares random queries with SQLite |

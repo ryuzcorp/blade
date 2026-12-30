@@ -101,6 +101,67 @@ async function bindingTests(env, test) {
   });
 }
 
+async function poolTests(env, test, base) {
+  const read = async (path, init) => (await fetch(base + path, init)).text();
+  await test("one connection for sized, chunked and empty replies", async () => {
+    equal(await read("/id"), "1");
+    equal(await read("/chunk"), "1");
+    equal(await read("/empty"), "");
+    equal(await read("/id"), "1");
+  });
+  await test("the operator endpoint has its own connection", async () => {
+    equal((await env.AI.run("test", {})).id, "2");
+    equal(await read("/id"), "1");
+    equal((await env.AI.run("test", {})).id, "2");
+  });
+  for (const path of ["close", "old", "extra", "stale"]) {
+    await test("new connection after " + path, async () => {
+      const id = await read("/id");
+      equal(await read("/" + path), id);
+      equal(await read("/id") !== id, true);
+    });
+  }
+  await test("the request can close its connection", async () => {
+    const id = await read("/id", { headers: { Connection: "close" } });
+    equal(await read("/id") !== id, true);
+  });
+  await test("a buffered POST gets one fresh try before the first byte", async () => {
+    const id = await read("/id");
+    const [next, count, body] = (await read("/retry", { method: "POST", body: "payload" })).split("/");
+    equal([next !== id, count, body], [true, "2", "payload"]);
+  });
+  await test("no retry after a partial or interim head", async () => {
+    for (const path of ["partial", "interim"]) {
+      await read("/id");
+      await refused(() => read("/" + path));
+    }
+    equal(await read("/counts"), "1/1");
+  });
+  await test("a failed decoder retires the connection", async () => {
+    const id = await read("/id");
+    await refused(() => read("/malformed"));
+    equal(await read("/id") !== id, true);
+  });
+  await test("a live upload is sent once", async () => {
+    const body = new ReadableStream({ start(c) { c.enqueue(bytes("upload")); c.close(); } });
+    await refused(() => read("/upload", { method: "POST", body }));
+    equal(await read("/uploads"), "1");
+  });
+  await test("cancelling mid-body closes the socket", async () => {
+    const response = await fetch(base + "/cancel");
+    const id = response.headers.get("x-connection");
+    const reader = response.body.getReader();
+    await reader.read();
+    await reader.cancel();
+    equal(await read("/id") !== id, true);
+    for (let i = 0; i < 50; i++) {
+      if (await read("/closed/" + id) === "true") return;
+      await scheduler.wait(10);
+    }
+    throw new Error("cancelled socket still open");
+  });
+}
+
 const exchange = (url) => new Promise((resolve, reject) => {
   const ws = new WebSocket(url, ["chat", "blade"]);
   equal(ws.readyState, WebSocket.CONNECTING);
@@ -212,6 +273,10 @@ export default {
     const test = async (label, run) => {
       try { await run(); checks[label] = "ok"; } catch (e) { checks[label] = String(e); }
     };
+    if (url.pathname === "/pool") {
+      await poolTests(env, test, "http://127.0.0.1:" + url.searchParams.get("port"));
+      return Response.json(checks);
+    }
     if (url.pathname === "/") {
       await bindingTests(env, test);
       await test("User Timing shares the turn clock and bounds the timeline", () => {

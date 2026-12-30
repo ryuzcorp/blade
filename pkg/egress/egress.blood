@@ -34,6 +34,8 @@ pub struct Egress {
     pub rules: Vec<str>
     pub connect_rules: Vec<str>
     identities: Map<str, keyless.ClientIdentity>
+    sessions: http.tls.Sessions
+    pool: std.sync.Mutex<Pool<http.IdleConnection>>
     databases: Map<str, Database>
     roots: keyless.TrustStore
     h2: std.sync.Mutex<Vec<H2Session>>
@@ -253,7 +255,7 @@ priv fn Egress.work(e: Egress, me: u64) needs { std.sys.Clock, std.sys.Dns, std.
                     e.refuse(fetch.id, "no --mtls-cert for this certificate_id")
                     continue
                 }
-                provide { http.tls.Live(identity) } { e.fetch(fetch, me) }
+                provide { http.tls.Pooled(e.sessions, identity) } { e.fetch(fetch, me) }
             },
             .LookUp { id, host, port, hosts } => e.push_tcp(.Resolved { id, addrs: look_up(host, port, hosts) }),
         }
@@ -296,7 +298,9 @@ priv fn Egress.run_worker(e: Egress, me: u64, roots: keyless.TrustStore) needs {
         let p = e.tcp_poller.with(|mut opt: Option<std.sys.Poller>| -> Option<std.sys.Poller> {
             std.mem.replace(mut opt, .None)
         })
-        if move p is .Some(pol) { e.run_tcp_reactor(move pol, roots.clone()) }
+        if move p is .Some(pol) {
+            provide { http.tls.Pooled(e.sessions, .None) } { e.run_tcp_reactor(move pol, roots.clone()) }
+        }
     } else {
         e.work(me)
     }
@@ -346,6 +350,8 @@ pub fn run(link_fd: i32, raw_rules: Vec<str>, ai_token: str) -> u8 needs { std.s
         identities, databases, email_endpoint, ai_endpoint, ai_token: ai_token.clone(), fed_test: test_base(),
         fed_cache: std.sync.Mutex.new<Map<str, oidc.Cached>>(Map.new<str, oidc.Cached>()),
         roots: roots.clone(), h2: std.sync.Mutex.new<Vec<H2Session>>(Vec.new_linear<H2Session>()),
+        sessions: http.tls.Sessions.new(),
+        pool: std.sync.Mutex.new<Pool<http.IdleConnection>>(Pool { idle: Vec.new_linear<Idle<http.IdleConnection>>() }),
         uploads: std.sync.Mutex.new<Vec<Upload>>([Upload {} for _ in 0..MAX_UPLOADS]), ready: move ready,
         link: move link, sending: std.sync.Mutex.new<()>(()), rules: fetch_rules.clone(), connect_rules, jobs: std.sync.Channel.new<Job>(MAX_WAITING),
         serving: std.sync.Mutex.new<Map<u64, u64>>(Map.new<u64, u64>()), notes: move notes,
@@ -364,11 +370,16 @@ pub fn run(link_fd: i32, raw_rules: Vec<str>, ai_token: str) -> u8 needs { std.s
         },
     }
     // Only for the compiler: `read_link` has ended the process.
-    let Egress { link, sending, identities: _, databases: _, roots: _, h2, email_endpoint: _, ai_endpoint: _, ai_token: _, rules: _, connect_rules: _, jobs, uploads, ready, serving, notes, tcp_cmds, tcp_waker, tcp_poller, tcp_tx, tcp_rx, fed_cache, fed_test: _ } = move e
+    let Egress { link, sending, identities: _, roots: _, h2, sessions, pool, databases: _, email_endpoint: _, ai_endpoint: _, ai_token: _, rules: _, connect_rules: _, jobs, uploads, ready, serving, notes, tcp_cmds, tcp_waker, tcp_poller, tcp_tx, tcp_rx, fed_cache, fed_test: _ } = move e
     Vec.drain_with(std.sync.Mutex.into_inner(move h2)) { move s =>
         let H2Session { tls, .. } = move s
         if move tls is .Some(t) { t.close() }
     }
+    let Pool { idle } = std.sync.Mutex.into_inner(move pool)
+    provide { http.tls.Pooled(sessions, .None) } {
+        Vec.drain_with(move idle) { move c => c.connection.close() }
+    }
+    sessions.close()
     tcp_waker.release()
     let left_poller = std.sync.Mutex.into_inner(move tcp_poller)
     if move left_poller is .Some(p) { let _ = try std.sys.Poll.close(mut p) }
