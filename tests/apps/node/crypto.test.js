@@ -3,6 +3,8 @@ import cryptoDefault from "node:crypto";
 const { createHash, createHmac, hash, randomBytes, pseudoRandomBytes, randomUUID, getRandomValues, randomInt, randomFill, randomFillSync, timingSafeEqual, pbkdf2, pbkdf2Sync, hkdf, hkdfSync, webcrypto, subtle, Hash, Hmac, getHashes, getCiphers, getCurves, getCipherInfo, fips, getFips, secureHeapUsed, constants: cryptoConstants, createCipher, createCipheriv, createSign, scrypt, scryptSync, sign, verify, Certificate, KeyObject, X509Certificate, createSecretKey } = cryptoDefault;
 const crypto = cryptoDefault;
 import { Buffer } from "node:buffer";
+import { once } from "node:events";
+import { Readable, Transform } from "node:stream";
 const { CryptoKey } = globalThis;
 import { assert, check, eq, same, throws, throwsCode } from "./helpers.js";
 
@@ -73,6 +75,69 @@ export const checks = [
     throwsCode(() => done.digest(), "ERR_CRYPTO_HASH_FINALIZED");
     throwsCode(() => done.copy(), "ERR_CRYPTO_HASH_FINALIZED");
     assert(createHash("sha256").update("a").digest("hex").length === 64);
+  }],
+  ["hashes as streams", async () => {
+    const one = (data) => createHash("sha256").update(data).digest("hex");
+    const piped = async (input) => {
+      const hash = createHash("sha256");
+      check(hash instanceof Transform);
+      const chunks = [];
+      for (let i = 0; i < input.length; i += 4096) chunks.push(input.slice(i, i + 4096));
+      Readable.from(chunks).pipe(hash);
+      await once(hash, "finish");
+      return hash.digest("hex");
+    };
+    eq(await piped(""), one(""));
+    eq(await piped("ab"), one("ab"));
+    eq(await piped("x".repeat(70000)), one("x".repeat(70000)));
+    // The readable side answers the digest too.
+    const hash = createHash("sha256");
+    const seen = [];
+    hash.on("data", (chunk) => seen.push(chunk));
+    Readable.from(["a", "b"]).pipe(hash);
+    await once(hash, "end");
+    eq(Buffer.concat(seen).toString("hex"), one("ab"));
+    // Once is enough: the digest after the stream ends can be taken only once.
+    // A failed `update()` after the end stays out of this file: on Node it
+    // leaves the OpenSSL error queue behind, and a later check that asserts
+    // an unrelated error message sees that stale error instead.
+    const done = createHash("sha256");
+    Readable.from(["ab"]).pipe(done);
+    await once(done, "finish");
+    eq(done.digest("hex"), one("ab"));
+    throwsCode(() => done.digest("hex"), "ERR_CRYPTO_HASH_FINALIZED");
+  }],
+  ["hash streams hash every chunk boundary", async () => {
+    const data = "abcdefgh".repeat(2000);
+    const expected = createHash("sha256").update(data).digest("hex");
+    for (const size of [1, 7]) {
+      const chunks = [];
+      for (let i = 0; i < data.length; i += size) chunks.push(data.slice(i, i + size));
+      const hash = createHash("sha256");
+      Readable.from(chunks).pipe(hash);
+      await once(hash, "finish");
+      eq(hash.digest("hex"), expected);
+    }
+  }],
+  ["hash streams take writes and an end", async () => {
+    const hash = createHash("sha256");
+    hash.write("a");
+    hash.end("b");
+    await once(hash, "finish");
+    eq(hash.digest("hex"), createHash("sha256").update("ab").digest("hex"));
+    throwsCode(() => hash.digest("hex"), "ERR_CRYPTO_HASH_FINALIZED");
+  }],
+  ["hmacs as streams", async () => {
+    // The readable side answers the digest on every runtime; `digest()`
+    // after the stream ends is Node's empty string but workerd's digest.
+    const expected = createHmac("sha256", "key").update("ab").digest("hex");
+    const hmac = createHmac("sha256", "key");
+    check(hmac instanceof Transform);
+    const seen = [];
+    hmac.on("data", (chunk) => seen.push(chunk));
+    Readable.from(["a", "b"]).pipe(hmac);
+    await once(hmac, "end");
+    eq(Buffer.concat(seen).toString("hex"), expected);
   }],
   ["hash refuses", async () => {
     await throws(() => createHash("sha999"), Error, "Digest method not supported");

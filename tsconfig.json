@@ -10,7 +10,7 @@
       "node:async_hooks": ["./node_modules/bless/js/node/async_hooks.ts"],
       "node:buffer": ["./node_modules/bless/js/node/buffer.ts"],
       "node:constants": ["./node_modules/bless/js/node/constants.ts"],
-      "node:crypto": ["./node_modules/bless/js/node/crypto.ts"],
+      "node:crypto": ["./js/node/crypto.ts"],
       "node:diagnostics_channel": ["./node_modules/bless/js/node/diagnostics_channel.ts"],
       "node:events": ["./node_modules/bless/js/node/events.ts"],
       "node:internal/addresses": ["./node_modules/bless/js/node/internal/addresses.ts"],

@@ -1,5 +1,10 @@
 // crypto.subtle against what another implementation made of the same keys and messages.
 import vectors from "./vectors.js";
+import { createHash } from "node:crypto";
+import { createReadStream, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { Buffer } from "node:buffer";
+import { once } from "node:events";
+import { Readable } from "node:stream";
 
 const { subtle } = crypto;
 const utf8 = (text) => new TextEncoder().encode(text);
@@ -184,6 +189,54 @@ const checks = {
   },
   async "timingSafeEqual"() {
     return equal([subtle.timingSafeEqual(MESSAGE, utf8("hello")), subtle.timingSafeEqual(MESSAGE, utf8("hellp"))], [true, false]);
+  },
+  async "node:crypto hashes pipe from a file"() {
+    const dir = mkdtempSync("/tmp/hash-stream-");
+    try {
+      const data = "abcdefgh".repeat(20000);
+      writeFileSync(dir + "/data", data);
+      const expected = createHash("sha256").update(data).digest("hex");
+      const hash = createHash("sha256");
+      createReadStream(dir + "/data").pipe(hash);
+      await once(hash, "finish");
+      if (hash.digest("hex") !== expected) return "a file did not hash like its bytes";
+      const empty = createHash("sha256");
+      Readable.from([]).pipe(empty);
+      await once(empty, "finish");
+      if (empty.digest("hex") !== createHash("sha256").update("").digest("hex")) return "no bytes did not hash like no bytes";
+      // After the end, but before the digest, nothing more goes in, and the
+      // digest still answers. (The conformance file cannot check the throw:
+      // on Node a failed update leaves the OpenSSL error queue behind, and a
+      // later check that asserts an unrelated error message sees stale text.)
+      const open = createHash("sha256");
+      Readable.from(["ab"]).pipe(open);
+      await once(open, "finish");
+      try {
+        open.update("x");
+        return "an update after the end went in";
+      } catch (e) {
+        if (e.code !== "ERR_CRYPTO_HASH_FINALIZED") return "an update after the end threw " + e.code;
+      }
+      if (open.digest("hex") !== createHash("sha256").update("ab").digest("hex")) return "the refused update changed the digest";
+      return "ok";
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+  async "node:crypto hashes fail closed over 16 MiB"() {
+    const codes = [];
+    try {
+      createHash("sha256").update(Buffer.alloc(17 * 1024 * 1024, 97));
+      codes.push("nothing");
+    } catch (e) {
+      codes.push(e.code);
+    }
+    const hash = createHash("sha256");
+    const errored = once(hash, "error").then(([error]) => error.code, () => "no-error-event");
+    hash.write(Buffer.alloc(17 * 1024 * 1024, 97));
+    // Without the cap no error ever comes; the wait bounds the failure.
+    codes.push(await Promise.race([errored, scheduler.wait(10000).then(() => "nothing")]));
+    return equal(codes, ["ERR_OUT_OF_RANGE", "ERR_OUT_OF_RANGE"]);
   },
   async "8 MB"() {
     const data = new Uint8Array(8_000_000);
