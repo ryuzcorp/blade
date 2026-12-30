@@ -7,7 +7,8 @@ const _requireInternal = (key: symbol): void => {
 // Workers' JSG functions publish no formal arguments. Leave TypeScript classes such as D1 alone.
 const _bindingMethods = (obj: object): void => {
   for (const name of Object.getOwnPropertyNames(obj)) {
-    if (name === "constructor" || name === "length" || name === "name" || name === "prototype") continue;
+    if (name === "constructor") continue;
+    if (typeof obj === "function" && (name === "length" || name === "name" || name === "prototype")) continue;
     const desc = Object.getOwnPropertyDescriptor(obj, name);
     if (!desc) continue;
     if (typeof desc.value === "function" && desc.value.length) Object.defineProperty(desc.value, "length", { value: 0 });
@@ -19,6 +20,8 @@ const _bindingClass = (ctor: { prototype: object; name: string }): void => {
   _bindingMethods(ctor.prototype);
   _setTag(ctor.prototype, ctor.name);
 };
+
+const _recordField = (value: unknown): PropertyDescriptor => ({ value, configurable: true, enumerable: true });
 
 // The host still constructs these classes directly. Their public constructor
 // has the same prototype and static methods, but cannot create new instances.

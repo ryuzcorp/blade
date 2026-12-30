@@ -127,7 +127,10 @@ const run = async (path, variant, code, number, retry) => {
   writeFileSync(join(app, "harness.js"), harness);
   writeFileSync(join(app, "test.js"), bundle(path, code));
   const vars = { LOCATION: `${origin}/${path.replace(/\.js$/, ".worker.html")}${variant}`, FRESH_TURNS: retry ? "1" : "0" };
-  writeFileSync(join(app, "wrangler.json"), JSON.stringify({ main: "worker.js", compatibility_date: path.startsWith("websockets/") ? "2026-12-01" : "2026-01-01", vars }));
+  const compatibility_date = path.startsWith("websockets/") ? "2026-12-01" : "2026-01-01";
+  // Exercise the Performance interface without switching the harness to Node timers.
+  const compatibility_flags = path.startsWith("hr-time/") ? ["enable_global_performance_classes"] : undefined;
+  writeFileSync(join(app, "wrangler.json"), JSON.stringify({ main: "worker.js", compatibility_date, compatibility_flags, vars }));
   const child = spawn(binary, ["serve", app, "--port", "0", "--cells", "1", "--data", join(app, "data"), "--allow-fetch", "127.0.0.1"], { stdio: ["ignore", "ignore", "pipe"] });
   let said = "";
   const { promise: base, resolve, reject } = Promise.withResolvers();

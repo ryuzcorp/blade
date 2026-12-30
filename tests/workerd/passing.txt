@@ -10,6 +10,9 @@ DigestStream algorithms and close
 ECDH, X25519
 ECDSA, Ed25519, HMAC, HKDF
 Error.captureStackTrace
+ErrorEvent defaults
+EventSource
+EventSource stream
 EventTarget, CustomEvent
 FetchEvent lifetime
 FinalizationRegistry
@@ -247,8 +250,10 @@ fixed-length-overflow-write-close
 formdata-basics
 generators
 getters and setters
+global error listener
 globalThis
 globals-compat
+globals-compat-date
 gzip-large
 gzip-member-names
 gzip-roundtrip
@@ -313,6 +318,7 @@ kv-view-shadow
 label, comma, exponent, nullish
 localeCompare, normalize
 locked-stream-messages
+message-event
 mime-type-parse
 module-registry-builtins
 module-registry-cjs-cycle
@@ -368,6 +374,10 @@ node:tls
 node:url
 node:util
 node:zlib
+performance before class date
+performance class date
+performance class opt-in
+performance timeline
 performance, navigator
 pipe-backward-cancel-fails
 pipe-backward-cancel-idle
@@ -414,6 +424,7 @@ readable-cancel-states
 readable-pull-order
 regex named groups, lookbehind
 regex u, y, d, v
+report-error
 reportError
 request-as-init
 request-body-used-incoming
@@ -502,6 +513,7 @@ tee-of-tee
 text-decoder-stream
 text-encoder-stream
 thenable await
+timers-surface
 timingSafeEqual, DigestStream
 toLocaleString
 top-level await
@@ -522,6 +534,8 @@ wasm-source-url-legacy
 wasm-source-url-new
 websocket-send-copy
 withEnv async scopes
+worker timers disabled
+worker timers opt-in
 workflow-exports
 workflow-exports-do
 workflow-restart

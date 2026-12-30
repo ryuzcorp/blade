@@ -1,0 +1,53 @@
+/// V8's fallback source URL for a Wasm module compiled without a source URL.
+/// Its eight digits are the string hash field of the wire bytes. This is only
+/// a display name. Bundle identity always includes the full module bytes.
+namespace cell
+
+priv fn wasm_mix(a: u64, b: u64) -> u64 {
+    let product = a.mul_wide(b)
+    product.lo ^ product.hi
+}
+
+/// V8 16's GetWireBytesHash uses rapidhash with the default seed. Valid
+/// modules start with a zero byte and have at least the eight-byte header.
+priv fn wasm_name_hash(bytes: [u8]) -> u64 {
+    let n = bytes.len
+    if n < 8 || n > 16383 { return n }
+    let p = 0x2d358dccaa6c78a5u64
+    let q = 0x8bb84b93962eacc9u64
+    let r = 0x4b33a62ed433d4a3u64
+    let h = wasm_mix(p, q) ^ n
+    let at = 0u64
+    if n > 48 {
+        let s = h
+        let t = h
+        while n - at >= 48 {
+            h = wasm_mix(std.bytes.load_u64_le(bytes, at) ^ p, std.bytes.load_u64_le(bytes, at + 8) ^ h)
+            s = wasm_mix(std.bytes.load_u64_le(bytes, at + 16) ^ q, std.bytes.load_u64_le(bytes, at + 24) ^ s)
+            t = wasm_mix(std.bytes.load_u64_le(bytes, at + 32) ^ r, std.bytes.load_u64_le(bytes, at + 40) ^ t)
+            at += 48
+        }
+        h = h ^ s ^ t
+    }
+    if n - at > 16 {
+        h = wasm_mix(std.bytes.load_u64_le(bytes, at) ^ r, std.bytes.load_u64_le(bytes, at + 8) ^ h ^ q)
+    }
+    if n - at > 32 {
+        h = wasm_mix(std.bytes.load_u64_le(bytes, at + 16) ^ r, std.bytes.load_u64_le(bytes, at + 24) ^ h)
+    }
+    let a = if n > 16 { std.bytes.load_u64_le(bytes, n - 16) } else {
+        (std.bytes.load_u32_le(bytes, 0).to_u64() << 32u64) | std.bytes.load_u32_le(bytes, n - 4).to_u64()
+    }
+    let b = if n > 16 { std.bytes.load_u64_le(bytes, n - 8) } else {
+        (std.bytes.load_u32_le(bytes, 4).to_u64() << 32u64) | std.bytes.load_u32_le(bytes, n - 8).to_u64()
+    }
+    let product = (a ^ q).mul_wide(b ^ h)
+    let hash = wasm_mix(product.lo ^ p ^ n, product.hi ^ q) & 0x3fffffffu64
+    if hash == 0 { 27 } else { hash }
+}
+
+priv fn wasm_default_url(bytes: [u8]) -> str {
+    let field: Vec<u8> = []
+    field.push_u32_be((wasm_name_hash(bytes) * 4 + 2).to_u32())
+    "wasm://wasm/${std.enc.hex_str(field.view_of())}"
+}

@@ -127,6 +127,9 @@ class FetchEvent extends ExtendableEvent {
     Object.defineProperties(this, {
       request: { value: request, enumerable: true, configurable: true },
       actorState: { value: undefined, enumerable: true, configurable: true },
+      target: { get: () => _globalThis, configurable: true },
+      currentTarget: { get: () => _globalThis, configurable: true },
+      isTrusted: { get: () => true, configurable: true },
     });
     _fetchEvents.set(this, { passThrough: false });
   }
@@ -142,9 +145,6 @@ class FetchEvent extends ExtendableEvent {
 _setTag(FetchEvent.prototype, "FetchEvent");
 _setTag(ExtendableEvent.prototype, "ExtendableEvent");
 Object.defineProperties(FetchEvent.prototype, {
-  target: { get: () => _globalThis, configurable: true },
-  currentTarget: { get: () => _globalThis, configurable: true },
-  isTrusted: { get: () => true, configurable: true },
   respondWith: { enumerable: true },
   passThroughOnException: { enumerable: true },
 });

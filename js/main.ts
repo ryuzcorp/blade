@@ -41,6 +41,18 @@ interface AppConfig {
   node?: { noBundle?: boolean; date: string; env: Record<string, string> };
 }
 
+class WorkerGlobalScope extends EventTarget {
+  constructor() { super(); throw new TypeError("Illegal constructor"); }
+}
+class ServiceWorkerGlobalScope extends WorkerGlobalScope {}
+class PromiseRejectionEvent extends Event {
+  constructor() { super("unhandledrejection"); throw new TypeError("Illegal constructor"); }
+}
+class ScheduledEvent extends ExtendableEvent {
+  noRetry(): void { throw new TypeError("Illegal invocation"); }
+}
+class TailEvent extends ExtendableEvent {}
+
 class Navigator {
   constructor() { throw new TypeError("Illegal constructor"); }
   sendBeacon(...[url, body]: [string, unknown?]): boolean {
@@ -132,13 +144,15 @@ const _defineLazily = (names: string[], load: () => Record<string, unknown>): vo
 };
 
 // The globals that `nodejs_compat` adds.
-const _defineNodeGlobals = (require: ModuleRequire, node: NonNullable<AppConfig["node"]>): void => {
-  _defineGlobals({ global: _globalThis });
-  _defineLazily(["Buffer"], () => require("node:buffer") as Record<string, unknown>);
-  _defineLazily(["process"], () => ({ process: (require("node:process") as NodeProcessModule).default }));
-  const timers = ["setImmediate", "clearImmediate"];
-  if (node.date >= "2026-02-10") timers.push("setTimeout", "setInterval", "clearTimeout", "clearInterval");
-  _defineLazily(timers, () => require("node:timers") as Record<string, unknown>);
+const _defineNodeGlobals = (require: ModuleRequire, node: boolean): void => {
+  if (node) {
+    _defineGlobals({ global: _globalThis });
+    _defineLazily(["Buffer"], () => require("node:buffer") as Record<string, unknown>);
+    _defineLazily(["process"], () => ({ process: (require("node:process") as NodeProcessModule).default }));
+  }
+  const timers = node ? ["setImmediate", "clearImmediate"] : [];
+  if (_compatibilityFlags.enable_nodejs_global_timers) timers.push("setTimeout", "setInterval", "clearTimeout", "clearInterval");
+  _defineLazily(timers, () => _nodeTimers(require("node:timers") as NativeTimers));
 };
 
 const _start = (modules: ModuleTable, main: string, config: AppConfig, to: string, classes: string[], subrequests: number, rules: AssetRules | null, workflows: WorkflowDefinition[], tracing: boolean, aiRest: boolean, emailWebhook = false, version = "", timestamp = 0): typeof _exports | Promise<typeof _exports> => {
@@ -158,6 +172,14 @@ const _start = (modules: ModuleTable, main: string, config: AppConfig, to: strin
   _compatibilityFlags.new_module_registry = !!config.modern;
   flag("wasm_source_url_support", "2026-12-01");
   flag("nodejs_process_version_24", "2026-11-24");
+  const nodeFlag = (name: string, since: string, off: string): boolean =>
+    _compatibilityFlags[name] = _flags.has(name) || (!!config.node && _compatDate >= since && !_flags.has(off));
+  nodeFlag("enable_nodejs_global_timers", "2026-02-10", "no_nodejs_global_timers");
+  const hooks = nodeFlag("enable_nodejs_perf_hooks_module", "2026-03-17", "disable_nodejs_perf_hooks_module");
+  if (nodeFlag("enable_global_performance_classes", "2026-03-17", "disable_global_performance_classes") || hooks) {
+    _defineGlobals({ performance: _performance, Performance, PerformanceEntry, PerformanceMeasure, PerformanceMark,
+      PerformanceResourceTiming, PerformanceObserver, PerformanceObserverEntryList });
+  }
   flag("web_socket_auto_reply_to_close", "2026-04-07", "web_socket_manual_reply_to_close");
   const globalNavigator = flag("global_navigator", "2022-03-21");
   const language = flag("enable_navigator_language", "2025-05-19", "disable_navigator_language");
@@ -207,7 +229,7 @@ const _start = (modules: ModuleTable, main: string, config: AppConfig, to: strin
   if (!_compatDate) _env = _importedEnv;
   const registry = _moduleRegistry(modules, main, config);
   _defineIntl();
-  if (config.node && (_ownApp() || !config.legacyNode)) _defineNodeGlobals(registry.node, config.node);
+  _defineNodeGlobals(registry.node, !!config.node && (_ownApp() || !config.legacyNode));
   const root = main ? registry.main() : null;
   _app = root?.namespace ?? {};
   const ready = (): typeof _exports => {

@@ -76,7 +76,21 @@ order: 2
   with an allowlist, gzip, deflate, Brotli and Zstandard in the answers to `fetch`, and `data:` URLs;
   `crypto.subtle` with `DigestStream`; `URL` and `URLPattern`;
   `TextDecoder` for UTF-8, UTF-16 and the encodings of one byte per character; `FormData` and `Blob`; `structuredClone`;
-  `MessageChannel`; `reportError`; the whole `console`.
+  `MessageChannel`, `MessageEvent`, `ErrorEvent` and `reportError`, and the whole `console`.
+  `reportError(value)` dispatches a synchronous, cancelable error on the global scope. Calling
+  `preventDefault()` suppresses the console message. The pinned workerd dispatches a noncancelable event.
+- **Server-sent events.** `new EventSource(url)` uses `fetch`, including its allowlist and subrequest limit on
+  every reconnect. The client handles custom events, multiline data, `retry` and `Last-Event-ID`. Credentials
+  must be omitted or false. `EventSource.from(stream)` reads an existing stream without reconnecting.
+  Call `close()` to stop early. An open source closes when the response stream and `waitUntil` work finish.
+  One event buffers at most 16 MiB; a longer line or event closes the source with an error.
+- **User Timing.** With Node compatibility from 2026-03-17 or `enable_global_performance_classes`, use
+  `performance.mark()`, `measure()`, the entry queries and the clear methods. The last 1,024 entries are
+  retained per VM. Automatic timestamps use the same turn clock as `Date.now()`. Performance observers
+  accept registrations but do not deliver records. `PerformanceObserver.supportedEntryTypes` returns a
+  fresh list through a getter. Workerd exposes it as a read-only data property.
+- **Timers.** Node timer handles are enabled with Node compatibility
+  from 2026-02-10, or explicitly with `enable_nodejs_global_timers`.
 - A script with no default export can use `addEventListener("fetch", handler)`. Call
   `event.respondWith(responseOrPromise)` during dispatch. The event also supports `waitUntil()` and
   `passThroughOnException()`. Outbound requests still require `--allow-fetch`.

@@ -1,0 +1,11 @@
+namespace cell
+
+test "Wasm fallback stack URLs use all the module bytes" {
+    let bytes = [0u8, 97u8, 115u8, 109u8, 1u8, 0u8, 0u8, 0u8].to_vec()
+    assert wasm_default_url(bytes.view_of()) == "wasm://wasm/e50e5ec2"
+    // Extend the empty module by a custom section spanning two hash blocks.
+    bytes.push(0)
+    bytes.push(90)
+    while bytes.len() < 100 { bytes.push(0) }
+    assert wasm_default_url(bytes.view_of()) == "wasm://wasm/883536d6"
+}

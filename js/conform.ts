@@ -92,6 +92,16 @@ const checkWebSocketPair: new () => { 0: SocketMembers; 1: SocketMembers } = Web
 const checkScheduler: typeof CF.scheduler = scheduler;
 const checkSetInterval: typeof CF.setInterval = setInterval;
 const checkSetTimeout: typeof CF.setTimeout = setTimeout;
+const checkClearTimeout: typeof CF.clearTimeout = _webTimers.clearTimeout;
+const checkClearInterval: typeof CF.clearInterval = _webTimers.clearInterval;
+const checkReportError: typeof CF.reportError = _reportError;
+const checkErrorEvent: new (...args: ConstructorParameters<typeof CF.ErrorEvent>) =>
+  Pick<CF.ErrorEvent, "message" | "filename" | "lineno" | "colno" | "error"> = _ErrorEvent;
+const checkMessageEvent: new (...args: ConstructorParameters<typeof CF.MessageEvent>) =>
+  Pick<CF.MessageEvent, "data" | "origin" | "lastEventId"> = _MessageEvent;
+const checkEventSource: new (...args: ConstructorParameters<typeof CF.EventSource>) =>
+  Pick<CF.EventSource, "readyState" | "withCredentials" | "url" | "close"> = EventSource;
+const checkPerformance: Omit<CF.Performance, keyof CF.EventTarget> = _performance;
 declare const loaderCode: LoaderCode;
 const checkLoaderCode: Pick<CF.WorkerLoaderWorkerCode, "compatibilityDate" | "compatibilityFlags" | "mainModule" | "limits"> = loaderCode;
 const checkStructuredClone: typeof CF.structuredClone = structuredClone;
@@ -147,6 +157,7 @@ export const conformance: unknown[] = [
   checkByteLengthQueuingStrategy, checkCountQueuingStrategy, checkCryptoKey, checkSubtle, checkCrypto, checkDurableObjectId,
   checkState, checkContext, checkObjectStub, checkR2Bucket, checkR2Checksums, checkR2Object, checkScheduler,
   checkHeaders, checkRequest, checkResponse, checkSetInterval, checkSetTimeout, checkStructuredClone, checkTrace,
+  checkClearTimeout, checkClearInterval, checkReportError, checkErrorEvent, checkMessageEvent, checkEventSource, checkPerformance,
   checkHTMLTokens, checkStubConnect, checkServiceConnect, checkWebSocket, checkWebSocketPair, checkAutoResponse, checkWorkflowDelete, checkWorkflowInstance,
   checkWorkflowCreate, checkWorkflowBatch, checkWorkflowGet, checkWorkflowSleep, checkAi, checkNamespace,
   checkCursor, checkFacetGet, checkLoaderCode, checkLoaderClass, checkLoaderTails, checkWorkflowSubscribe,
@@ -158,10 +169,8 @@ export const conformance: unknown[] = [
 // What does not conform yet, sorted: names with what is missing.
 // Ai: run returns model-dependent data as unknown. Search, WebSockets and batch jobs are missing.
 // Cache and CacheStorage: cache hits return BLADE's Response.
-// clearInterval: does not take null.
-// clearTimeout: does not take null.
 // CloseEvent: code is unknown and Event targets may be null.
-// console: missing timeStamp.
+// console: Bless omits timeStamp from its declarations.
 // crypto: DigestStream takes a queuing strategy and lacks the toWellFormed option.
 // CustomEvent: detail is unknown; Cloudflare's is generic.
 // D1Database: exec takes any SQL.
@@ -171,8 +180,8 @@ export const conformance: unknown[] = [
 // DurableObjectNamespace: get and getByName return BLADE’s own stub.
 // DurableObjectState: facets and getWebSockets return BLADE’s fetcher and sockets.
 // DurableObjectStub: fetch takes string | Request; Socket uses BLADE streams; RPC methods are per-class and untyped.
-// ErrorEvent: line and column numbers are unknown.
 // Event: target, currentTarget and srcElement may be null.
+// EventSource: handlers use BLADE events. A custom fetcher is not supported.
 // EventTarget: not generic over an event map; listeners are loosely typed.
 // ExecutionContext: no mapVirtualHost, tracing or abort.
 // fetch: Request, URL and Response have BLADE’s own types.
@@ -182,8 +191,8 @@ export const conformance: unknown[] = [
 // HTMLRewriter: transform and the content accepted by Element, EndTag and TextChunk use BLADE's
 // Response and ReadableStream. Cloudflare's Response lacks BLADE's required Symbol.toStringTag.
 // KVNamespace: get answers unknown, not string | null; keys and options are loosely typed.
-// MessageEvent: data/origin/ports are unknown or loosely typed.
-// performance: only timeOrigin/now; Cloudflare also has toJSON and the rest.
+// MessageEvent: source and ports use BLADE's MessagePort.
+// Performance: listeners use BLADE's EventTarget.
 // Queue: send and sendBatch do not return metadata.
 // R2Bucket: get and put lack the overloads for unconditional requests.
 // R2ObjectBody: body and json have the types of BLADE’s Response.

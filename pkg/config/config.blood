@@ -52,7 +52,9 @@ priv const HARMLESS: [str; 25] = [
     "keep_vars", "no_bundle", "base_dir", "find_additional_modules", "preserve_file_names", "tsconfig", "jsx_factory", "jsx_fragment",
 ]
 /// Flags for what BLADE does anyway, does when it is set, or has none of. `node:` modules are refused where they are imported.
-priv const FLAGS: [str; 44] = [
+priv const FLAGS: [str; 50] = [
+    "enable_nodejs_global_timers", "no_nodejs_global_timers", "enable_global_performance_classes", "disable_global_performance_classes",
+    "enable_nodejs_perf_hooks_module", "disable_nodejs_perf_hooks_module",
     "fetch_invalid_response_type_error", "assets_navigation_prefers_asset_serving", "assets_navigation_has_no_effect",
     "writable_stream_spec_compliant_writer", "no_writable_stream_spec_compliant_writer",
     "encoder_stream_spec_compliant_backpressure", "no_encoder_stream_spec_compliant_backpressure",
@@ -69,7 +71,9 @@ priv const FLAGS: [str; 44] = [
     "websocket_standard_url_and_extensions", "websocket_legacy_url_and_extensions",
 ]
 /// Those that js/ looks at.
-priv const RUNTIME_FLAGS: [str; 34] = [
+priv const RUNTIME_FLAGS: [str; 40] = [
+    "enable_nodejs_global_timers", "no_nodejs_global_timers", "enable_global_performance_classes", "disable_global_performance_classes",
+    "enable_nodejs_perf_hooks_module", "disable_nodejs_perf_hooks_module",
     "fetch_invalid_response_type_error", "assets_navigation_prefers_asset_serving", "assets_navigation_has_no_effect",
     "writable_stream_spec_compliant_writer", "no_writable_stream_spec_compliant_writer",
     "encoder_stream_spec_compliant_backpressure", "no_encoder_stream_spec_compliant_backpressure",

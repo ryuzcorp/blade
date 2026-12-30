@@ -499,9 +499,6 @@ compression/compression-stream.any.js	gzip small amount data should be reinflate
 compression/idlharness.https.any.js	idl_test setup
 console/console-is-a-namespace.any.js	The prototype chain must be correct
 console/console-namespace-object-class-string.any.js	@@toStringTag exists on the namespace object with the appropriate descriptor
-console/console-namespace-object-class-string.any.js	Object.prototype.toString applied after deleting @@toStringTag
-console/console-namespace-object-class-string.any.js	Object.prototype.toString applied after modifying the namespace object's @@toStringTag
-console/console-namespace-object-class-string.any.js	Object.prototype.toString applied to the namespace object
 console/idlharness.any.js	idl_test setup
 dom/abort/abort-signal-any.any.js	Abort events for AbortSignal.any() signals fire in the right order (using AbortController)
 dom/abort/event.any.js	the abort event should have the right properties
@@ -1240,7 +1237,6 @@ fetch/api/response/response-stream-with-broken-then.any.js	Attempt to inject val
 fetch/api/response/response-stream-with-broken-then.any.js	Attempt to inject {done: false, value: bye} via Object.prototype.then.
 fetch/api/response/response-stream-with-broken-then.any.js	intercepting arraybuffer to text conversion via Object.prototype.then should not be possible
 fetch/data-urls/processing.any.js	"data://test:test/,X"
-hr-time/basic.any.js	Performance interface extends EventTarget.
 hr-time/idlharness.any.js	idl_test setup
 html/infrastructure/safe-passing-of-structured-data/messagechannel.any.js	Growable SharedArrayBuffer
 html/infrastructure/safe-passing-of-structured-data/messagechannel.any.js	ImageBitmap
@@ -1250,8 +1246,6 @@ html/infrastructure/safe-passing-of-structured-data/messagechannel.any.js	Serial
 html/infrastructure/safe-passing-of-structured-data/messagechannel.any.js	Transferring OOB DataView throws
 html/infrastructure/safe-passing-of-structured-data/messagechannel.any.js	Transferring OOB TypedArray throws
 html/webappapis/microtask-queuing/queue-microtask-exceptions.any.js	(all of it)
-html/webappapis/scripting/reporterror.any.js	self.reportError() (without arguments) throws
-html/webappapis/scripting/reporterror.any.js	self.reportError() doesn't invoke getters
 html/webappapis/scripting/reporterror.any.js	self.reportError(1)
 html/webappapis/scripting/reporterror.any.js	self.reportError(TypeError)
 html/webappapis/scripting/reporterror.any.js	self.reportError(undefined)
@@ -1292,10 +1286,8 @@ webidl/ecmascript-binding/global-immutable-prototype.any.js	Setting to a differe
 webidl/ecmascript-binding/global-object-implicit-this-value.any.js	Global object's getter throws when called on incompatible object
 webidl/ecmascript-binding/global-object-implicit-this-value.any.js	Global object's getter works when called on null / undefined
 webidl/ecmascript-binding/global-object-implicit-this-value.any.js	Global object's operation throws when called on incompatible object
-webidl/ecmascript-binding/global-object-implicit-this-value.any.js	Global object's operation works when called on null / undefined
 webidl/ecmascript-binding/global-object-implicit-this-value.any.js	Global object's setter throws when called on incompatible object
 webidl/ecmascript-binding/global-object-implicit-this-value.any.js	Global object's setter works when called on null / undefined
-webidl/ecmascript-binding/no-regexp-special-casing.any.js	Can be used as an object implementing a callback interface
 webidl/ecmascript-binding/no-regexp-special-casing.any.js	Conversion to a sequence works
 webidl/idlharness.any.js	idl_test setup
 webmessaging/message-channels/close.any.js	close() detaches a MessagePort (but not the one its entangled with)

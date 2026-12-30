@@ -128,6 +128,12 @@ priv fn bundle_start(runtime: str, options: std.json.Value) -> Bundle {
     let named_wasm = config.enabled(options, "wasm_source_url_support", "no_wasm_source_url_support", "2026-12-01")
     let builtins: Vec<str> = []
     if config.node_of(options) == .All { builtins = NODE_CORE.to_vec() }
+    else if options.get_view("compatibility_flags") is .Some(.List { items }) {
+        // A Worker can opt in to timer handles without gaining Node module access.
+        for i in 0..items.len() {
+            if items[i].as_str() == .Some("enable_nodejs_global_timers") { builtins.push("node:timers"); break }
+        }
+    }
     Bundle { source: "return (${runtime})([\n", modern, named_wasm, builtins }
 }
 
@@ -138,15 +144,15 @@ pub fn Bundle.asset(mut b: Bundle, name: str, kind: str, encoded: str) {
 pub fn Bundle.wasm(mut b: Bundle, name: str, move bytes: Vec<u8>) fails { config.AppError } {
     if b.wasms.len() >= MAX_WASM_MODULES { fail config.AppError { message: "Too many WebAssembly modules" } }
     b.asset(name, "wasm", "${b.wasms.len()}")
-    b.wasms.push(WasmAsset { name: wasm_bundle_url(name, b.modern, b.named_wasm), bytes })
+    let url = if b.named_wasm { wasm_bundle_url(name, b.modern) } else { wasm_default_url(bytes.view_of()) }
+    b.wasms.push(WasmAsset { name: url, bytes })
 }
 
 /// The source name of an imported WebAssembly module: with source URL support the
 /// new module registry reaches it at a percent-encoded `file:///bundle/` URL, as
-/// workerd names it. Without the flag the name stays what it was.
-priv fn wasm_bundle_url(name: str, modern: bool, named: bool) -> str {
+/// workerd names it.
+priv fn wasm_bundle_url(name: str, modern: bool) -> str {
     if !modern { return name.clone() }
-    if !named { return "file:///bundle/${name}" }
     let hex = "0123456789ABCDEF"
     let url = "file:///bundle/"
     for i in 0..name.len() {

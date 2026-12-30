@@ -128,8 +128,84 @@ const exchange = (url) => new Promise((resolve, reject) => {
   ws.onclose = (event) => resolve([...seen, ws.readyState, event.code, event.reason, event.wasClean]);
 });
 
+async function sourceTests(origin, denied, test) {
+  const receive = async (path, listen) => {
+    const source = new EventSource(origin + path, { withCredentials: false });
+    const { promise, resolve, reject } = Promise.withResolvers();
+    const timeout = setTimeout(() => reject(new Error("EventSource timed out")), 3000);
+    try {
+      equal([source.url, source.withCredentials, source.readyState], [origin + path, false, EventSource.CONNECTING]);
+      listen(source, resolve, reject);
+      return await promise;
+    } finally { clearTimeout(timeout); }
+  };
+  if (denied) {
+    await test("disabled fetch never opens a stream", async () => {
+      const error = await receive("/stream", (source, resolve, reject) => {
+        source.onopen = () => reject(new Error("unexpected connection"));
+        source.onerror = event => resolve([source.readyState, event.message.includes("--allow-fetch")]);
+      });
+      equal(error, [EventSource.CLOSED, true]);
+    });
+    return;
+  }
+  await test("events, last id on reconnect and close during dispatch", async () => {
+    const events = await receive("/stream", (source, resolve, reject) => {
+      const seen = [];
+      source.onopen = () => seen.push(["open", source.readyState]);
+      source.onerror = event => {
+        if (source.readyState === EventSource.CLOSED) return reject(new Error(event.message));
+        seen.push(["retry", source.readyState]);
+      };
+      source.onmessage = event => {
+        seen.push([event.data, event.origin, event.lastEventId, event instanceof MessageEvent]);
+        if (event.data === "42-☃") {
+          source.close();
+          source.close();
+          seen.push(["closed", source.readyState]);
+          resolve(seen);
+        }
+      };
+      source.addEventListener("update", event => seen.push([event.type, event.data, event.lastEventId]));
+    });
+    equal(events, [
+      ["open", 1], ["café\nline two", origin, "42-☃", true], ["update", "2", "42-☃"],
+      ["retry", 0], ["open", 1], ["42-☃", origin, "42-☃", true], ["closed", 2],
+    ]);
+  });
+  await test("leave an active source for invocation cleanup", async () => {
+    await receive("/leave-open", (source, resolve, reject) => {
+      source.onmessage = resolve;
+      source.onerror = reject;
+    });
+  });
+  await test("an overlong line closes the source instead of growing", async () => {
+    // Streamed in small pieces, so only the parser ever holds the whole line.
+    const text = new TextEncoder();
+    let sent = 0;
+    const big = new ReadableStream({
+      start(controller) { controller.enqueue(text.encode("data: ")); },
+      pull(controller) {
+        if (sent++ < 17 * 1024) controller.enqueue(new Uint8Array(1024).fill(120));
+        else {
+          controller.enqueue(text.encode("\n\n"));
+          controller.close();
+        }
+      },
+    });
+    const source = EventSource.from(big);
+    const outcome = await new Promise(resolve => {
+      const timeout = setTimeout(() => resolve(["timeout", source.readyState]), 15000);
+      source.onmessage = () => { clearTimeout(timeout); resolve(["message", source.readyState]); };
+      source.onerror = event => { clearTimeout(timeout); resolve(["error", source.readyState, event instanceof ErrorEvent]); };
+    });
+    source.close();
+    equal(outcome, ["error", EventSource.CLOSED, true]);
+  });
+}
+
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (url.pathname === "/up") return new Response("ok");
     const checks = {};
@@ -138,6 +214,53 @@ export default {
     };
     if (url.pathname === "/") {
       await bindingTests(env, test);
+      await test("User Timing shares the turn clock and bounds the timeline", () => {
+        performance.clearMarks();
+        performance.clearMeasures();
+        const now = Date.now();
+        const mark = performance.mark("a");
+        const detail = { n: 1 };
+        const measure = performance.measure("work", { start: "a", detail });
+        detail.n++;
+        equal([mark.startTime, performance.now(), measure.duration, measure.detail.n], [now, now, 0, 1]);
+        for (let i = 0; i < 1024; i++) performance.mark(String(i));
+        equal([performance.getEntries().length, performance.getEntriesByName("a").length], [1024, 0]);
+        performance.clearMarks();
+        equal(performance.getEntries(), []);
+      });
+      await test("reportError delivers a cancelable error synchronously", () => {
+        const value = new TypeError("caught");
+        let captured;
+        addEventListener("error", function (event) {
+          event.preventDefault();
+          captured = [event instanceof ErrorEvent, event.error === value, event.target === globalThis,
+            this === globalThis, event.currentTarget === globalThis, event.message, event.cancelable, event.defaultPrevented];
+        }, { once: true });
+        reportError(value);
+        equal(captured, [true, true, true, true, true, "Uncaught TypeError: caught", true, true]);
+      });
+      return Response.json(checks);
+    }
+    if (url.pathname.startsWith("/sse")) {
+      const origin = "http://127.0.0.1:" + url.searchParams.get("port");
+      if (url.pathname === "/sse-forward") {
+        const source = new EventSource(origin + "/forward");
+        return new Response(new ReadableStream({
+          start(controller) {
+            source.addEventListener("message", event => {
+              controller.enqueue(new TextEncoder().encode(event.data));
+              controller.close();
+            }, { once: true });
+            source.onerror = () => controller.error(new Error("stream closed before first event"));
+          },
+        }));
+      }
+      if (url.pathname === "/sse-background") {
+        const source = new EventSource(origin + "/background");
+        ctx.waitUntil(new Promise(resolve => { source.onmessage = source.onerror = resolve; }));
+        return new Response("waiting");
+      }
+      await sourceTests(origin, url.pathname === "/sse-denied", test);
       return Response.json(checks);
     }
     const { http, https, tcp, http4, tcp4 } = JSON.parse(url.searchParams.get("ports"));

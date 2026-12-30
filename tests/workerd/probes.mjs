@@ -57,7 +57,12 @@ const groups = {
       }
       const s = new Blob(["aaaa"]).stream().pipeThrough(new CompressionStream("gzip")).pipeThrough(new DecompressionStream("gzip"));
       return await new Response(s).text() === "aaaa";`,
-    "MessageChannel": "const{port1,port2}=new MessageChannel();return await new Promise(r=>{port2.onmessage=e=>r(e.data===1);port1.postMessage(1)})",
+    "MessageChannel": `
+      const {port1, port2} = new MessageChannel();
+      return await new Promise(resolve => {
+        port2.onmessage = event => resolve(event.data === 1 && event instanceof MessageEvent && event.constructor === MessageEvent);
+        port1.postMessage(1);
+      });`,
     "EventTarget, CustomEvent": "const t=new EventTarget();let n=0;t.addEventListener('a',e=>n+=e.detail);t.dispatchEvent(new CustomEvent('a',{detail:2}));return n===2",
     "TransformStream": "const t=new TransformStream({transform(c,k){k.enqueue(c.toUpperCase())}});const w=t.writable.getWriter();w.write('a');w.close();return (await t.readable.getReader().read()).value==='A'",
     "BYOB reader": "const s=new Response('abc').body.getReader({mode:'byob'});const r=await s.read(new Uint8Array(3));return r.value.length===3",
@@ -70,6 +75,50 @@ const groups = {
     "AbortSignal.timeout, any": "const s=AbortSignal.any([AbortSignal.timeout(5)]);await new Promise(r=>s.addEventListener('abort',r));return s.aborted",
     "queueMicrotask, scheduler.wait": "await scheduler.wait(1);return await new Promise(r=>queueMicrotask(()=>r(true)))",
     "performance, navigator": "return performance.now()>=0&&navigator.userAgent==='Cloudflare-Workers'",
+    "performance class date": { date: "2026-03-17", flags: ["nodejs_compat"], source: program(`
+      const before = Date.now();
+      const start = performance.mark("start");
+      const end = performance.measure("work", "start");
+      const after = Date.now();
+      return performance instanceof EventTarget && start instanceof PerformanceMark &&
+        end instanceof PerformanceMeasure && start.startTime === end.startTime &&
+        before <= start.startTime && end.duration >= 0 && end.startTime + end.duration <= after;
+    `) },
+    "performance before class date": { date: "2026-03-16", flags: ["nodejs_compat"], source: program(`
+      const before = Date.now(), now = performance.now();
+      return typeof Performance === "undefined" && typeof performance.mark === "undefined" &&
+        before <= now && now <= Date.now();
+    `) },
+    "performance class opt-in": { date: "2025-01-01", flags: ["enable_global_performance_classes"], source: program(`
+      return performance instanceof Performance && performance.mark("a") instanceof PerformanceEntry &&
+        performance.mark.length === 0 && performance.measure.length === 0 &&
+        Object.keys(PerformanceEntry.prototype).includes("name") &&
+        Object.keys(PerformanceObserver).includes("supportedEntryTypes");
+    `) },
+    "performance timeline": `
+      performance.mark("point", { startTime: 1 });
+      performance.mark("point", { startTime: 3 });
+      performance.mark("end", { startTime: 8 });
+      const span = performance.measure("work", "point", "end");
+      const points = performance.getEntriesByName("point", "mark");
+      performance.clearMarks("point");
+      const marks = performance.getEntriesByType("mark");
+      performance.clearMeasures("work");
+      return span.startTime === 1 && span.duration === 7 && span.toJSON().name === "work" &&
+        points.length === 2 && marks.length === 1 && marks[0].name === "end" &&
+        performance.getEntries().length === 1;`,
+    "worker timers disabled": { flags: ["no_nodejs_global_timers"], source: program(`
+      const id = setTimeout(() => {}, 1000);
+      clearTimeout(id);
+      return typeof id === "number" && setTimeout.length === 0 && clearInterval.length === 0 &&
+        clearTimeout(null) === undefined && clearInterval(null) === undefined;
+    `) },
+    "worker timers opt-in": { date: "2025-01-01", flags: ["enable_nodejs_global_timers"], source: program(`
+      const handle = setTimeout(() => {}, 1000);
+      clearTimeout(handle);
+      return handle.constructor.name === "Timeout" && typeof process === "undefined" &&
+        typeof setImmediate === "undefined" && clearInterval(null) === undefined;
+    `) },
     "navigator globals": `
       return navigator instanceof Navigator && navigator.userAgent === "Cloudflare-Workers" &&
         navigator.language === "en" && navigator.languages.join() === "en" &&
@@ -89,9 +138,35 @@ const groups = {
     "TextDecoder latin1/utf-16": "return new TextDecoder('utf-16le').decode(new Uint8Array([97,0]))==='a'&&new TextDecoder('windows-1252').decode(new Uint8Array([128]))==='€'",
     "console methods": "console.table([1]);console.group('a');console.time('x');console.timeEnd('x');console.dir({});console.count();return true",
     "reportError": "return typeof reportError==='function'",
+    "global error listener": `
+      const reason = new Error("worker");
+      let seen = false;
+      addEventListener("error", function(event) {
+        seen = this === globalThis && event.target === globalThis && event.currentTarget === globalThis &&
+          event instanceof ErrorEvent && event.isTrusted && event.error === reason && event.message === "Uncaught Error: worker";
+      }, { once: true });
+      reportError(reason);
+      return seen;`,
+    "ErrorEvent defaults": `
+      const event = new ErrorEvent("error");
+      return event.message === "" && event.filename === "" && event.lineno === 0 && event.colno === 0 &&
+        event.error === undefined && !event.cancelable && new ErrorEvent("x", { cancelable: true }).cancelable;`,
     "caches.default": "return typeof caches.default.match==='function'",
     "WebAssembly": "const m=new Uint8Array([0,97,115,109,1,0,0,0]);return WebAssembly.validate(m)",
     "EventSource": "return typeof EventSource==='function'",
+    "EventSource stream": `
+      const stream = new Response("id: 42\\rdata: one\\r\\ndata: two\\n\\nevent: update\\ndata: three\\n\\n").body;
+      const source = EventSource.from(stream);
+      const messages = [];
+      source.onmessage = event => messages.push([event.data, event.lastEventId, event.origin]);
+      return await new Promise(resolve => {
+        source.onerror = () => resolve(false);
+        source.addEventListener("update", event => {
+          source.close();
+          resolve(source.readyState === EventSource.CLOSED && event instanceof MessageEvent && event.data === "three" &&
+            JSON.stringify(messages) === JSON.stringify([["one\\ntwo", "42", null]]));
+        });
+      });`,
     "Uint8Array.toBase64": "return new Uint8Array([1]).toBase64()==='AQ=='",
     "FinalizationRegistry": "return !!new FinalizationRegistry(()=>{})",
   },

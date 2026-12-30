@@ -2,7 +2,7 @@
 // descriptors on the same prototypes, including those used by the engine itself.
 for (const ctor of [
   Headers, File, FormData, URL, URLSearchParams, TextEncoder, TextDecoder,
-  Event, EventTarget, CustomEvent, ErrorEvent, AbortController, AbortSignal,
+  Event, EventTarget, CustomEvent, AbortController, AbortSignal,
   ReadableStream, ReadableStreamDefaultReader, ReadableStreamDefaultController,
   ReadableStreamBYOBReader, ReadableStreamBYOBRequest, ReadableByteStreamController,
   WritableStream, WritableStreamDefaultWriter, WritableStreamDefaultController,
@@ -14,6 +14,17 @@ for (const ctor of [
 // Workers also exposes the obsolete Headers.getAll(), which the web removed.
 _bindingMethods(Blob.prototype);
 _setTag(MessagePort.prototype, "MessagePort");
+
+for (const ctor of [WorkerGlobalScope, ServiceWorkerGlobalScope, PromiseRejectionEvent, ScheduledEvent, TailEvent]) {
+  _bindingClass(ctor);
+}
+_setTag(_globalThis, "ServiceWorkerGlobalScope");
+Object.defineProperty(_globalThis, "origin", { value: "null", configurable: true });
+_setTag(console, "console");
+Object.assign(console, {
+  profile() {}, profileEnd() {}, timeStamp() {},
+  context() { return { ...console }; },
+});
 
 Object.assign(URL, {
   createObjectURL(): never { throw new Error("URL.createObjectURL() is not implemented"); },
@@ -54,8 +65,6 @@ Object.defineProperty(ReadableStreamBYOBRequest.prototype, "atLeast", {
   configurable: true, enumerable: true,
   get(this: ReadableStreamBYOBRequest) { return _byobView.call(this) === null ? null : 1; },
 });
-
-const _recordField = (value: unknown): PropertyDescriptor => ({ value, configurable: true, enumerable: true });
 
 // Some JSG records expose read-only data in insertion order. Retain the
 // native prototype for engine-created records that still read their slots.
@@ -105,8 +114,12 @@ const _exceptionClass = (native: ExceptionConstructor) => {
   return DOMException;
 };
 
+// MessageChannel creates native events. Keep their slot readers and make
+// them instances of the same constructor used for validated initializers.
+Object.setPrototypeOf(MessageEvent.prototype, _MessageEvent.prototype);
+Object.defineProperty(MessageEvent.prototype, "constructor", { value: _MessageEvent });
 const _webRecords = {
-  MessageEvent: _recordClass(MessageEvent, ["ports", "source", "lastEventId", "origin", "data"]),
+  MessageEvent: _MessageEvent,
   CloseEvent: _recordClass(CloseEvent, ["wasClean", "reason", "code"]),
   MessageChannel: _recordClass(MessageChannel, ["port2", "port1"]),
   DOMException: _exceptionClass(DOMException),

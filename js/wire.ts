@@ -36,6 +36,9 @@ interface EventState {
   /// The handler, and what it gave to `waitUntil`, which can grow while one waits for it.
   handler?: unknown;
   waiting?: Promise<unknown>[];
+  /// A response stream can still be consuming events after the handler returns.
+  responseBody?: Promise<void>;
+  sources?: Set<() => void>;
   /// Intermediate RPC answers that have not been claimed by awaiting their promises.
   rpc?: RpcPending[];
 }
@@ -134,6 +137,8 @@ const _sendBody = (head: FrameHead, body: BodyData | undefined, signal?: AbortSi
   };
   signal?.addEventListener("abort", abort);
   const sending = _holdFiles(_pump(sid, reader, head.to === "net" ? "upload" : (head.to as Partial<ObjectAddress> | undefined)?.cls === "$Cache" ? "cache" : "bytes", !(bytes instanceof Uint8Array)));
+  const event = response && _event();
+  if (event) event.responseBody = sending;
   if (signal) sending.finally(() => signal.removeEventListener("abort", abort));
 };
 const _wireBytes = (value: unknown): Uint8Array => {

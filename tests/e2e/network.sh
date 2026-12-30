@@ -18,6 +18,27 @@ echo "# binding sockets"
 fresh tests/apps/network
 check_app "binding sockets" ""
 
+echo "# EventSource"
+mkfifo "$work/sse-port"
+python3 tests/apps/network/events.py >"$work/sse-port" 2>"$work/sse-log" &
+server=$!
+read -r sse_port <"$work/sse-port"
+check_app "EventSource" "sse-denied?port=$sse_port"
+fresh tests/apps/network --allow-fetch 127.0.0.1
+check_app "EventSource" "sse?port=$sse_port"
+check "EventSource can supply a response stream" "$(get "sse-forward?port=$sse_port")" none
+check "EventSource can supply waitUntil" "$(get "sse-background?port=$sse_port")" waiting
+# One request ended normally at EOF. The peer must see cancellation of the
+# explicit close, abandoned connection, response stream and background task.
+for _ in $(seq 100); do
+    stats=$(curl -fsS --max-time 2 "http://127.0.0.1:$sse_port/stats")
+    [[ $stats == 5/4 ]] && break
+    sleep 0.05
+done
+check "EventSource releases all streams" "$stats" 5/4
+kill "$server"
+server=
+
 echo "# IPv6"
 if ipv6_available; then
     fresh tests/tls/app --host ::1
