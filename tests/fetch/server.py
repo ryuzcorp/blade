@@ -63,7 +63,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             body = b"".join(self.pieces())
         if path == "/headers":
             value = self.headers["x-echo"]
-            return self.answer(200, [("x-echo", value)], value.encode())
+            # Echo the raw octets: the request line is Latin-1-decoded bytes, and the
+            # worker reads the body as UTF-8, like workerd decodes field values.
+            return self.answer(200, [("x-echo", value)], value.encode("latin-1"))
         if path.startswith("/redirect/"):
             status, target = path[len("/redirect/"):].split("/", 1)
             self.answer(int(status), [("location", target)])

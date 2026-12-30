@@ -93,12 +93,7 @@ class EventSource extends EventTarget {
         return;
       }
       const headers = new Headers({ accept: "text/event-stream", "cache-control": "no-cache" });
-      if (this.#lastId) {
-        // HTTP header strings carry one code point per octet. SSE ids are UTF-8.
-        let value = "";
-        for (const byte of _utf8(this.#lastId)) value += String.fromCharCode(byte);
-        headers.set("Last-Event-ID", value);
-      }
+      if (this.#lastId) headers.set("Last-Event-ID", this.#lastId);
       const response = await fetch(this.#url, { headers, signal: this.#controller.signal });
       const body = response.body;
       const mime = response.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase();

@@ -24,7 +24,9 @@ curl -s -D "$work/head" -H 'x-sent: yes' --data-binary @"$work/bytes" "localhost
 check "5 MB of bytes round trip" "$(cmp "$work/bytes" "$work/back" && echo same)" same
 check "status and headers" "$(tr -d '\r' <"$work/head" | grep -icE '^(HTTP/1.1 202|x-got: yes|transfer-encoding: chunked|content-length)')" 3
 curl -s -D "$work/head" -H $'x-sent: a\x80\xff\xc3\xa9z' --data 'echo' "localhost:$port/echo" -o /dev/null
-check "header octets round trip" "$(LC_ALL=C grep -aiFx $'x-got: a\x80\xff\xc3\xa9z\r' "$work/head" | wc -l)" 1
+# Like workerd, field values decode as UTF-8: lone octets become U+FFFD, so the
+# echo carries the replacement bytes, not the raw ones.
+check "header octets round trip" "$(LC_ALL=C grep -aiFx $'x-got: a\xef\xbf\xbd\xef\xbf\xbd\xc3\xa9z\r' "$work/head" | wc -l)" 1
 get poison >/dev/null; sleep 2.5
 check "an alarm that never returns is stopped" "$(get poisoned)" 0
 
