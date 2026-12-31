@@ -1,6 +1,7 @@
 {
   "main": "worker.js",
   "compatibility_flags": ["nodejs_als"],
+  "limits": { "cpu_ms": 5000 },
   "durable_objects": {
     "bindings": [{ "name": "KEEPER", "class_name": "Keeper" }]
   }
