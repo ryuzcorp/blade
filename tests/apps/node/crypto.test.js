@@ -375,8 +375,6 @@ export const checks = [
     await maybe("createCipher", createCipher, () => createCipher("aes-256-cbc", "k"));
     await maybe("createCipheriv", createCipheriv, () => createCipheriv("aes-256-cbc", Buffer.alloc(16), Buffer.alloc(16)));
     await maybe("createSign", createSign, () => createSign("rsa"));
-    await maybe("scrypt", scrypt, () => scrypt("p", "s", 1, () => {}));
-    await maybe("scryptSync", scryptSync, () => scryptSync("p", "s", 1));
     await maybe("sign", sign, () => sign(Buffer.alloc(1)));
     await maybe("verify", verify, () => verify(Buffer.alloc(1)));
     await maybe("getCipherInfo", getCipherInfo, () => getCipherInfo("aes-128-cbc"));
@@ -399,6 +397,16 @@ export const checks = [
     check(key.equals(createSecretKey(Buffer.from("secret"))) && !key.equals(createSecretKey(Buffer.from("other!"))));
     check(!JSON.stringify(key).includes("ecret\""), "the bytes do not show");
     await throws(() => createSecretKey(5), TypeError);
+  }],
+  ["scrypt RFC 7914 vectors", async () => {
+    const empty = scryptSync("", "", 64, { N: 16, r: 1, p: 1 });
+    eq(empty.toString("hex"), "77d6576238657b203b19ca42c18a0497f16b4844e3074ae8dfdffa3fede21442fcd0069ded0948f8326a753a0fc81f17e8d3e0fb2e0d3628cf35e20c38d18906");
+    const nacl = await new Promise((resolve, reject) => {
+      scrypt("password", "NaCl", 64, { N: 1024, r: 8, p: 16 }, (err, key) => err ? reject(err) : resolve(key));
+    });
+    eq(nacl.toString("hex"), "fdbabe1c9d3472007856e7190d01e9fe7c6ad7cbc8237830e77376634b3731622eaf30d92e22a3886ff109279d9830dac727afb94a83ee6d8360cbdfa2cc0640");
+    throwsCode(() => scryptSync("p", "s", 16, { N: 3 }), "ERR_CRYPTO_INVALID_SCRYPT_PARAMS");
+    throwsCode(() => scryptSync("p", "s", 16, { N: 1024, r: 8, maxmem: 1024 }), "ERR_CRYPTO_INVALID_SCRYPT_PARAMS");
   }],
 ];
 

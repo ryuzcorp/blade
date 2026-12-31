@@ -200,6 +200,166 @@ export const createHash = (algorithm: unknown, options?: TransformOptions): Hash
 export const createHmac = (algorithm: unknown, key: unknown, options?: TransformOptions): Hmac =>
   new Hmac(algorithm, key, options);
 
+// RFC 7914 scrypt using the engine's native HMAC-SHA256 PBKDF2 for the initial
+// and final passes and typed-array Salsa20/8 ROMix for the memory-hard core.
+const _SCRYPT_DEFAULT_N = 16384;
+const _SCRYPT_DEFAULT_R = 8;
+const _SCRYPT_DEFAULT_P = 1;
+const _SCRYPT_DEFAULT_MAXMEM = 32 * 1024 * 1024;
+
+const _scryptBytes = (value: unknown, name: string): Buffer => {
+  if (typeof value === "string") return Buffer.from(value, "utf8");
+  if (Buffer.isBuffer(value)) return value;
+  if (ArrayBuffer.isView(value)) return Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+  if (value instanceof ArrayBuffer) return Buffer.from(value);
+  return fail("ERR_INVALID_ARG_TYPE", `${name} must be a string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView`);
+};
+
+const _salsa208 = (b: Uint32Array): void => {
+  let x0 = b[0], x1 = b[1], x2 = b[2], x3 = b[3];
+  let x4 = b[4], x5 = b[5], x6 = b[6], x7 = b[7];
+  let x8 = b[8], x9 = b[9], x10 = b[10], x11 = b[11];
+  let x12 = b[12], x13 = b[13], x14 = b[14], x15 = b[15];
+  let t: number;
+  for (let i = 0; i < 8; i += 2) {
+    t = (x0 + x12) | 0; x4 ^= (t << 7) | (t >>> 25);
+    t = (x4 + x0) | 0; x8 ^= (t << 9) | (t >>> 23);
+    t = (x8 + x4) | 0; x12 ^= (t << 13) | (t >>> 19);
+    t = (x12 + x8) | 0; x0 ^= (t << 18) | (t >>> 14);
+    t = (x5 + x1) | 0; x9 ^= (t << 7) | (t >>> 25);
+    t = (x9 + x5) | 0; x13 ^= (t << 9) | (t >>> 23);
+    t = (x13 + x9) | 0; x1 ^= (t << 13) | (t >>> 19);
+    t = (x1 + x13) | 0; x5 ^= (t << 18) | (t >>> 14);
+    t = (x10 + x6) | 0; x14 ^= (t << 7) | (t >>> 25);
+    t = (x14 + x10) | 0; x2 ^= (t << 9) | (t >>> 23);
+    t = (x2 + x14) | 0; x6 ^= (t << 13) | (t >>> 19);
+    t = (x6 + x2) | 0; x10 ^= (t << 18) | (t >>> 14);
+    t = (x15 + x11) | 0; x3 ^= (t << 7) | (t >>> 25);
+    t = (x3 + x15) | 0; x7 ^= (t << 9) | (t >>> 23);
+    t = (x7 + x3) | 0; x11 ^= (t << 13) | (t >>> 19);
+    t = (x11 + x7) | 0; x15 ^= (t << 18) | (t >>> 14);
+    t = (x0 + x3) | 0; x1 ^= (t << 7) | (t >>> 25);
+    t = (x1 + x0) | 0; x2 ^= (t << 9) | (t >>> 23);
+    t = (x2 + x1) | 0; x3 ^= (t << 13) | (t >>> 19);
+    t = (x3 + x2) | 0; x0 ^= (t << 18) | (t >>> 14);
+    t = (x5 + x4) | 0; x6 ^= (t << 7) | (t >>> 25);
+    t = (x6 + x5) | 0; x7 ^= (t << 9) | (t >>> 23);
+    t = (x7 + x6) | 0; x4 ^= (t << 13) | (t >>> 19);
+    t = (x4 + x7) | 0; x5 ^= (t << 18) | (t >>> 14);
+    t = (x10 + x9) | 0; x11 ^= (t << 7) | (t >>> 25);
+    t = (x11 + x10) | 0; x8 ^= (t << 9) | (t >>> 23);
+    t = (x8 + x11) | 0; x9 ^= (t << 13) | (t >>> 19);
+    t = (x9 + x8) | 0; x10 ^= (t << 18) | (t >>> 14);
+    t = (x15 + x14) | 0; x12 ^= (t << 7) | (t >>> 25);
+    t = (x12 + x15) | 0; x13 ^= (t << 9) | (t >>> 23);
+    t = (x13 + x12) | 0; x14 ^= (t << 13) | (t >>> 19);
+    t = (x14 + x13) | 0; x15 ^= (t << 18) | (t >>> 14);
+  }
+  b[0] = (b[0] + x0) >>> 0; b[1] = (b[1] + x1) >>> 0; b[2] = (b[2] + x2) >>> 0; b[3] = (b[3] + x3) >>> 0;
+  b[4] = (b[4] + x4) >>> 0; b[5] = (b[5] + x5) >>> 0; b[6] = (b[6] + x6) >>> 0; b[7] = (b[7] + x7) >>> 0;
+  b[8] = (b[8] + x8) >>> 0; b[9] = (b[9] + x9) >>> 0; b[10] = (b[10] + x10) >>> 0; b[11] = (b[11] + x11) >>> 0;
+  b[12] = (b[12] + x12) >>> 0; b[13] = (b[13] + x13) >>> 0; b[14] = (b[14] + x14) >>> 0; b[15] = (b[15] + x15) >>> 0;
+};
+
+const _blockMix = (src: Uint32Array, dst: Uint32Array, x: Uint32Array, r: number): void => {
+  const words = 32 * r;
+  for (let k = 0; k < 16; k++) x[k] = src[words - 16 + k];
+  let even = 0;
+  let odd = 16 * r;
+  for (let i = 0; i < 2 * r; i++) {
+    const off = i * 16;
+    for (let k = 0; k < 16; k++) x[k] ^= src[off + k];
+    _salsa208(x);
+    const out = (i & 1) === 0 ? even : odd;
+    for (let k = 0; k < 16; k++) dst[out + k] = x[k];
+    if ((i & 1) === 0) even += 16;
+    else odd += 16;
+  }
+};
+
+const _roMix = (block: Uint32Array, r: number, n: number, v: Uint32Array, y: Uint32Array, x: Uint32Array): void => {
+  const words = 32 * r;
+  for (let i = 0; i < n; i++) {
+    v.set(block, i * words);
+    _blockMix(block, y, x, r);
+    block.set(y);
+  }
+  const mask = n - 1;
+  const last = words - 16;
+  for (let i = 0; i < n; i++) {
+    const j = (block[last] & mask) * words;
+    for (let k = 0; k < words; k++) block[k] ^= v[j + k];
+    _blockMix(block, y, x, r);
+    block.set(y);
+  }
+};
+
+const _parseScryptOptions = (options: unknown): { N: number; r: number; p: number; maxmem: number } => {
+  const opts = (options ?? {}) as Record<string, unknown>;
+  const N = Number(opts.N ?? opts.cost ?? _SCRYPT_DEFAULT_N);
+  const r = Number(opts.r ?? opts.blockSize ?? _SCRYPT_DEFAULT_R);
+  const p = Number(opts.p ?? opts.parallelization ?? _SCRYPT_DEFAULT_P);
+  const maxmem = Number(opts.maxmem ?? _SCRYPT_DEFAULT_MAXMEM);
+  if (!Number.isInteger(N) || N < 2 || (N & (N - 1)) !== 0 || !Number.isInteger(r) || r < 1 || !Number.isInteger(p) || p < 1) {
+    fail("ERR_CRYPTO_INVALID_SCRYPT_PARAMS", "Invalid scrypt params");
+  }
+  if (!Number.isFinite(maxmem) || maxmem < 0 || 128 * N * r > maxmem) {
+    fail("ERR_CRYPTO_INVALID_SCRYPT_PARAMS", "Invalid scrypt params: memory limit exceeded");
+  }
+  return { N, r, p, maxmem };
+};
+
+export const scryptSync = (password: unknown, salt: unknown, keylen: unknown, options?: unknown): Buffer => {
+  const pw = _scryptBytes(password, "password");
+  const st = _scryptBytes(salt, "salt");
+  const len = Number(keylen);
+  if (!Number.isInteger(len) || len < 0) outOfRange("keylen", "an integer >= 0", keylen);
+  const { N, r, p } = _parseScryptOptions(options);
+  if (len === 0) return Buffer.alloc(0);
+  const blockBytes = 128 * r;
+  const b = _native.pbkdf2Sync(pw, st, 1, p * blockBytes, "sha256");
+  const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  const words = 32 * r;
+  const v = new Uint32Array(N * words);
+  const block = new Uint32Array(words);
+  const y = new Uint32Array(words);
+  const x = new Uint32Array(16);
+  for (let i = 0; i < p; i++) {
+    const base = i * blockBytes;
+    for (let k = 0; k < words; k++) block[k] = dv.getUint32(base + k * 4, true);
+    _roMix(block, r, N, v, y, x);
+    for (let k = 0; k < words; k++) dv.setUint32(base + k * 4, block[k], true);
+  }
+  return _native.pbkdf2Sync(pw, b, 1, len, "sha256");
+};
+
+export const scrypt = (
+  password: unknown,
+  salt: unknown,
+  keylen: unknown,
+  optionsOrCallback?: unknown,
+  maybeCallback?: unknown,
+): void => {
+  let options: unknown;
+  let callback: unknown;
+  if (typeof optionsOrCallback === "function") {
+    callback = optionsOrCallback;
+  } else {
+    options = optionsOrCallback;
+    callback = maybeCallback;
+  }
+  if (typeof callback !== "function") fail("ERR_INVALID_ARG_TYPE", "callback must be a function");
+  const cb = callback as (error: Error | null, key?: Buffer) => void;
+  let derived: Buffer;
+  try {
+    derived = scryptSync(password, salt, keylen, options);
+  } catch (error) {
+    nextTick(() => cb(error as Error));
+    return;
+  }
+  nextTick(() => cb(null, derived));
+};
+
 export const {
   hash, randomBytes, pseudoRandomBytes, randomUUID, randomUUIDv7, getRandomValues,
   randomInt, randomFill, randomFillSync, timingSafeEqual, pbkdf2, pbkdf2Sync, hkdf, hkdfSync,
@@ -211,10 +371,10 @@ export const {
   createECDH, createDiffieHellman, createDiffieHellmanGroup, getDiffieHellman, createSecretKey,
   createPublicKey, createPrivateKey, publicEncrypt, privateDecrypt, privateEncrypt, publicDecrypt,
   sign, verify, diffieHellman, checkPrime, checkPrimeSync, generatePrime, generatePrimeSync,
-  generateKey, generateKeySync, generateKeyPair, generateKeyPairSync, scrypt, scryptSync,
+  generateKey, generateKeySync, generateKeyPair, generateKeyPairSync,
 } = _native;
 
 const _CryptoKey = CryptoKey;
 export { _CryptoKey as CryptoKey };
 
-export default Object.assign(_native, { createHash, createHmac, Hash, Hmac });
+export default Object.assign(_native, { createHash, createHmac, Hash, Hmac, scrypt, scryptSync });

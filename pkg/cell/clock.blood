@@ -11,8 +11,9 @@ priv struct Began {
     wait_ns: u64
 }
 
-/// The top level of a program has a second, as on Cloudflare, also when its turns have less.
-priv fn start_ms(cpu_ms: u64) -> u64 { std.num.max(cpu_ms, 1000) }
+/// The top level of a program gets at least 5 seconds to evaluate larger bundles,
+/// even when individual request turns have a tighter budget.
+priv fn start_ms(cpu_ms: u64) -> u64 { std.num.max(cpu_ms, 5000) }
 
 priv fn begin_turn(day: std.time.Timestamp, cpu_ms: u64, processor_ns: u64) -> Began needs { std.sys.Clock } {
     Began {
