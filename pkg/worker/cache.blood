@@ -31,11 +31,19 @@ pub fn Cache.get_request(c: Cache, request: Request, ignore_method: bool) -> Opt
 
 /// Stores `response` under `url` (which must be a GET URL).
 pub fn Cache.put(c: Cache, url: str, response: Response) needs { Host } fails { Error } {
-    let _ = c.object.wait("put", [Value.text(url), Value.object(response.object)])?
+    if response.passed is .Some(p) {
+        let _ = c.object.wait("put", [Value.text(url), Value.object(Object { id: p.id })])?
+        return
+    }
+    let body = match response.body {
+        .Empty => [],
+        .Bytes { bytes } => bytes.clone(),
+    }
+    c.put_bytes(url, response.status, response.headers, body)?
 }
 
 /// Stores a status, headers, and body under `url`.
-pub fn Cache.put_bytes(c: Cache, url: str, status: u16, headers: bxum.HeaderMap, body: [u8]) needs { Host } fails { Error } {
+pub fn Cache.put_bytes(c: Cache, url: str, status: u16, headers: Headers, body: [u8]) needs { Host } fails { Error } {
     let init = options([
         ("status", .Some(Value.int(status.to_i64()))),
         ("headers", .Some(headers_value(headers))),
@@ -58,7 +66,7 @@ pub fn Cache.delete_request(c: Cache, request: Request, ignore_method: bool) -> 
 
 priv fn js_request(request: Request) -> Object needs { Host } fails { Error } {
     let init = options([
-        ("method", .Some(Value.text(request.method.as_str().to_owned()))),
+        ("method", .Some(Value.text(request.method.as_str()))),
         ("headers", .Some(headers_value(request.headers))),
     ])
     construct("Request", [Value.text(request.url), init])?

@@ -33,7 +33,7 @@ pub struct Email {
     /// The addresses of the envelope.
     pub from: str
     pub to: str
-    pub headers: bxum.HeaderMap
+    pub headers: Headers
     priv object: Object
 }
 
@@ -82,17 +82,6 @@ pub struct TraceItem {
     pub wall_time_ms: f64
 }
 
-/// What the host has and sends without its bytes coming here: a response, or the client's end of a WebSocket.
-@derive(Copy, bind.Pack)
-priv struct Passed { id: u32, is_socket: bool }
-impl bxum.ExtensionKey for Passed { fn extension_key() -> str { "worker.Passed" } }
-
-priv fn passed(object: Object, is_socket: bool) -> bxum.Response {
-    let res = if is_socket { bxum.Response.new(.SwitchingProtocols) } else { bxum.Response {} }
-    res.extensions.insert(Passed { id: object.id, is_socket })
-    res
-}
-
 /// Waits for the next event. Answers false when there is none.
 fn Events.next(mut e: Events) -> bool needs { Host } {
     e.is_answered = false
@@ -100,9 +89,12 @@ fn Events.next(mut e: Events) -> bool needs { Host } {
     let v = Values.of((try HOST.wait("next", [])).ok() ?? .Null)
     e.event = match v.text() {
         "fetch" => {
-            let request = bxum.Request.new(bxum.Method.parse(v.text()), path_of(v.text()))
-            request.headers = v.headers()
-            .Fetch { request, source: v.value().as_object() }
+            let method = Method.parse(v.text())
+            let url = v.text()
+            let path = path_of(url.clone())
+            let headers = v.headers()
+            let source = v.value().as_object()
+            .Fetch { request: IncomingRequest { method, url, path, headers, source } }
         },
         "scheduled" => .Scheduled { event: Scheduled { cron: v.text(), time: v.time() } },
         "queue" => {
@@ -150,8 +142,8 @@ fn Values.object(mut v: Values) -> Object { v.value().as_object() ?? HOST }
 fn Values.int(mut v: Values, default: i64) -> i64 { v.value().as_i64() ?? default }
 fn Values.time(mut v: Values) -> std.time.Timestamp { time_of(v.value()) }
 
-fn Values.headers(mut v: Values) -> bxum.HeaderMap {
-    let out = bxum.HeaderMap.new()
+fn Values.headers(mut v: Values) -> Headers {
+    let out = Headers.new()
     let items = v.value().into_items()
     for item in move items {
         let pair = Values.of(move item)
@@ -204,51 +196,24 @@ priv fn path_of(url: str) -> str {
     url[start + slash..].clone()
 }
 
-priv fn headers_value(headers: bxum.HeaderMap) -> Value {
+priv fn headers_value(headers: Headers) -> Value {
     let out: Vec<Value> = []
     for f in headers.fields() { out.push(Value.list([Value.text(f.name), Value.text(f.value)])) }
     Value.list(out)
 }
 
-/// Runs the handler of `target` and hands its response to the host.
-priv fn respond(move target: bxum.RouteMatch, move request: bxum.Request, source: Option<Object>, app: (mut bxum.Router) -> ())
-    needs { Host, std.sys.Net, std.sys.Poll } fails { Error } {
-    if target.kind is .Turns | .Responds { fail failure("${request.uri.path} takes the connection, which only a server has") }
-    let length = (try std.num.parse_u64(request.headers.get("content-length") ?? "")).ok()
-    let res = if source is .Some(object) && target.kind is .Receives {
-        let wire = wire_of(object.object("body", [])?.object("getReader", [])?)
-        let framing = if length is .Some(len) { bxum.BodyFraming.Length { len } } else { bxum.BodyFraming.UntilEnd }
-        let body = bxum.BodyStream.incoming(wire, framing, target.body_limit, 0, false)
-        let res = target.answer_reading(mut request, mut body, app)
-        body.into_wire().forget()
-        res
-    } else {
-        if source is .Some(object) {
-            let bytes = if (length ?? 0) > target.body_limit { Option<Vec<u8>>.None } else { object.wait("arrayBuffer", [])?.into_bytes() }
-            request.body = match move bytes {
-                .Some(bytes) if bytes.len() <= target.body_limit => .Ready { bytes },
-                _ => .TooLarge { limit: target.body_limit },
-            }
-        }
-        target.run(mut request, app)
-    }
-    if res.extensions.get<Error>() is .Some(error) { fail error }
-    if res.extensions.get<Passed>() is .Some(p) { return send_passed(res, p)? }
+/// Hands a framework-agnostic [[Response]] to the host.
+priv fn send_response(move res: Response) needs { Host } fails { Error } {
+    if res.error is .Some(error) { fail error.clone() }
+    if res.passed is .Some(p) { return send_passed(res, p)? }
     let body = match std.mem.replace(mut res.body, .Empty) {
         .Empty => Value.Null,
         .Bytes { bytes } => Value.Bytes { value: bytes },
-        .File { path, .. } => fail failure("${path} cannot be sent: a Worker has no files"),
-        .Stream => {
-            let stream = construct("TransformStream", [])?
-            send_head(res, Value.object(stream.object("readable", [])?), .Null)?
-            target.stream(mut request, wire_of(stream.object("writable", [])?.object("getWriter", [])?), app).close()
-            return
-        },
     }
     send_head(res, body, .Null)?
 }
 
-priv fn send_passed(res: bxum.Response, p: Passed) needs { Host } fails { Error } {
+priv fn send_passed(res: Response, p: Passed) needs { Host } fails { Error } {
     let object = Object { id: p.id }
     if p.is_socket { return send_head(res, .Null, Value.object(object))? }
     if !res.headers.is_empty() {
@@ -261,12 +226,9 @@ priv fn send_passed(res: bxum.Response, p: Passed) needs { Host } fails { Error 
 }
 
 /// Answers the request. A status without a body has none, also where the handler gave one.
-priv fn send_head(res: bxum.Response, move body: Value, move socket: Value) needs { Host } fails { Error } {
+priv fn send_head(res: Response, move body: Value, move socket: Value) needs { Host } fails { Error } {
     if res.headers.is_refused() { fail failure("A header of the response cannot be sent") }
-    let status = res.status.as_u16()
+    let status = res.status
     if status is 101 | 204 | 205 | 304 { body = .Null }
     let _ = HOST.call("answer", [body, Value.int(status.to_i64()), headers_value(res.headers), socket])?
 }
-
-/// A stream of the host as a connection of bxum: see `System`.
-priv fn wire_of(stream: Object) -> bxum.Wire { bxum.Wire.of_socket(std.os.from_raw(stream.id.to_i32()), std.bytes.Bytes.new()) }

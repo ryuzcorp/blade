@@ -70,10 +70,10 @@ priv fn stored(found: Value) -> Option<Stored> needs { Host } fails { Error } {
 pub fn Stored.bytes(s: Stored) -> Vec<u8> needs { Host } fails { Error } { s.object.wait("arrayBuffer", [])?.into_bytes() ?? [] }
 
 /// The response that sends the object, which is not read into memory for it.
-pub fn Stored.into_response(s: Stored) -> bxum.Response needs { Host } fails { Error } {
+pub fn Stored.into_response(s: Stored) -> Response needs { Host } fails { Error } {
     let headers = construct("Headers", [])?
     let _ = s.object.call("writeHttpMetadata", [Value.object(headers)])?
     let _ = headers.call("set", [Value.text("etag"), Value.text(s.etag)])?
     let body = s.object.call("body", [])?
-    passed(construct("Response", [body, options([("headers", .Some(Value.object(headers)))])])?, false)
+    Response.with_passed(construct("Response", [body, options([("headers", .Some(Value.object(headers)))])])?, false)
 }

@@ -1,0 +1,188 @@
+/// Framework-agnostic HTTP types for Workers.
+/// Modeled closely on standard HTTP request/response shapes (and `bxum`'s
+/// naming) so any Blood web framework can plug into `worker.fetch` with a
+/// thin adapter.
+namespace worker
+
+/// An HTTP request method.
+@derive(Eq, Show, bind.Pack)
+pub enum Method {
+    Get,
+    Post,
+    Put,
+    Delete,
+    Head,
+    Options,
+    Patch,
+    Trace,
+    Connect,
+    Query,
+    Other { text: str },
+}
+
+pub fn Method.parse(raw: str) -> Method {
+    match std.text.upper(raw.trim()) {
+        "GET" => .Get,
+        "POST" => .Post,
+        "PUT" => .Put,
+        "DELETE" => .Delete,
+        "HEAD" => .Head,
+        "OPTIONS" => .Options,
+        "PATCH" => .Patch,
+        "TRACE" => .Trace,
+        "CONNECT" => .Connect,
+        "QUERY" => .Query,
+        other => .Other { text: other },
+    }
+}
+
+pub fn Method.as_str(m: Method) -> str {
+    match m {
+        .Get => "GET",
+        .Post => "POST",
+        .Put => "PUT",
+        .Delete => "DELETE",
+        .Head => "HEAD",
+        .Options => "OPTIONS",
+        .Patch => "PATCH",
+        .Trace => "TRACE",
+        .Connect => "CONNECT",
+        .Query => "QUERY",
+        .Other { text } => text.clone(),
+    }
+}
+
+/// One HTTP header name/value pair.
+@derive(Eq, Show, bind.Pack)
+pub struct Header {
+    pub name: str,
+    pub value: str,
+}
+
+/// Ordered HTTP header map with case-insensitive lookups.
+@derive(Eq, Show, bind.Pack)
+pub struct Headers {
+    priv entries: Vec<Header> = [],
+    priv refused: bool = false,
+}
+
+pub fn Headers.new() -> Headers { Headers {} }
+
+pub fn Headers.is_empty(h: Headers) -> bool { h.entries.is_empty() }
+pub fn Headers.is_refused(h: Headers) -> bool { h.refused }
+pub fn Headers.refuse(mut h: Headers) { h.refused = true }
+pub fn Headers.fields(h: Headers) -> Vec<Header> { h.entries.clone() }
+
+pub fn Headers.contains(h: Headers, name: str) -> bool {
+    let lower = std.text.lower(name)
+    for f in h.entries {
+        if std.text.lower(f.name) == lower { return true }
+    }
+    false
+}
+
+pub fn Headers.get(h: Headers, name: str) -> Option<str> {
+    let lower = std.text.lower(name)
+    for f in h.entries {
+        if std.text.lower(f.name) == lower { return .Some(f.value.clone()) }
+    }
+    .None
+}
+
+pub fn Headers.get_all(h: Headers, name: str) -> Vec<str> {
+    let lower = std.text.lower(name)
+    let out: Vec<str> = []
+    for f in h.entries {
+        if std.text.lower(f.name) == lower { out.push(f.value.clone()) }
+    }
+    out
+}
+
+pub fn Headers.insert(mut h: Headers, name: str, value: str) {
+    let lower = std.text.lower(name)
+    h.entries.retain({ f => std.text.lower(f.name) != lower })
+    h.entries.push(Header { name: name.clone(), value: value.clone() })
+}
+
+pub fn Headers.append(mut h: Headers, name: str, value: str) {
+    h.entries.push(Header { name: name.clone(), value: value.clone() })
+}
+
+/// An incoming HTTP request delivered to a Worker or Durable Object fetch handler.
+pub struct IncomingRequest {
+    pub method: Method,
+    pub url: str,
+    pub path: str,
+    pub headers: Headers,
+    pub source: Option<Object> = .None,
+}
+
+/// Reads the incoming request body into memory up to `max_bytes` (returns `.None` if larger).
+pub fn IncomingRequest.read_body(r: IncomingRequest, max_bytes: u64) -> Option<Vec<u8>> needs { Host } fails { Error } {
+    let .Some(object) = r.source else { return .Some([]) }
+    if (try std.num.parse_u64(r.headers.get("content-length") ?? "")).ok() is .Some(len) {
+        if len > max_bytes { return .None }
+    }
+    let bytes = object.wait("arrayBuffer", [])?.into_bytes() ?? []
+    if bytes.len() > max_bytes { return .None }
+    .Some(bytes)
+}
+
+/// Returns the JS `ReadableStreamDefaultReader` for streaming request bodies, if present.
+pub fn IncomingRequest.body_reader(r: IncomingRequest) -> Option<Object> needs { Host } fails { Error } {
+    let .Some(object) = r.source else { return .None }
+    let body = object.call("body", [])?.as_object() ?? return .None
+    .Some(body.object("getReader", [])?)
+}
+
+/// A host-managed response or WebSocket passed through without copying its body into Wasm.
+@derive(Copy, bind.Pack)
+pub struct Passed {
+    pub id: u32,
+    pub is_socket: bool,
+}
+
+/// Body payload of a [[Response]].
+pub enum ResponseBody {
+    Empty,
+    Bytes { bytes: Vec<u8> },
+}
+
+/// HTTP response returned from a Worker fetch handler.
+pub struct Response {
+    pub status: u16 = 200,
+    pub headers: Headers = Headers {},
+    pub body: ResponseBody = .Empty,
+    pub passed: Option<Passed> = .None,
+    pub error: Option<Error> = .None,
+}
+
+pub fn Response.new(status: u16) -> Response {
+    Response { status }
+}
+
+pub fn Response.with_text(status: u16, text: str) -> Response {
+    let r = Response.new(status).with_header("content-type", "text/plain; charset=utf-8")
+    r.body = .Bytes { bytes: std.text.into_bytes(text.clone()).into_vec() }
+    r
+}
+
+pub fn Response.with_bytes(status: u16, bytes: Vec<u8>) -> Response {
+    Response { status, body: .Bytes { bytes: bytes.clone() } }
+}
+
+pub fn Response.with_header(move r: Response, name: str, value: str) -> Response {
+    r.headers.append(name, value)
+    r
+}
+
+pub fn Response.with_passed(object: Object, is_socket: bool) -> Response {
+    Response {
+        status: if is_socket { 101 } else { 200 },
+        passed: .Some(Passed { id: object.id, is_socket }),
+    }
+}
+
+pub fn Response.with_error(move e: Error) -> Response {
+    Response { status: 500, error: .Some(e) }
+}

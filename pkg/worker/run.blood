@@ -14,12 +14,10 @@ pub struct Worker {
 pub struct Events {
     priv event: Event = Event.End
     priv is_answered: bool = false
-    /// The routes, learned at the first request.
-    priv routes: Option<bxum.RouteTable> = .None
 }
 
 priv enum Event {
-    Fetch { request: bxum.Request, source: Option<Object> },
+    Fetch { request: IncomingRequest },
     Scheduled { event: Scheduled },
     Queue { batch: Batch },
     Email { email: Email },
@@ -60,10 +58,10 @@ pub fn run(app: (mut Worker) -> ()) needs { Host } {
     }
 }
 
-/// Answers requests with the routes of `app`, an app of bxum. A handler may stream its response
-/// ([[bxum.Router.stream]]) or read the body piece by piece ([[bxum.Router.receive]]), but routes that
-/// take the connection ([[bxum.Router.turns]], [[bxum.Router.respond]]) need a server.
-pub fn Worker.fetch(mut w: Worker, app: (mut bxum.Router) -> ()) needs { Host, std.sys.Net, std.sys.Poll } { w.events.fetch(app) }
+/// Answers incoming HTTP requests with a framework-agnostic handler.
+/// Any Blood web framework (`bxum`, `http`, or a custom router) can plug in
+/// by converting between [[IncomingRequest]] / [[Response]] and its own types.
+pub fn Worker.fetch(mut w: Worker, handler: IncomingRequest -> Response) needs { Host } { w.events.fetch(handler) }
 
 /// Runs `handler` for every cron trigger.
 pub fn Worker.scheduled(mut w: Worker, handler: Scheduled -> ()) {
@@ -118,18 +116,11 @@ pub fn Worker.object<T>(mut w: Worker, class: str, make: State -> T, serve: (mut
 }
 
 /// [[Worker.fetch]] for a Durable Object.
-pub fn Events.fetch(mut e: Events, app: (mut bxum.Router) -> ()) needs { Host, std.sys.Net, std.sys.Poll } {
+pub fn Events.fetch(mut e: Events, handler: IncomingRequest -> Response) needs { Host } {
     if !(e.event is .Fetch) { return }
-    let .Fetch { request, source } = std.mem.replace(mut e.event, Event.End) else { return }
-    if e.routes is .None {
-        match try bxum.RouteTable.build(app) {
-            .Ok(table) => { e.routes = .Some(table) },
-            .Err(error) => { e.refuse("The routes are wrong: ${error}"); return },
-        }
-    }
-    let .Some(table) = e.routes else { return }
-    let target = table.find(request.method, request.uri.path)
-    match try respond(move target, move request, source, app) {
+    let .Fetch { request } = std.mem.replace(mut e.event, Event.End) else { return }
+    let res = handler(request)
+    match try { send_response(move res)? } {
         .Ok(()) => { e.is_answered = true },
         .Err(error) => e.refuse(if error.name == "Error" { error.message } else { "${error.name}: ${error.message}" }),
     }

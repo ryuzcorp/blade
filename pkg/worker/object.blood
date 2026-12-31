@@ -64,10 +64,10 @@ pub fn State.restore_on_next_session(s: State, bookmark: str) -> str needs { Hos
 /// Accepts the WebSocket that a request asks for: return the response from the handler. What the client
 /// sends comes to [[Events.message]], also after the object left memory in between. `tags` are names
 /// for [[State.sockets]].
-pub fn State.accept(s: State, tags: [str]) -> bxum.Response needs { Host } fails { Error } {
+pub fn State.accept(s: State, tags: [str]) -> Response needs { Host } fails { Error } {
     let pair = construct("WebSocketPair", [])?
     let _ = s.object.call("acceptWebSocket", [Value.object(pair.object("1", [])?), Value.list([Value.text(t) for t in tags])])?
-    passed(pair.object("0", [])?, true)
+    Response.with_passed(pair.object("0", [])?, true)
 }
 
 /// The open sockets of the object: those with `tag`, or all of them.

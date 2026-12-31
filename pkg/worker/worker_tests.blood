@@ -57,3 +57,25 @@ test "tail trace items parse from host values" {
     assert items[0].outcome == "exception" && items[0].truncated
     assert items[0].cpu_time_ms == 1.5 && items[0].wall_time_ms == 12.25
 }
+
+test "framework-agnostic HTTP Method, Headers, and Response work without bxum" {
+    assert Method.parse("get") == .Get
+    assert Method.parse("query") == .Query
+    assert Method.Get.as_str() == "GET"
+    assert Method.parse("PROPFIND") == .Other { text: "PROPFIND" }
+
+    let h = Headers.new()
+    h.append("Content-Type", "application/json")
+    h.append("Set-Cookie", "a=1")
+    h.append("set-cookie", "b=2")
+    assert h.contains("content-type")
+    assert h.get("CONTENT-TYPE") == .Some("application/json")
+    assert h.get_all("set-cookie").len() == 2
+    h.insert("content-type", "text/plain")
+    assert h.get("content-type") == .Some("text/plain")
+
+    let res = Response.with_text(201, "created").with_header("x-test", "ok")
+    assert res.status == 201
+    assert res.headers.get("x-test") == .Some("ok")
+    assert res.headers.get("content-type") == .Some("text/plain; charset=utf-8")
+}

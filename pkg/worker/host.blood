@@ -25,14 +25,9 @@ pub fn Error.artifact_code(e: Error) -> Option<str> {
     .Some(e.message[..colon].clone())
 }
 
-impl bxum.ExtensionKey for Error { fn extension_key() -> str { "worker.Error" } }
-
-impl bxum.IntoResponse for Error {
-    fn into_response(move e: Error) -> bxum.Response {
-        let res = bxum.Response.new(.InternalServerError)
-        res.extensions.insert(e)
-        res
-    }
+/// Converts this error into a framework-agnostic 500 [[Response]].
+pub fn Error.into_response(move e: Error) -> Response {
+    Response.with_error(e)
 }
 
 /// An error of this package, not of the host.

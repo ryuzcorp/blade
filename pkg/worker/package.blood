@@ -1,10 +1,9 @@
 /// `worker`: writes a Worker, for BLADE or Cloudflare, in Blood. The app is a WebAssembly module, and
-/// `js/blood.ts` is all the JavaScript around it. Requests, responses and routes are bxum's.
+/// `js/blood.ts` is all the JavaScript around it. Framework-agnostic HTTP types (`Method`, `Headers`,
+/// `IncomingRequest`, `Request`, `Response`) work with any Blood web framework.
 Package {
     name: "worker"
-    version: "0.1.0-beta.9"
-    deps: [
-        Dep { name: "bxum", source: .Git { url: "https://github.com/ryuzcorp/bxum.git", tag: "v0.7.0", path: "pkg/bxum" }, caps: [.Fs, .Net, .Scheduler] }
-    ]
+    version: "0.1.0-beta.10"
+    deps: []
     ffi: Ffi { symbols: ["worker_*"] }
 }

@@ -3,13 +3,13 @@ namespace worker
 
 /// A request to send.
 pub struct Request {
-    pub method: bxum.Method
+    pub method: Method
     pub url: str
-    pub headers: bxum.HeaderMap
+    pub headers: Headers
     pub body: Vec<u8> = []
 }
 
-pub fn Request.new(method: bxum.Method, url: str) -> Request { Request { method: method.clone(), url: url.clone(), headers: bxum.HeaderMap.new() } }
+pub fn Request.new(method: Method, url: str) -> Request { Request { method: method.clone(), url: url.clone(), headers: Headers.new() } }
 pub fn Request.get(url: str) -> Request { Request.new(.Get, url) }
 pub fn Request.post(url: str, body: [u8]) -> Request {
     let r = Request.new(.Post, url)
@@ -27,31 +27,44 @@ pub fn Request.with_header(move r: Request, name: str, value: str) -> Request {
     r
 }
 
-/// The answer to a request. Its body is still with the host.
-pub struct Response { pub status: u16, pub headers: bxum.HeaderMap, priv object: Object }
-
 /// Sends a request to the network.
 pub fn fetch(request: Request) -> Response needs { Host } fails { Error } { send(HOST, request)? }
 
 priv fn send(to: Object, request: Request) -> Response needs { Host } fails { Error } {
     let body = if request.body.is_empty() { Option<Value>.None } else { Option.Some(Value.bytes(request.body)) }
-    let init = options([("method", .Some(Value.text(request.method.as_str().to_owned()))), ("headers", .Some(headers_value(request.headers))), ("body", body)])
+    let init = options([("method", .Some(Value.text(request.method.as_str()))), ("headers", .Some(headers_value(request.headers))), ("body", body)])
     let object = to.wait("fetch", [Value.text(request.url), init])?.as_object() ?? fail failure("fetch gave no response")
     response_of(object)?
 }
 
 priv fn response_of(object: Object) -> Response needs { Host } fails { Error } {
     let headers = Values { left: [HOST.call("list", [object.call("headers", [])?])?] }
-    Response { status: (object.call("status", [])?.as_i64() ?? 0).to_u16(), headers: headers.headers(), object }
+    let status = (object.call("status", [])?.as_i64() ?? 0).to_u16()
+    Response {
+        status,
+        headers: headers.headers(),
+        body: .Empty,
+        passed: .Some(Passed { id: object.id, is_socket: false }),
+        error: .None,
+    }
 }
 
-/// Reads the body.
-pub fn Response.bytes(r: Response) -> Vec<u8> needs { Host } fails { Error } { r.object.wait("arrayBuffer", [])?.into_bytes() ?? [] }
+/// Reads the body of this response into memory.
+pub fn Response.bytes(r: Response) -> Vec<u8> needs { Host } fails { Error } {
+    if r.passed is .Some(p) {
+        let obj = Object { id: p.id }
+        return obj.wait("arrayBuffer", [])?.into_bytes() ?? []
+    }
+    match r.body {
+        .Empty => [],
+        .Bytes { bytes } => bytes.clone(),
+    }
+}
 pub fn Response.text(r: Response) -> str needs { Host } fails { Error } { std.text.from_utf8_lossy(r.bytes()?) }
 pub fn Response.json<T: std.Json>(r: Response) -> T needs { Host } fails { Error } { parse_json(r.text()?)? }
 
-/// The response as the handler's own, which passes the body on as it comes, or the WebSocket.
-pub fn Response.into_response(r: Response) -> bxum.Response { passed(r.object, false) }
+/// Identity helper kept for callers passing a fetched response straight back from `Worker.fetch`.
+pub fn Response.into_response(move r: Response) -> Response { r }
 
 /// Another Worker, or a Durable Object.
 @derive(Copy)
