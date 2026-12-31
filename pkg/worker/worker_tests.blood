@@ -24,6 +24,14 @@ test "workflow status and delete batch parse from host values" {
     }
 }
 
+test "workflow create options distinguish omitted params from explicit null" {
+    assert workflow_create_options(.None, .None) == Value.map([])
+    assert workflow_create_options(.Some("run-1"), .Some(.Null)) == Value.map([
+        Field { name: "id", value: Value.text("run-1") },
+        Field { name: "params", value: .Null },
+    ])
+}
+
 test "tail trace items parse from host values" {
     let raw = Value.list([
         Value.list([

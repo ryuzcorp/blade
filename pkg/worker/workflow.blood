@@ -16,7 +16,8 @@ pub struct WorkflowInstance {
 /// Options for creating a Workflow instance.
 pub struct WorkflowCreate {
     pub id: Option<str> = .None
-    pub params: Value = Value.Null
+    /// `.None` omits `params` (defaulting to `{}` on the host); `.Some(Value.Null)` passes JSON `null`.
+    pub params: Option<Value> = .None
 }
 
 /// Error details reported by [[WorkflowStatus]] or [[WorkflowRollback]].
@@ -72,9 +73,9 @@ pub fn Workflow.get(w: Workflow, id: str) -> WorkflowInstance needs { Host } fai
 }
 
 /// Creates a Workflow instance with an optional `id` and JSON-serializable `params`.
-pub fn Workflow.create(w: Workflow, id: Option<str>, move params: Value) -> WorkflowInstance needs { Host } fails { Error } {
-    let id_val: Option<Value> = if id is .Some(s) { .Some(Value.text(s)) } else { .None }
-    let opts = options([("id", id_val), ("params", .Some(params))])
+/// `.None` omits `params` (defaulting to `{}` on the host); `.Some(Value.Null)` passes JSON `null`.
+pub fn Workflow.create(w: Workflow, id: Option<str>, move params: Option<Value>) -> WorkflowInstance needs { Host } fails { Error } {
+    let opts = workflow_create_options(id, move params)
     let object = w.object.wait("create", [opts])?.as_object() ?? fail failure("workflow.create gave no instance")
     instance_of(object)?
 }
@@ -83,8 +84,7 @@ pub fn Workflow.create(w: Workflow, id: Option<str>, move params: Value) -> Work
 pub fn Workflow.create_batch(w: Workflow, move items: Vec<WorkflowCreate>) -> Vec<WorkflowInstance> needs { Host } fails { Error } {
     let batch: Vec<Value> = []
     for item in move items {
-        let id_val = item.id.map { move s => Value.text(s) }
-        batch.push(options([("id", id_val), ("params", .Some(item.params))]))
+        batch.push(workflow_create_options(item.id, move item.params))
     }
     let found = w.object.wait("createBatch", [Value.list(batch)])?
     let out: Vec<WorkflowInstance> = []
@@ -92,6 +92,14 @@ pub fn Workflow.create_batch(w: Workflow, move items: Vec<WorkflowCreate>) -> Ve
         if item.as_object() is .Some(object) { out.push(instance_of(object)?) }
     }
     out
+}
+
+/// Builds `WorkflowOptions`, keeping explicit `Value.Null` for `params` while omitting `.None`.
+priv fn workflow_create_options(id: Option<str>, move params: Option<Value>) -> Value {
+    let fields: Vec<Field> = []
+    if id is .Some(s) { fields.push(Field { name: "id", value: Value.text(s) }) }
+    if params is .Some(p) { fields.push(Field { name: "params", value: p }) }
+    Value.map(fields)
 }
 
 /// Deletes up to 100 Workflow instances by id.

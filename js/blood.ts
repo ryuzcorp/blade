@@ -327,16 +327,31 @@ export function handlers(module: WebAssembly.Module, options: Options = {}): obj
       send(["queue", batch.queue, batch.messages.map((m) => [m, m.id, m.body, m.timestamp, m.attempts])], env, context),
     email: (message: { from: string; to: string; headers: Headers; raw: unknown }, env: unknown, context: Context) =>
       send(["email", message, message.from, message.to, [...message.headers]], env, context),
-    tail: (events: { event: unknown; eventTimestamp: number; scriptName: string | null; entrypoint?: string; logs: unknown[]; exceptions: unknown[]; outcome: string; truncated: boolean; cpuTime: number; wallTime: number }[], env: unknown, context: Context) =>
-      send(["tail", events.map((e) => [_tailEvent(e.event), e.eventTimestamp, e.scriptName, e.entrypoint ?? "", e.logs, e.exceptions, e.outcome, e.truncated, e.cpuTime, e.wallTime])], env, context),
+    tail: (events: { event: unknown; eventTimestamp: number; scriptName: string | null; entrypoint?: string; logs: { timestamp: number; level: string; message: unknown }[]; exceptions: { timestamp: number; name: string; message: string }[]; outcome: string; truncated: boolean; cpuTime: number; wallTime: number }[], env: unknown, context: Context) =>
+      send(["tail", events.map((e) => [
+        _tailEvent(e.event),
+        e.eventTimestamp,
+        e.scriptName,
+        e.entrypoint ?? "",
+        e.logs.map((l) => ({ timestamp: l.timestamp, level: l.level, message: l.message })),
+        e.exceptions.map((x) => ({ timestamp: x.timestamp, name: x.name, message: x.message })),
+        e.outcome,
+        e.truncated,
+        e.cpuTime,
+        e.wallTime,
+      ])], env, context),
   };
 }
 
 function _tailEvent(event: unknown): unknown {
-  if (!event || typeof event !== "object" || !("request" in event)) return event;
+  if (!event || typeof event !== "object") return event;
+  // Host objects are handles in Blood, so copy each event into plain data.
+  const info: Dict = { ...event };
   const req = (event as { request?: { url?: unknown; method?: unknown; headers?: unknown } }).request;
-  if (!req || typeof req !== "object") return event;
-  return { ...event, request: { url: req.url, method: req.method, headers: req.headers } };
+  if (req && typeof req === "object") info.request = { url: req.url, method: req.method, headers: req.headers };
+  const res = (event as { response?: { status?: unknown } }).response;
+  if (res && typeof res === "object") info.response = { status: res.status };
+  return info;
 }
 
 /** The Durable Object class that the module knows as `className`. */

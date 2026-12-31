@@ -127,6 +127,7 @@ pub fn Loader.load(l: Loader, move code: Value) -> LoadedWorker needs { Host } f
 
 /// Returns a [[Peer]] for an entrypoint of the loaded Worker (`""` for default).
 pub fn LoadedWorker.entrypoint(w: LoadedWorker, name: str, move props: Value) -> Peer needs { Host } fails { Error } {
+    let target = if name.is_empty() { Value.Null } else { Value.text(name) }
     let opts = options([("props", .Some(props))])
-    Peer { object: w.object.object("getEntrypoint", [Value.text(name), opts])? }
+    Peer { object: w.object.object("getEntrypoint", [target, opts])? }
 }
