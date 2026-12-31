@@ -7,20 +7,25 @@ fn Room.new(state: worker.State) -> Room { Room { state, seen: 0 } }
 
 fn Room.routes(mut room: Room, mut r: bxum.Router) needs { worker.Host, std.sys.Clock } {
     r.get0("/seen", { => room.seen += 1; "${room.seen}" })
-    r.get0("/stored", { => try {
+    r.get0("/stored", { => map_werr(try {
         let count = (room.state.get("count")?.and_then { move v => v.as_i64() } ?? 0) + 1
         room.state.put("count", worker.Value.int(count))?
         "$count"
-    } })
-    r.post("/log", { (text: str) -> Result<str, worker.Error> => try {
+    }) })
+    r.post("/log", { (text: str) -> Result<str, WorkerErr> => map_werr(try {
         let _ = room.state.sql("CREATE TABLE IF NOT EXISTS log (text TEXT, at REAL)", [])?
         let _ = room.state.sql("INSERT INTO log VALUES (?, ?)", [worker.Value.text(text), worker.Value.float(0.5)])?
         let rows = room.state.sql("SELECT text FROM log", [])?
         std.text.join([row.text("text") ?? "" for row in rows], ",")
-    } })
-    r.post0("/wake", { => try { room.state.set_alarm(std.time.Timestamp { ns: std.sys.Clock.wall().ns + 100_000_000 })? } })
-    r.get0("/live", { => try { room.state.accept(["all"])? } })
-    r.get0("/broken", { => try { let _ = room.state.sql("SELECT nonsense", [])?; "never" } })
+    }) })
+    r.post0("/wake", { => map_werr(try { room.state.set_alarm(std.time.Timestamp { ns: std.sys.Clock.wall().ns + 100_000_000 })? }) })
+    r.get0("/live", { => map_werr(try {
+        match bxum_passed(room.state.accept(["all"])?) {
+            .Ok(v) => v,
+            .Err(e) => return Result.Err(e),
+        }
+    }) })
+    r.get0("/broken", { => map_werr(try { let _ = room.state.sql("SELECT nonsense", [])?; "never" }) })
 }
 
 fn Room.say(mut room: Room, socket: worker.Socket, message: worker.Message) needs { worker.Host } {

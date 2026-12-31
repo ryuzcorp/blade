@@ -56,7 +56,7 @@ pub fn Response.bytes(r: Response) -> Vec<u8> needs { Host } fails { Error } {
         return obj.wait("arrayBuffer", [])?.into_bytes() ?? []
     }
     match r.body {
-        .Empty => [],
+        .Empty | .Streamed => [],
         .Bytes { bytes } => bytes.clone(),
     }
 }

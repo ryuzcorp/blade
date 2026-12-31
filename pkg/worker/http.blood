@@ -146,6 +146,8 @@ pub struct Passed {
 pub enum ResponseBody {
     Empty,
     Bytes { bytes: Vec<u8> },
+    /// Response head and streaming body were already sent via [[begin_stream]].
+    Streamed,
 }
 
 /// HTTP response returned from a Worker fetch handler.
@@ -185,4 +187,20 @@ pub fn Response.with_passed(object: Object, is_socket: bool) -> Response {
 
 pub fn Response.with_error(move e: Error) -> Response {
     Response { status: 500, error: .Some(e) }
+}
+
+/// Raw descriptor number matching `worker.Live`'s `std.sys.Net` stream layer.
+pub fn Object.raw_fd(o: Object) -> i32 { o.id.to_i32() }
+
+/// Opens a JS `TransformStream`, returning `(readable, writable_writer)`.
+pub fn stream_pair() -> (Object, Object) needs { Host } fails { Error } {
+    let stream = construct("TransformStream", [])?
+    (stream.object("readable", [])?, stream.object("writable", [])?.object("getWriter", [])?)
+}
+
+/// Sends a streaming response head immediately with `readable` as the body and
+/// returns a marker [[Response]] so `Events.fetch` marks the request answered.
+pub fn begin_stream(res: Response, readable: Object) -> Response needs { Host } fails { Error } {
+    send_head(res, Value.object(readable), .Null)?
+    Response { status: res.status, headers: Headers.new(), body: .Streamed, passed: .None, error: .None }
 }

@@ -1,0 +1,145 @@
+/// Thin adapter showing how `bxum` connects to `blade`'s framework-agnostic
+/// `worker` HTTP interface (including streaming bodies, SSE, passthrough
+/// responses, and Durable Object WebSocket accepts).
+namespace app
+
+@derive(bind.Pack)
+struct WorkerErr { inner: worker.Error }
+impl bxum.ExtensionKey for WorkerErr { fn extension_key() -> str { "app.WorkerErr" } }
+impl bxum.IntoResponse for WorkerErr {
+    fn into_response(move e: WorkerErr) -> bxum.Response {
+        let res = bxum.Response.new(.InternalServerError)
+        res.extensions.insert(e)
+        res
+    }
+}
+
+fn map_werr<T>(move res: Result<T, worker.Error>) -> Result<T, WorkerErr> {
+    match move res {
+        .Ok(v) => .Ok(v),
+        .Err(inner) => .Err(WorkerErr { inner }),
+    }
+}
+
+@derive(Copy, bind.Pack)
+struct PassedResp { id: u32, is_socket: bool }
+impl bxum.ExtensionKey for PassedResp { fn extension_key() -> str { "app.PassedResp" } }
+
+fn bxum_passed(move r: worker.Response) -> Result<bxum.Response, WorkerErr> {
+    if r.passed is .Some(p) {
+        let res = if p.is_socket { bxum.Response.new(.SwitchingProtocols) } else { bxum.Response {} }
+        res.extensions.insert(PassedResp { id: p.id, is_socket: p.is_socket })
+        return .Ok(res)
+    }
+    let out = bxum.Response.new(bxum.StatusCode.from_u16(r.status))
+    for f in r.headers.fields() { out.headers.append(f.name, f.value) }
+    out.body = match std.mem.replace(mut r.body, .Empty) {
+        .Empty | .Streamed => .Empty,
+        .Bytes { bytes } => .Bytes { bytes },
+    }
+    .Ok(out)
+}
+
+fn bxum_method_of(m: worker.Method) -> bxum.Method {
+    match m {
+        .Get => .Get,
+        .Post => .Post,
+        .Put => .Put,
+        .Delete => .Delete,
+        .Head => .Head,
+        .Options => .Options,
+        .Patch => .Patch,
+        .Trace => .Trace,
+        .Connect => .Connect,
+        .Query => bxum.Method.parse("QUERY"),
+        .Other { text } => bxum.Method.parse(text),
+    }
+}
+
+fn worker_method_of(m: bxum.Method) -> worker.Method {
+    worker.Method.parse(m.as_str())
+}
+
+fn bxum_headers_of(h: worker.Headers) -> bxum.HeaderMap {
+    let out = bxum.HeaderMap.new()
+    for f in h.fields() { out.append(f.name, f.value) }
+    out
+}
+
+fn worker_headers_of(h: bxum.HeaderMap) -> worker.Headers {
+    let out = worker.Headers.new()
+    for f in h.fields() { out.append(f.name, f.value) }
+    out
+}
+
+fn wire_of(stream: worker.Object) -> bxum.Wire {
+    bxum.Wire.of_socket(std.os.from_raw(stream.raw_fd()), std.bytes.Bytes.new())
+}
+
+fn worker_response_of(move res: bxum.Response) -> worker.Response {
+    if res.extensions.get<WorkerErr>() is .Some(err) {
+        return worker.Response.with_error(err.inner)
+    }
+    let out = worker.Response.new(res.status.as_u16())
+    out.headers = worker_headers_of(res.headers)
+    if res.extensions.get<PassedResp>() is .Some(p) {
+        out.passed = .Some(worker.Passed { id: p.id, is_socket: p.is_socket })
+        return out
+    }
+    out.body = match std.mem.replace(mut res.body, .Empty) {
+        .Empty => .Empty,
+        .Bytes { bytes } => .Bytes { bytes },
+        .File { path, .. } => return worker.Response.with_error(worker.Error { name: "Error", message: "${path} cannot be sent: a Worker has no files" }),
+        .Stream => .Empty,
+    }
+    out
+}
+
+fn serve_bxum(req: worker.IncomingRequest, app: (mut bxum.Router) -> ()) -> worker.Response needs { worker.Host, std.sys.Net, std.sys.Poll } {
+    let table = match try bxum.RouteTable.build(app) {
+        .Ok(t) => t,
+        .Err(e) => return worker.Response.with_error(worker.Error { name: "Error", message: "The routes are wrong: ${e}" }),
+    }
+    let method = bxum_method_of(req.method)
+    let target = table.find(method.clone(), req.path.clone())
+    if target.kind is .Turns | .Responds {
+        return worker.Response.with_error(worker.Error { name: "Error", message: "${req.path} takes the connection, which only a server has" })
+    }
+    let bxreq = bxum.Request.new(method, req.path.clone())
+    bxreq.headers = bxum_headers_of(req.headers.clone())
+    let res = if target.kind is .Receives {
+        let reader = match try req.body_reader() {
+            .Ok(.Some(r)) => r,
+            .Ok(.None) => return worker.Response.with_error(worker.Error { name: "Error", message: "Request body is missing" }),
+            .Err(e) => return worker.Response.with_error(e.clone()),
+        }
+        let length = (try std.num.parse_u64(req.headers.get("content-length") ?? "")).ok()
+        let framing = if length is .Some(len) { bxum.BodyFraming.Length { len } } else { bxum.BodyFraming.UntilEnd }
+        let body = bxum.BodyStream.incoming(wire_of(reader), framing, target.body_limit, 0, false)
+        let res = target.answer_reading(mut bxreq, mut body, app)
+        body.into_wire().forget()
+        res
+    } else {
+        match try req.read_body(target.body_limit) {
+            .Ok(.Some(bytes)) => { bxreq.body = .Ready { bytes } },
+            .Ok(.None) => { bxreq.body = .TooLarge { limit: target.body_limit } },
+            .Err(e) => return worker.Response.with_error(e.clone()),
+        }
+        target.run(mut bxreq, app)
+    }
+    if res.body is .Stream {
+        let head = worker.Response.new(res.status.as_u16())
+        head.headers = worker_headers_of(res.headers.clone())
+        let (readable, writable) = match try worker.stream_pair() {
+            .Ok(pair) => pair,
+            .Err(e) => return worker.Response.with_error(e.clone()),
+        }
+        let marker = match try worker.begin_stream(head, readable) {
+            .Ok(m) => m,
+            .Err(e) => return worker.Response.with_error(e.clone()),
+        }
+        target.stream(mut bxreq, wire_of(writable), app).close()
+        return marker
+    }
+    worker_response_of(move res)
+}

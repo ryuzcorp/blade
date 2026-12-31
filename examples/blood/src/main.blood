@@ -10,63 +10,72 @@ struct Note { id: u64, text: str }
 struct InRoom { name: str, rest: str }
 
 fn routes(mut r: bxum.Router) needs { worker.Host, std.sys.Clock, std.sys.Net, std.sys.Poll } {
-    r.get0("/", { => try { "${worker.text("GREETING")?}, World!" } })
+    r.get0("/", { => map_werr(try { "${worker.text("GREETING")?}, World!" }) })
     r.get("/users/{id}", { (id: bxum.Path<u64>) -> str => "user ${id.value}" })
 
     // KV
-    r.get("/kv/{key}", { (key: bxum.Path<str>) -> Result<Option<str>, worker.Error> => try { worker.kv("NOTES")?.get(key.value)? } })
-    r.put2("/kv/{key}", { (key: bxum.Path<str>, value: str) -> Result<str, worker.Error> => try {
+    r.get("/kv/{key}", { (key: bxum.Path<str>) -> Result<Option<str>, WorkerErr> => map_werr(try { worker.kv("NOTES")?.get(key.value)? }) })
+    r.put2("/kv/{key}", { (key: bxum.Path<str>, value: str) -> Result<str, WorkerErr> => map_werr(try {
         let kv = worker.kv("NOTES")?
         kv.put_with(key.value, worker.Value.text(value), worker.KvPut { ttl: .Some(HOUR), metadata: worker.Value.int(value.len().to_i64()) })?
         "stored"
-    } })
-    r.delete("/kv/{key}", { (key: bxum.Path<str>) -> Result<(), worker.Error> => try { worker.kv("NOTES")?.delete(key.value)? } })
-    r.get0("/kv", { => try {
+    }) })
+    r.delete("/kv/{key}", { (key: bxum.Path<str>) -> Result<(), WorkerErr> => map_werr(try { worker.kv("NOTES")?.delete(key.value)? }) })
+    r.get0("/kv", { => map_werr(try {
         let page = worker.kv("NOTES")?.list("", .None)?
         std.text.join(["${k.name} ${k.metadata.as_i64() ?? 0}" for k in page.keys], "\n")
-    } })
+    }) })
 
     // R2: the file goes to the client without coming here.
-    r.get("/files/{key}", { (key: bxum.Path<str>) -> Result<Option<bxum.Response>, worker.Error> => try {
+    r.get("/files/{key}", { (key: bxum.Path<str>) -> Result<Option<bxum.Response>, WorkerErr> => map_werr(try {
         let file = worker.bucket("FILES")?.get(key.value)? ?? return .Ok(.None)
-        .Some(file.into_response()?)
-    } })
-    r.put2("/files/{key}", { (key: bxum.Path<str>, bytes: Vec<u8>) -> Result<(), worker.Error> => try {
+        let resp = match bxum_passed(file.into_response()?) { .Ok(v) => v, .Err(e) => return Result.Err(e) }
+        .Some(resp)
+    }) })
+    r.put2("/files/{key}", { (key: bxum.Path<str>, bytes: Vec<u8>) -> Result<(), WorkerErr> => map_werr(try {
         worker.bucket("FILES")?.put(key.value, bytes, "text/plain", .Null)?
-    } })
-    r.get0("/files", { => try { std.text.join(["${f.key} ${f.size}" for f in worker.bucket("FILES")?.list("", .None)?.objects], "\n") } })
+    }) })
+    r.get0("/files", { => map_werr(try { std.text.join(["${f.key} ${f.size}" for f in worker.bucket("FILES")?.list("", .None)?.objects], "\n") }) })
 
     // D1
-    r.get0("/notes", { => try {
+    r.get0("/notes", { => map_werr(try {
         let notes: Vec<Note> = []
         for row in worker.d1("DB")?.run("SELECT id, text FROM notes ORDER BY id", [])?.rows { notes.push(row.to<Note>()?) }
         bxum.Json { value: notes }
-    } })
-    r.post("/notes", { (text: str) -> Result<str, worker.Error> => try {
+    }) })
+    r.post("/notes", { (text: str) -> Result<str, WorkerErr> => map_werr(try {
         let db = worker.d1("DB")?
         db.run("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, text TEXT)", [])?
         "note ${db.run("INSERT INTO notes (text) VALUES (?)", [worker.Value.text(text)])?.last_row_id}"
-    } })
+    }) })
 
     // Queues, limits, analytics, AI
-    r.post("/jobs", { (text: str) -> Result<(), worker.Error> => try {
+    r.post("/jobs", { (text: str) -> Result<(), WorkerErr> => map_werr(try {
         worker.queue("JOBS")?.send_batch([worker.Value.text(text), worker.Value.of(Note { id: 1, text: text.clone() })])?
-    } })
-    r.get0("/limited", { => try { if worker.within_limit("LOGIN", "everyone")? { "welcome" } else { "too often" } } })
-    r.post0("/visit", { => try { worker.write_point("VISITS", "front", ["page"], [1.0])? } })
-    r.post("/ask", { (question: str) -> Result<str, worker.Error> => try {
+    }) })
+    r.get0("/limited", { => map_werr(try { if worker.within_limit("LOGIN", "everyone")? { "welcome" } else { "too often" } }) })
+    r.post0("/visit", { => map_werr(try { worker.write_point("VISITS", "front", ["page"], [1.0])? }) })
+    r.post("/ask", { (question: str) -> Result<str, WorkerErr> => map_werr(try {
         let input = worker.Value.map([worker.Field { name: "prompt", value: worker.Value.text(question) }])
         worker.run_model("AI", "@cf/meta/llama-3.1-8b-instruct", input)?.get("response").and_then { move v => v.as_text() } ?? ""
-    } })
+    }) })
 
     // Durable Objects: the room answers what comes after its name.
-    r.any2("/rooms/{name}/{*rest}", { (at: bxum.Path<InRoom>, req: bxum.Request) -> Result<bxum.Response, worker.Error> => try {
-        let request = worker.Request.new(req.method, "https://room/${at.value.rest}")
-        request.headers = req.headers.clone()
+    r.any2("/rooms/{name}/{*rest}", { (at: bxum.Path<InRoom>, req: bxum.Request) -> Result<bxum.Response, WorkerErr> => map_werr(try {
+        let request = worker.Request.new(worker_method_of(req.method), "https://room/${at.value.rest}")
+        request.headers = worker_headers_of(req.headers.clone())
         if req.body is .Ready { bytes } { request.body = bytes.clone() }
-        worker.objects("ROOMS")?.named(at.value.name)?.fetch(request)?.into_response()
-    } })
-    r.get("/proxy", { (url: bxum.Query<str>) -> Result<bxum.Response, worker.Error> => try { worker.fetch(worker.Request.get(url.value))?.into_response() } })
+        match bxum_passed(worker.objects("ROOMS")?.named(at.value.name)?.fetch(request)?.into_response()) {
+            .Ok(v) => v,
+            .Err(e) => return Result.Err(e),
+        }
+    }) })
+    r.get("/proxy", { (url: bxum.Query<str>) -> Result<bxum.Response, WorkerErr> => map_werr(try {
+        match bxum_passed(worker.fetch(worker.Request.get(url.value))?.into_response()) {
+            .Ok(v) => v,
+            .Err(e) => return Result.Err(e),
+        }
+    }) })
 
     // Streams
     r.sse("/ticks", { (_u: (), mut out: bxum.Sse) -> () =>
@@ -94,7 +103,7 @@ fn routes(mut r: bxum.Router) needs { worker.Host, std.sys.Clock, std.sys.Net, s
 pub fn main() needs { worker.Host } {
     provide { worker.Live } {
         worker.run { mut w =>
-            w.fetch { mut r => routes(mut r) }
+            w.fetch { req => serve_bxum(req, { mut r => routes(mut r) }) }
             w.scheduled { e => worker.log("cron ${e.cron}") }
             w.queue { batch =>
                 for m in batch.messages {
@@ -104,7 +113,7 @@ pub fn main() needs { worker.Host } {
             }
             w.email { mail => worker.log("mail from ${mail.from}") }
             w.object("Room", Room.new, { mut room, mut on =>
-                on.fetch { mut r => room.routes(mut r) }
+                on.fetch { req => serve_bxum(req, { mut r => room.routes(mut r) }) }
                 on.message { socket, message => room.say(socket, message) }
                 on.closed { _socket, code, _reason => worker.log("closed $code") }
                 on.alarm { => worker.log("alarm of a room that saw ${room.seen}") }

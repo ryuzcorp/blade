@@ -209,6 +209,7 @@ priv fn send_response(move res: Response) needs { Host } fails { Error } {
     let body = match std.mem.replace(mut res.body, .Empty) {
         .Empty => Value.Null,
         .Bytes { bytes } => Value.Bytes { value: bytes },
+        .Streamed => return,
     }
     send_head(res, body, .Null)?
 }

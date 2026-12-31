@@ -36,7 +36,7 @@ pub fn Cache.put(c: Cache, url: str, response: Response) needs { Host } fails { 
         return
     }
     let body = match response.body {
-        .Empty => [],
+        .Empty | .Streamed => [],
         .Bytes { bytes } => bytes.clone(),
     }
     c.put_bytes(url, response.status, response.headers, body)?
