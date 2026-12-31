@@ -206,7 +206,7 @@ class Activation {
       cache: (name) => (name === undefined || name === null ? caches.default : caches.open(String(name))),
       email: (from, to, raw) => {
         const body = raw instanceof Uint8Array
-          ? new ReadableStream({ start(controller) { controller.enqueue(raw); controller.close(); } })
+          ? new ReadableStream<Uint8Array>({ start(controller) { controller.enqueue(raw); controller.close(); } })
           : String(raw);
         return import("cloudflare:email").then(({ EmailMessage }) => new EmailMessage(String(from), String(to), body));
       },
