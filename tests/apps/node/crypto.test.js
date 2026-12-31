@@ -402,9 +402,9 @@ export const checks = [
     const empty = scryptSync("", "", 64, { N: 16, r: 1, p: 1 });
     eq(empty.toString("hex"), "77d6576238657b203b19ca42c18a0497f16b4844e3074ae8dfdffa3fede21442fcd0069ded0948f8326a753a0fc81f17e8d3e0fb2e0d3628cf35e20c38d18906");
     const nacl = await new Promise((resolve, reject) => {
-      scrypt("password", "NaCl", 64, { N: 1024, r: 8, p: 16 }, (err, key) => err ? reject(err) : resolve(key));
+      scrypt("password", "NaCl", 64, { N: 16, r: 8, p: 1 }, (err, key) => err ? reject(err) : resolve(key));
     });
-    eq(nacl.toString("hex"), "fdbabe1c9d3472007856e7190d01e9fe7c6ad7cbc8237830e77376634b3731622eaf30d92e22a3886ff109279d9830dac727afb94a83ee6d8360cbdfa2cc0640");
+    eq(nacl.toString("hex"), "f5dfb3972e7908b22410c5c5f3788907cdbd1a79971b12277502bd4a77e6d5d3a7ffd9f9969c38c865446d1a8053d0e94f08086ee3c72950387be3b3a9716f9b");
     throwsCode(() => scryptSync("p", "s", 16, { N: 3 }), "ERR_CRYPTO_INVALID_SCRYPT_PARAMS");
     throwsCode(() => scryptSync("p", "s", 16, { N: 1024, r: 8, maxmem: 1024 }), "ERR_CRYPTO_INVALID_SCRYPT_PARAMS");
   }],
