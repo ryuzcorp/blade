@@ -15,6 +15,7 @@ declare namespace WebAssembly {
   const Suspending: new (wait: (...args: number[]) => Promise<number>) => object;
   function promising(run: () => void): () => Promise<void>;
 }
+declare const caches: { default: object; open(name: string): Promise<object> };
 
 type Run = <T>(work: () => T) => T;
 type Dict = Record<string, unknown>;
@@ -202,6 +203,13 @@ class Activation {
       time: () => Date.now(),
       random: (count) => crypto.getRandomValues(new Uint8Array(Number(count))),
       sleep: (ms) => new Promise((resolve) => setTimeout(resolve, Number(ms))),
+      cache: (name) => (name === undefined || name === null ? caches.default : caches.open(String(name))),
+      email: (from, to, raw) => {
+        const body = raw instanceof Uint8Array
+          ? new ReadableStream<Uint8Array>({ start(controller) { controller.enqueue(raw); controller.close(); } })
+          : String(raw);
+        return import("cloudflare:email").then(({ EmailMessage }) => new EmailMessage(String(from), String(to), body));
+      },
     };
     const suspending = (...at: number[]): Promise<number> => (this.#event?.run ?? _plainly)(async () => {
       try { return this.#give(await this.#call(...at)); } catch (error) { return this.#fail(error); }
@@ -319,7 +327,31 @@ export function handlers(module: WebAssembly.Module, options: Options = {}): obj
       send(["queue", batch.queue, batch.messages.map((m) => [m, m.id, m.body, m.timestamp, m.attempts])], env, context),
     email: (message: { from: string; to: string; headers: Headers; raw: unknown }, env: unknown, context: Context) =>
       send(["email", message, message.from, message.to, [...message.headers]], env, context),
+    tail: (events: { event: unknown; eventTimestamp: number; scriptName: string | null; entrypoint?: string; logs: { timestamp: number; level: string; message: unknown }[]; exceptions: { timestamp: number; name: string; message: string }[]; outcome: string; truncated: boolean; cpuTime: number; wallTime: number }[], env: unknown, context: Context) =>
+      send(["tail", events.map((e) => [
+        _tailEvent(e.event),
+        e.eventTimestamp,
+        e.scriptName,
+        e.entrypoint ?? "",
+        e.logs.map((l) => ({ timestamp: l.timestamp, level: l.level, message: l.message })),
+        e.exceptions.map((x) => ({ timestamp: x.timestamp, name: x.name, message: x.message })),
+        e.outcome,
+        e.truncated,
+        e.cpuTime,
+        e.wallTime,
+      ])], env, context),
   };
+}
+
+function _tailEvent(event: unknown): unknown {
+  if (!event || typeof event !== "object") return event;
+  // Host objects are handles in Blood, so copy each event into plain data.
+  const info: Dict = { ...event };
+  const req = (event as { request?: { url?: unknown; method?: unknown; headers?: unknown } }).request;
+  if (req && typeof req === "object") info.request = { url: req.url, method: req.method, headers: req.headers };
+  const res = (event as { response?: { status?: unknown } }).response;
+  if (res && typeof res === "object") info.response = { status: res.status };
+  return info;
 }
 
 /** The Durable Object class that the module knows as `className`. */

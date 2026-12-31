@@ -23,6 +23,7 @@ priv enum Event {
     Scheduled { event: Scheduled },
     Queue { batch: Batch },
     Email { email: Email },
+    Tail { items: Vec<TraceItem> },
     Alarm,
     Message { socket: Socket, message: Message },
     Close { socket: Socket, code: u16, reason: str },
@@ -85,6 +86,14 @@ pub fn Worker.email(mut w: Worker, handler: Email -> ()) {
     if w.events.event is .Email { email } {
         w.events.is_answered = true
         handler(email)
+    }
+}
+
+/// Runs `handler` for every batch of tail trace items.
+pub fn Worker.tail(mut w: Worker, handler: [TraceItem] -> ()) {
+    if w.events.event is .Tail { items } {
+        w.events.is_answered = true
+        handler(items)
     }
 }
 

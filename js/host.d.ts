@@ -133,6 +133,12 @@ declare module "cloudflare:sockets" {
   export function connect(address: string | SocketAddress, options?: SocketOptions): Socket;
 }
 
+declare module "cloudflare:email" {
+  export class EmailMessage {
+    constructor(from: string, to: string, raw: string | ReadableStream<Uint8Array>);
+  }
+}
+
 /// Only the factory of node:internal/fs receives this argument, from js/main.ts.
 declare const __fsHost: FsHost;
 

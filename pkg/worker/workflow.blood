@@ -1,0 +1,194 @@
+/// Workflows client bindings (`workflows`).
+namespace worker
+
+/// A Workflow binding (`workflows`).
+@derive(Copy)
+pub struct Workflow { priv object: Object }
+
+pub fn workflow(name: str) -> Workflow needs { Host } fails { Error } { Workflow { object: binding(name)? } }
+
+/// A single Workflow instance.
+pub struct WorkflowInstance {
+    pub id: str
+    priv object: Object
+}
+
+/// Options for creating a Workflow instance.
+pub struct WorkflowCreate {
+    pub id: Option<str> = .None
+    /// `.None` omits `params` (defaulting to `{}` on the host); `.Some(Value.Null)` passes JSON `null`.
+    pub params: Option<Value> = .None
+}
+
+/// Error details reported by [[WorkflowStatus]] or [[WorkflowRollback]].
+@derive(Eq, Show)
+pub struct WorkflowError {
+    pub name: str
+    pub message: str
+}
+
+/// Outcome of a Workflow rollback.
+@derive(Eq, Show)
+pub struct WorkflowRollback {
+    pub outcome: str
+    pub error: Option<WorkflowError>
+}
+
+/// Status of a Workflow instance from [[WorkflowInstance.status]].
+@derive(Eq)
+pub struct WorkflowStatus {
+    pub status: str
+    pub error: Option<WorkflowError>
+    pub output: Value
+    pub rollback: Option<WorkflowRollback>
+}
+
+/// Step selector for [[WorkflowInstance.restart]].
+pub struct WorkflowRestart {
+    pub name: str
+    pub count: Option<u64> = .None
+    /// `"do"`, `"sleep"`, or `"waitForEvent"`.
+    pub kind: Option<str> = .None
+}
+
+/// An instance that failed to delete in [[Workflow.delete_batch]].
+@derive(Eq, Show)
+pub struct WorkflowDeleteError {
+    pub id: str
+    pub code: i64
+    pub message: str
+}
+
+/// Result of [[Workflow.delete_batch]].
+@derive(Eq, Show)
+pub struct WorkflowDeleteResult {
+    pub deleted: Vec<str>
+    pub errors: Vec<WorkflowDeleteError>
+}
+
+/// Opens an existing Workflow instance by id.
+pub fn Workflow.get(w: Workflow, id: str) -> WorkflowInstance needs { Host } fails { Error } {
+    let object = w.object.wait("get", [Value.text(id)])?.as_object() ?? fail failure("workflow.get gave no instance")
+    instance_of(object)?
+}
+
+/// Creates a Workflow instance with an optional `id` and JSON-serializable `params`.
+/// `.None` omits `params` (defaulting to `{}` on the host); `.Some(Value.Null)` passes JSON `null`.
+pub fn Workflow.create(w: Workflow, id: Option<str>, move params: Option<Value>) -> WorkflowInstance needs { Host } fails { Error } {
+    let opts = workflow_create_options(id, move params)
+    let object = w.object.wait("create", [opts])?.as_object() ?? fail failure("workflow.create gave no instance")
+    instance_of(object)?
+}
+
+/// Creates up to 100 Workflow instances in one batch.
+pub fn Workflow.create_batch(w: Workflow, move items: Vec<WorkflowCreate>) -> Vec<WorkflowInstance> needs { Host } fails { Error } {
+    let batch: Vec<Value> = []
+    for item in move items {
+        batch.push(workflow_create_options(item.id, move item.params))
+    }
+    let found = w.object.wait("createBatch", [Value.list(batch)])?
+    let out: Vec<WorkflowInstance> = []
+    for item in (move found).into_items() {
+        if item.as_object() is .Some(object) { out.push(instance_of(object)?) }
+    }
+    out
+}
+
+/// Builds `WorkflowOptions`, keeping explicit `Value.Null` for `params` while omitting `.None`.
+priv fn workflow_create_options(id: Option<str>, move params: Option<Value>) -> Value {
+    let fields: Vec<Field> = []
+    if id is .Some(s) { fields.push(Field { name: "id", value: Value.text(s) }) }
+    if params is .Some(p) { fields.push(Field { name: "params", value: p }) }
+    Value.map(fields)
+}
+
+/// Deletes up to 100 Workflow instances by id.
+pub fn Workflow.delete_batch(w: Workflow, ids: [str]) -> WorkflowDeleteResult needs { Host } fails { Error } {
+    parse_workflow_delete_result(w.object.wait("deleteBatch", [Value.list([Value.text(id) for id in ids])])?)
+}
+
+/// Returns the current status of the instance.
+pub fn WorkflowInstance.status(i: WorkflowInstance) -> WorkflowStatus needs { Host } fails { Error } {
+    parse_workflow_status(i.object.wait("status", [])?)
+}
+
+/// Pauses the instance.
+pub fn WorkflowInstance.pause(i: WorkflowInstance) needs { Host } fails { Error } { let _ = i.object.wait("pause", [])? }
+
+/// Resumes a paused instance.
+pub fn WorkflowInstance.resume(i: WorkflowInstance) needs { Host } fails { Error } { let _ = i.object.wait("resume", [])? }
+
+/// Restarts the instance from the beginning, or from `from` when given.
+pub fn WorkflowInstance.restart(i: WorkflowInstance, move from: Option<WorkflowRestart>) needs { Host } fails { Error } {
+    let opts = match move from {
+        .Some(step) => {
+            let count = step.count.map { move n => Value.int(n.to_i64()) }
+            let kind = step.kind.map { move k => Value.text(k) }
+            let from_val = options([("name", .Some(Value.text(step.name))), ("count", count), ("type", kind)])
+            options([("from", .Some(from_val))])
+        },
+        .None => Value.map([]),
+    }
+    let _ = i.object.wait("restart", [opts])?
+}
+
+/// Terminates the instance, optionally running rollback handlers.
+pub fn WorkflowInstance.terminate(i: WorkflowInstance, rollback: bool) needs { Host } fails { Error } {
+    let _ = i.object.wait("terminate", [options([("rollback", .Some(Value.bool(rollback)))])])?
+}
+
+/// Deletes the instance.
+pub fn WorkflowInstance.delete(i: WorkflowInstance) needs { Host } fails { Error } { let _ = i.object.wait("delete", [])? }
+
+/// Sends an event to a waiting instance.
+pub fn WorkflowInstance.send_event(i: WorkflowInstance, event_type: str, move payload: Value) needs { Host } fails { Error } {
+    let args = Value.map([
+        Field { name: "type", value: Value.text(event_type) },
+        Field { name: "payload", value: payload },
+    ])
+    let _ = i.object.wait("sendEvent", [args])?
+}
+
+priv fn instance_of(object: Object) -> WorkflowInstance needs { Host } fails { Error } {
+    WorkflowInstance { id: object.call("id", [])?.as_text() ?? "", object }
+}
+
+priv fn parse_workflow_error(v: Value) -> WorkflowError {
+    WorkflowError {
+        name: v.get("name").and_then { move x => x.as_text() } ?? "",
+        message: v.get("message").and_then { move x => x.as_text() } ?? "",
+    }
+}
+
+priv fn parse_workflow_status(v: Value) -> WorkflowStatus {
+    let status = v.get("status").and_then { move x => x.as_text() } ?? "unknown"
+    let error = v.get("error").map { move x => parse_workflow_error(x) }
+    let output = v.get("output").map { move x => x.to_owned() } ?? .Null
+    let rollback = v.get("rollback").map { move rb =>
+        WorkflowRollback {
+            outcome: rb.get("outcome").and_then { move x => x.as_text() } ?? "",
+            error: rb.get("error").map { move e => parse_workflow_error(e) },
+        }
+    }
+    WorkflowStatus { status, error, output, rollback }
+}
+
+priv fn parse_workflow_delete_result(v: Value) -> WorkflowDeleteResult {
+    let deleted: Vec<str> = []
+    if v.get("deleted") is .Some(.List { items }) {
+        for item in items {
+            if (item.get("id").and_then { move x => x.as_text() }) is .Some(id) { deleted.push(id) }
+        }
+    }
+    let errors: Vec<WorkflowDeleteError> = []
+    if v.get("errors") is .Some(.List { items }) {
+        for item in items {
+            errors.push(WorkflowDeleteError {
+                id: item.get("id").and_then { move x => x.as_text() } ?? "",
+                code: item.get("code").and_then { move x => x.as_i64() } ?? 0,
+                message: item.get("message").and_then { move x => x.as_text() } ?? "",
+            })
+        }
+    }
+    WorkflowDeleteResult { deleted, errors }
+}

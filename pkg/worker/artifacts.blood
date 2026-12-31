@@ -1,0 +1,420 @@
+/// Artifacts git repositories.
+namespace worker
+
+/// An Artifacts namespace binding (`artifacts`).
+@derive(Copy)
+pub struct Artifacts { priv object: Object }
+
+pub fn artifacts(name: str) -> Artifacts needs { Host } fails { Error } { Artifacts { object: binding(name)? } }
+
+/// A repository inside an Artifacts namespace.
+@derive(Copy)
+pub struct Repo { priv object: Object }
+
+/// Options for creating a repository with [[Artifacts.create_with]].
+pub struct RepoCreate {
+    pub description: Option<str> = .None
+    pub default_branch: Option<str> = .None
+    pub read_only: bool = false
+}
+
+/// What [[Artifacts.create]] and [[Artifacts.create_with]] answer, including the initial write token.
+@derive(Eq, Show)
+pub struct CreatedRepo {
+    pub id: str
+    pub name: str
+    pub description: Option<str>
+    pub default_branch: str
+    pub remote: str
+    /// The initial write token (valid for 30 days).
+    pub token: str
+}
+
+/// Metadata of a repository from [[Repo.info]] or [[Artifacts.list]].
+@derive(Eq, Show)
+pub struct RepoInfo {
+    pub id: str
+    pub name: str
+    pub description: Option<str>
+    pub default_branch: str
+    pub created_at: str
+    pub updated_at: str
+    pub last_push_at: Option<str>
+    pub source: Option<str>
+    pub read_only: bool
+    /// Present on [[Repo.info]]; empty in [[Artifacts.list]].
+    pub remote: str
+    /// Present in [[Artifacts.list]]; empty on [[Repo.info]].
+    pub status: str
+}
+
+/// Options for listing repositories with [[Artifacts.list]].
+pub struct RepoList {
+    pub limit: Option<u64> = .None
+    pub cursor: Option<str> = .None
+}
+
+/// A page of repositories from [[Artifacts.list]].
+@derive(Eq, Show)
+pub struct RepoPage {
+    pub repos: Vec<RepoInfo>
+    pub total: u64
+    /// Where the next page begins, if there is one.
+    pub cursor: Option<str>
+}
+
+/// What [[Artifacts.import_bundle]] imported into an empty repository.
+@derive(Copy, Eq, Show)
+pub struct BundleImport {
+    pub imported: u64
+    pub objects: u64
+}
+
+/// A token listed by [[Repo.list_tokens]].
+@derive(Eq, Show)
+pub struct RepoToken {
+    pub id: str
+    pub scope: str
+    pub expires_at: i64
+    pub created_at: str
+}
+
+/// A newly minted token from [[Repo.create_token]].
+@derive(Eq, Show)
+pub struct MintedToken {
+    pub id: str
+    pub token: str
+    pub scope: str
+    pub expires_at: i64
+    pub created_at: str
+}
+
+/// A repository's default branch ref and what it points at.
+@derive(Eq, Show)
+pub struct RepoHead {
+    pub target: str
+    pub hash: Option<str>
+}
+
+/// A ref in a repository.
+@derive(Eq, Show)
+pub struct RepoRef {
+    pub name: str
+    pub short_name: str
+    pub kind: str
+    pub hash: str
+    pub peeled_hash: Option<str>
+}
+
+/// Options for listing refs with [[Repo.list_refs]].
+pub struct RefList {
+    pub prefix: Option<str> = .None
+    pub limit: Option<u64> = .None
+    pub cursor: Option<str> = .None
+}
+
+/// A page of refs from [[Repo.list_refs]].
+@derive(Eq, Show)
+pub struct RefPage {
+    pub head: RepoHead
+    pub refs: Vec<RepoRef>
+    /// Where the next page begins, if there is one.
+    pub cursor: Option<str>
+}
+
+/// A git commit.
+@derive(Eq, Show)
+pub struct Commit {
+    pub hash: str
+    pub tree: str
+    pub parents: Vec<str>
+    pub message: str
+}
+
+/// An entry in a git tree.
+@derive(Eq, Show)
+pub struct TreeEntry {
+    pub mode: str
+    pub name: str
+    pub hash: str
+    pub kind: str
+    pub path: str
+}
+
+/// Options for reading a tree by ref and path with [[Repo.read_tree]].
+pub struct TreeRead {
+    pub reference: Option<str> = .None
+    pub path: Option<str> = .None
+    pub recursive: bool = false
+    pub limit: Option<u64> = .None
+    pub max_depth: Option<u64> = .None
+    pub cursor: Option<str> = .None
+}
+
+/// A page of tree entries from [[Repo.read_tree]] or [[Repo.read_tree_hash]].
+@derive(Eq, Show)
+pub struct TreePage {
+    pub entries: Vec<TreeEntry>
+    /// Where the next page begins, if there is one.
+    pub cursor: Option<str>
+}
+
+/// Creates a repository with default options.
+pub fn Artifacts.create(a: Artifacts, name: str) -> CreatedRepo needs { Host } fails { Error } {
+    a.create_with(name, RepoCreate {})?
+}
+
+/// Creates a repository with options.
+pub fn Artifacts.create_with(a: Artifacts, name: str, move with: RepoCreate) -> CreatedRepo needs { Host } fails { Error } {
+    let opts = options([
+        ("description", with.description.map { move d => Value.text(d) }),
+        ("setDefaultBranch", with.default_branch.map { move b => Value.text(b) }),
+        ("readOnly", .Some(Value.bool(with.read_only))),
+    ])
+    parse_created_repo(a.object.wait("create", [Value.text(name), opts])?)
+}
+
+/// Opens an existing repository by name.
+pub fn Artifacts.get(a: Artifacts, name: str) -> Repo needs { Host } fails { Error } {
+    let object = a.object.wait("get", [Value.text(name)])?.as_object() ?? fail failure("artifacts.get gave no repo")
+    Repo { object }
+}
+
+/// Lists repositories in the namespace.
+pub fn Artifacts.list(a: Artifacts, move with: RepoList) -> RepoPage needs { Host } fails { Error } {
+    let opts = options([
+        ("limit", with.limit.map { move n => Value.int(n.to_i64()) }),
+        ("cursor", with.cursor.map { move c => Value.text(c) }),
+    ])
+    parse_repo_page(a.object.wait("list", [opts])?)
+}
+
+/// Imports a v2 git bundle into an empty repository.
+pub fn Artifacts.import_bundle(a: Artifacts, name: str, bundle: [u8]) -> BundleImport needs { Host } fails { Error } {
+    let params = Value.map([
+        Field { name: "name", value: Value.text(name) },
+        Field { name: "bundle", value: Value.bytes(bundle) },
+    ])
+    parse_bundle_import(a.object.wait("import", [params])?)
+}
+
+/// Deletes a repository. Answers false when there was none.
+pub fn Artifacts.delete(a: Artifacts, name: str) -> bool needs { Host } fails { Error } {
+    a.object.wait("delete", [Value.text(name)])?.as_bool() ?? false
+}
+
+/// Returns metadata for the repository.
+pub fn Repo.info(r: Repo) -> RepoInfo needs { Host } fails { Error } {
+    parse_repo_info(r.object.wait("info", [])?)
+}
+
+/// Mints a git token with `scope` (`"read"` or `"write"`). `ttl` defaults to 24 hours when `.None`.
+pub fn Repo.create_token(r: Repo, scope: str, ttl: Option<std.time.Duration>) -> MintedToken needs { Host } fails { Error } {
+    let ttl_value = ttl.map { move d => Value.int(d.ns / 1_000_000_000) } ?? .Null
+    parse_minted_token(r.object.wait("createToken", [Value.text(scope), ttl_value])?)
+}
+
+/// Lists active tokens for the repository without their secrets.
+pub fn Repo.list_tokens(r: Repo) -> Vec<RepoToken> needs { Host } fails { Error } {
+    parse_repo_tokens(r.object.wait("listTokens", [])?)
+}
+
+/// Revokes a token by full token string or token id.
+pub fn Repo.revoke_token(r: Repo, token_or_id: str) -> bool needs { Host } fails { Error } {
+    r.object.wait("revokeToken", [Value.text(token_or_id)])?.as_bool() ?? false
+}
+
+/// Forks the repository to `name`, sharing existing content-addressed objects.
+pub fn Repo.fork(r: Repo, name: str, description: Option<str>) -> Repo needs { Host } fails { Error } {
+    let desc: Option<Value> = if description is .Some(d) { .Some(Value.text(d)) } else { .None }
+    let opts = options([("description", desc)])
+    let object = r.object.wait("fork", [Value.text(name), opts])?.as_object() ?? fail failure("repo.fork gave no repo")
+    Repo { object }
+}
+
+/// Lists commits reachable from `reference`, or `HEAD` when `.None`.
+pub fn Repo.log(r: Repo, reference: Option<str>) -> Vec<Commit> needs { Host } fails { Error } {
+    let r_opt: Option<Value> = if reference is .Some(s) { .Some(Value.text(s)) } else { .None }
+    let opts = options([("ref", r_opt)])
+    let found = r.object.wait("log", [opts])?
+    let out: Vec<Commit> = []
+    for item in (move found).into_items() { out.push(parse_commit(item)) }
+    out
+}
+
+/// Lists refs in the repository.
+pub fn Repo.list_refs(r: Repo, move with: RefList) -> RefPage needs { Host } fails { Error } {
+    let opts = options([
+        ("prefix", with.prefix.map { move p => Value.text(p) }),
+        ("limit", with.limit.map { move n => Value.int(n.to_i64()) }),
+        ("cursor", with.cursor.map { move c => Value.text(c) }),
+    ])
+    parse_ref_page(r.object.wait("listRefs", [opts])?)
+}
+
+/// Reads a commit object by its 40-hex hash.
+pub fn Repo.read_commit(r: Repo, hash: str) -> Option<Commit> needs { Host } fails { Error } {
+    match r.object.wait("readCommit", [Value.text(hash)])? {
+        .Null => .None,
+        value => .Some(parse_commit(value)),
+    }
+}
+
+/// Reads a tree by ref and optional path.
+pub fn Repo.read_tree(r: Repo, move with: TreeRead) -> Option<TreePage> needs { Host } fails { Error } {
+    let opts = options([
+        ("ref", with.reference.map { move s => Value.text(s) }),
+        ("path", with.path.map { move p => Value.text(p) }),
+        ("recursive", .Some(Value.bool(with.recursive))),
+        ("limit", with.limit.map { move n => Value.int(n.to_i64()) }),
+        ("maxDepth", with.max_depth.map { move n => Value.int(n.to_i64()) }),
+        ("cursor", with.cursor.map { move c => Value.text(c) }),
+    ])
+    match r.object.wait("readTree", [opts])? {
+        .Null => .None,
+        value => .Some(parse_tree_page(value)),
+    }
+}
+
+/// Reads a tree object by its 40-hex hash.
+pub fn Repo.read_tree_hash(r: Repo, hash: str) -> Option<TreePage> needs { Host } fails { Error } {
+    match r.object.wait("readTree", [Value.text(hash)])? {
+        .Null => .None,
+        value => .Some(parse_tree_page(value)),
+    }
+}
+
+/// Reads a blob's bytes by its 40-hex hash.
+pub fn Repo.read_blob(r: Repo, hash: str) -> Option<Vec<u8>> needs { Host } fails { Error } {
+    let blob = r.object.wait("readBlob", [Value.text(hash)])?.as_object() ?? return .None
+    blob.wait("arrayBuffer", [])?.into_bytes()
+}
+
+/// Reads a file's bytes at `reference` and `path`.
+pub fn Repo.read_file(r: Repo, reference: str, path: str) -> Option<Vec<u8>> needs { Host } fails { Error } {
+    let args = Value.map([
+        Field { name: "ref", value: Value.text(reference) },
+        Field { name: "path", value: Value.text(path) },
+    ])
+    let blob = r.object.wait("readFile", [args])?.as_object() ?? return .None
+    blob.wait("arrayBuffer", [])?.into_bytes()
+}
+
+priv fn field_text(v: Value, name: str) -> str { v.get(name).and_then { move x => x.as_text() } ?? "" }
+priv fn field_opt_text(v: Value, name: str) -> Option<str> { v.get(name).and_then { move x => x.as_text() } }
+priv fn field_i64(v: Value, name: str) -> i64 { v.get(name).and_then { move x => x.as_i64() } ?? 0 }
+priv fn field_u64(v: Value, name: str) -> u64 { field_i64(v, name).to_u64() }
+priv fn field_bool(v: Value, name: str) -> bool { v.get(name).and_then { move x => x.as_bool() } ?? false }
+
+priv fn parse_created_repo(v: Value) -> CreatedRepo {
+    CreatedRepo {
+        id: field_text(v, "id"),
+        name: field_text(v, "name"),
+        description: field_opt_text(v, "description"),
+        default_branch: field_text(v, "default_branch"),
+        remote: field_text(v, "remote"),
+        token: field_text(v, "token"),
+    }
+}
+
+priv fn parse_repo_info(v: Value) -> RepoInfo {
+    RepoInfo {
+        id: field_text(v, "id"),
+        name: field_text(v, "name"),
+        description: field_opt_text(v, "description"),
+        default_branch: field_text(v, "default_branch"),
+        created_at: field_text(v, "created_at"),
+        updated_at: field_text(v, "updated_at"),
+        last_push_at: field_opt_text(v, "last_push_at"),
+        source: field_opt_text(v, "source"),
+        read_only: field_bool(v, "read_only"),
+        remote: field_text(v, "remote"),
+        status: field_text(v, "status"),
+    }
+}
+
+priv fn parse_repo_page(v: Value) -> RepoPage {
+    let repos: Vec<RepoInfo> = []
+    if v.get("repos") is .Some(.List { items }) {
+        for item in items { repos.push(parse_repo_info(item)) }
+    }
+    RepoPage { repos, total: field_u64(v, "total"), cursor: field_opt_text(v, "cursor") }
+}
+
+priv fn parse_bundle_import(v: Value) -> BundleImport {
+    BundleImport { imported: field_u64(v, "imported"), objects: field_u64(v, "objects") }
+}
+
+priv fn parse_minted_token(v: Value) -> MintedToken {
+    MintedToken {
+        id: field_text(v, "id"),
+        token: field_text(v, "token"),
+        scope: field_text(v, "scope"),
+        expires_at: field_i64(v, "expires_at"),
+        created_at: field_text(v, "created_at"),
+    }
+}
+
+priv fn parse_repo_tokens(v: Value) -> Vec<RepoToken> {
+    let out: Vec<RepoToken> = []
+    if v.get("tokens") is .Some(.List { items }) {
+        for item in items {
+            out.push(RepoToken {
+                id: field_text(item, "id"),
+                scope: field_text(item, "scope"),
+                expires_at: field_i64(item, "expires_at"),
+                created_at: field_text(item, "created_at"),
+            })
+        }
+    }
+    out
+}
+
+priv fn parse_ref_page(v: Value) -> RefPage {
+    let head = match v.get("head") {
+        .Some(h) => RepoHead { target: field_text(h, "target"), hash: field_opt_text(h, "hash") },
+        .None => RepoHead { target: "", hash: .None },
+    }
+    let refs: Vec<RepoRef> = []
+    if v.get("refs") is .Some(.List { items }) {
+        for item in items {
+            refs.push(RepoRef {
+                name: field_text(item, "name"),
+                short_name: field_text(item, "short_name"),
+                kind: field_text(item, "kind"),
+                hash: field_text(item, "hash"),
+                peeled_hash: field_opt_text(item, "peeled_hash"),
+            })
+        }
+    }
+    RefPage { head, refs, cursor: field_opt_text(v, "cursor") }
+}
+
+priv fn parse_commit(v: Value) -> Commit {
+    let parents: Vec<str> = []
+    if v.get("parents") is .Some(.List { items }) {
+        for item in items { if item.as_text() is .Some(p) { parents.push(p) } }
+    }
+    Commit {
+        hash: field_text(v, "hash"),
+        tree: field_text(v, "tree"),
+        parents,
+        message: field_text(v, "message"),
+    }
+}
+
+priv fn parse_tree_page(v: Value) -> TreePage {
+    let entries: Vec<TreeEntry> = []
+    if v.get("entries") is .Some(.List { items }) {
+        for item in items {
+            entries.push(TreeEntry {
+                mode: field_text(item, "mode"),
+                name: field_text(item, "name"),
+                hash: field_text(item, "hash"),
+                kind: field_text(item, "kind"),
+                path: field_text(item, "path"),
+            })
+        }
+    }
+    TreePage { entries, cursor: field_opt_text(v, "cursor") }
+}

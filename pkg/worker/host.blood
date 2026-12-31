@@ -17,6 +17,14 @@ pub shareable extern service Host {
 @derive(Eq, Show, bind.Pack)
 pub struct Error { pub name: str, pub message: str }
 
+/// The Artifacts error code prefix (such as `"NOT_FOUND"`) when `e` is an `ArtifactsError`.
+pub fn Error.artifact_code(e: Error) -> Option<str> {
+    if e.name != "ArtifactsError" { return .None }
+    let colon = e.message.find(": ") ?? return .None
+    if colon == 0 { return .None }
+    .Some(e.message[..colon].clone())
+}
+
 impl bxum.ExtensionKey for Error { fn extension_key() -> str { "worker.Error" } }
 
 impl bxum.IntoResponse for Error {

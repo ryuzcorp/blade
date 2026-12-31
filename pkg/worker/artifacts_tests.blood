@@ -1,0 +1,95 @@
+namespace worker
+
+test "created repo and repo info parse from host values" {
+    let created = parse_created_repo(Value.of(std.json.Value.parse(
+        "{\"id\":\"repo_1\",\"name\":\"demo\",\"description\":null,\"default_branch\":\"main\",\"remote\":\"/git/acme/demo.git\",\"token\":\"art_v2_abc\"}"
+    )?))
+    assert created == CreatedRepo {
+        id: "repo_1",
+        name: "demo",
+        description: .None,
+        default_branch: "main",
+        remote: "/git/acme/demo.git",
+        token: "art_v2_abc",
+    }
+
+    let page = parse_repo_page(Value.of(std.json.Value.parse(
+        "{\"repos\":[{\"id\":\"repo_1\",\"name\":\"demo\",\"description\":\"d\",\"default_branch\":\"main\",\"created_at\":\"t1\",\"updated_at\":\"t2\",\"last_push_at\":\"t3\",\"source\":\"fork:base\",\"read_only\":true,\"status\":\"ready\"}],\"total\":2,\"cursor\":\"next\"}"
+    )?))
+    assert page.total == 2 && page.cursor == .Some("next")
+    assert page.repos[0] == RepoInfo {
+        id: "repo_1",
+        name: "demo",
+        description: .Some("d"),
+        default_branch: "main",
+        created_at: "t1",
+        updated_at: "t2",
+        last_push_at: .Some("t3"),
+        source: .Some("fork:base"),
+        read_only: true,
+        remote: "",
+        status: "ready",
+    }
+}
+
+test "bundle import and tokens parse from host values" {
+    let imported = parse_bundle_import(Value.of(std.json.Value.parse("{\"imported\":2,\"objects\":5}")?))
+    assert imported == BundleImport { imported: 2, objects: 5 }
+
+    let minted = parse_minted_token(Value.of(std.json.Value.parse(
+        "{\"id\":\"t1\",\"token\":\"art_v2_t1\",\"scope\":\"write\",\"expires_at\":1700003600,\"created_at\":\"2026-01-01T00:00:00Z\"}"
+    )?))
+    assert minted == MintedToken {
+        id: "t1",
+        token: "art_v2_t1",
+        scope: "write",
+        expires_at: 1700003600,
+        created_at: "2026-01-01T00:00:00Z",
+    }
+
+    let tokens = parse_repo_tokens(Value.of(std.json.Value.parse(
+        "{\"tokens\":[{\"id\":\"t1\",\"scope\":\"read\",\"expires_at\":1700003600,\"created_at\":\"2026-01-01T00:00:00Z\"}]}"
+    )?))
+    assert tokens == [RepoToken {
+        id: "t1",
+        scope: "read",
+        expires_at: 1700003600,
+        created_at: "2026-01-01T00:00:00Z",
+    }]
+}
+
+test "refs, commits and trees parse from host values" {
+    let refs = parse_ref_page(Value.of(std.json.Value.parse(
+        "{\"head\":{\"target\":\"refs/heads/main\",\"hash\":\"aaa\"},\"refs\":[{\"name\":\"refs/heads/main\",\"short_name\":\"main\",\"kind\":\"branch\",\"hash\":\"aaa\",\"peeled_hash\":null}],\"cursor\":\"c1\"}"
+    )?))
+    assert refs == RefPage {
+        head: RepoHead { target: "refs/heads/main", hash: .Some("aaa") },
+        refs: [RepoRef {
+            name: "refs/heads/main",
+            short_name: "main",
+            kind: "branch",
+            hash: "aaa",
+            peeled_hash: .None,
+        }],
+        cursor: .Some("c1"),
+    }
+
+    let commit = parse_commit(Value.of(std.json.Value.parse(
+        "{\"hash\":\"c1\",\"tree\":\"t1\",\"parents\":[\"p1\",\"p2\"],\"message\":\"init\\n\"}"
+    )?))
+    assert commit == Commit { hash: "c1", tree: "t1", parents: ["p1", "p2"], message: "init\n" }
+
+    let tree = parse_tree_page(Value.of(std.json.Value.parse(
+        "{\"entries\":[{\"mode\":\"100644\",\"name\":\"hello.txt\",\"hash\":\"b1\",\"kind\":\"blob\",\"path\":\"dir/hello.txt\"}],\"cursor\":\"next\"}"
+    )?))
+    assert tree == TreePage {
+        entries: [TreeEntry {
+            mode: "100644",
+            name: "hello.txt",
+            hash: "b1",
+            kind: "blob",
+            path: "dir/hello.txt",
+        }],
+        cursor: .Some("next"),
+    }
+}
