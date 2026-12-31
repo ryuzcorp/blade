@@ -2,6 +2,7 @@
 /// whose first argument says which of the five kinds of process it is.
 Package {
     name: "blade"
+    version: "0.1.0-beta.9"
     entry: "blade.main"
     ffi: Ffi {}
     deps: [
