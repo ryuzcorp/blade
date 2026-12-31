@@ -1,0 +1,525 @@
+--- a/bsqlite/orm_schema_tests.blood
++++ b/bsqlite/orm_schema_tests.blood
+@@ -676,3 +676,23 @@
+         assert out == "-3\n-3\n"
+     }
+ }
++
++test "pragma_table_info and pragma_table_xinfo table-valued functions" {
++    provide { std.sys.SystemEnv, std.sys.SystemFs } {
++        let tmp = std.r#test.TempDir.with_prefix("orm-ptvf")?
++        defer std.r#test.TempDir.close_quiet(move tmp)
++        let dir = std.r#test.TempDir.path(tmp)
++        assert ss_t_run(dir, "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT NOT NULL DEFAULT 'x', b INT); SELECT cid, name, type, \"notnull\", dflt_value, pk FROM pragma_table_info('t') ORDER BY cid")? == "0\tid\tINTEGER\t0\t\t1\n1\ta\tTEXT\t1\t'x'\t0\n2\tb\tINT\t0\t\t0\n"
++        assert ss_t_run(dir, "SELECT name FROM pragma_table_info('t') WHERE name = 'a'")? == "a\n"
++        assert ss_t_run(dir, "SELECT count(*) FROM pragma_table_info('missing_tbl')")? == "0\n"
++        assert ss_t_run(dir, "CREATE TABLE tg(a INT, g INT AS (a * 2) STORED); SELECT cid, name, hidden FROM pragma_table_xinfo('tg') ORDER BY cid")? == "0\ta\t0\n1\tg\t3\n"
++        assert ss_t_run(dir, "SELECT name, type FROM pragma_table_info('t') ORDER BY cid")? == "id\tINTEGER\na\tTEXT\nb\tINT\n"
++        // Multi-arg scalar MAX over COALESCE scalar subqueries (Ember LATEST_CHANGE).
++        assert ss_t_run(dir, "CREATE TABLE messages(id INTEGER PRIMARY KEY, room_id TEXT, parent_id INTEGER, created_at TEXT, change_seq INTEGER); CREATE TABLE message_deletions(room_id TEXT, seq INTEGER); INSERT INTO messages VALUES(1,'r',NULL,'t1',5),(2,'r',1,'t2',6); INSERT INTO message_deletions VALUES('r',4); SELECT MAX(COALESCE((SELECT MAX(change_seq) FROM messages WHERE room_id = 'r'), 0), COALESCE((SELECT MAX(seq) FROM message_deletions WHERE room_id = 'r'), 0)) AS seq")? == "6\n"
++        // Leading WITH RECURSIVE ... INSERT INTO ... ON CONFLICT DO UPDATE (Ember 0048).
++        assert ss_t_run(dir, "CREATE TABLE searches(user_id TEXT, query TEXT, position INTEGER); INSERT INTO searches VALUES('u','a   b  c',1),('u','a b   c',3); CREATE TABLE recent_searches(user_id TEXT NOT NULL, search TEXT NOT NULL, position INTEGER NOT NULL, PRIMARY KEY(user_id, search)); WITH RECURSIVE collapsed(user_id, query, position) AS (SELECT user_id, query, position FROM searches UNION ALL SELECT user_id, replace(query, '  ', ' '), position FROM collapsed WHERE instr(query, '  ') > 0) INSERT INTO recent_searches(user_id, search, position) SELECT user_id, json_object('q', trim(query, ' ')), position FROM collapsed WHERE instr(query, '  ') = 0 ON CONFLICT (user_id, search) DO UPDATE SET position = max(position, excluded.position); SELECT user_id, search, position FROM recent_searches")? == "u\t{\"q\":\"a b c\"}\t3\n"
++        // ALTER TABLE RENAME with unrelated trigger passes; related trigger still fails Unsupported.
++        assert ss_t_run(dir, "CREATE TABLE trig_host(id INT, v INT); CREATE TABLE trig_log(v INT); CREATE TRIGGER tr_unrelated AFTER INSERT ON trig_host BEGIN INSERT INTO trig_log VALUES(NEW.v); END; CREATE TABLE rn_new(id TEXT PRIMARY KEY); ALTER TABLE rn_new RENAME TO rn_done; INSERT INTO trig_host VALUES(1, 7); SELECT v FROM trig_log")? == "7\n"
++        assert mt_fails(dir, "ALTER TABLE trig_host RENAME TO trig_host2")? is .Unsupported
++    }
++}
+--- a/bsqlite/query.blood
++++ b/bsqlite/query.blood
+@@ -422,7 +422,7 @@
+     if q.limit == .Some(0) { return Outcome { rows: 0, plan: Plan.LimitZero, peak_rows: 0 } }
+     if env.describe_only { return ss_none() }
+     let empty_ids: Vec<u64> = []
+-    if ids.len > 0 && !eval_eager_tvfs(mut q, t, mut env, ids)? {
++    if ids.len > 0 && !eval_eager_tvfs(mut p, s, mut q, t, mut env, ids)? {
+         empty_ids.reserve(ids.len)
+         for id in ids {
+             let er: Relation = relation()
+--- a/bsqlite/query/join/scan.blood
++++ b/bsqlite/query/join/scan.blood
+@@ -527,7 +527,7 @@
+                         }
+                         acc.tmp.clear()
+                         let tvf_budget: u64 = join_probe_cap(env.retained, acc, 0)
+-                        let r: Relation = j_tvf_eval(kind, avals.view_of(), q.sources[sp.source].tvf_need_json, q.sources[sp.source].tvf_need_root, tvf_budget)?
++                        let r: Relation = tvf_eval(mut p, schema, kind, avals.view_of(), q.sources[sp.source].tvf_need_json, q.sources[sp.source].tvf_need_root, tvf_budget)?
+                         acc.tvf_retained += r.retained
+                         move r
+                     }
+--- a/bsqlite/query/relation.blood
++++ b/bsqlite/query/relation.blood
+@@ -1085,7 +1085,7 @@
+ 
+ priv fn source_data(mut p: Pager, s: Schema, mut env: Scope, src: Source, src_idx: u64, depth: u64, items: [PushItem]) -> (u64, bool) needs { std.sys.Fs } fails { Error } {
+     if !(src.tvf_kind is .None) {
+-        return (store_table(mut env, j_tvf_describe_rel())?, false)
++        return (store_table(mut env, tvf_describe_rel(src.tvf_kind))?, false)
+     }
+     let saved_nvm: bool = env.no_values_merge
+     defer { env.no_values_merge = saved_nvm }
+@@ -1277,7 +1277,7 @@
+ /// unmatched rows even for an empty prefix. Other inputs open lazily.
+ /// Returns `false` when Pass 1 or Pass 2 statement-constant guards prove the query emits no
+ /// joined rows (leaving shared source tables untouched; the caller substitutes empty scratch tables).
+-priv fn eval_eager_tvfs(mut q: Query, t: TableRef, mut env: Scope, ids: [u64]) -> bool fails { Error } {
++priv fn eval_eager_tvfs(mut p: Pager, s: Schema, mut q: Query, t: TableRef, mut env: Scope, ids: [u64]) -> bool needs { std.sys.Fs } fails { Error } {
+     if q.arms.len() > 0 || q.sources.len() == 0 { return true }
+     let has_any_tvf: bool = for src in q.sources { if !(src.tvf_kind is .None) { break true } } else { false }
+     if !has_any_tvf { return true }
+@@ -1329,7 +1329,7 @@
+             avals.push(owned_of(v, buf))
+         }
+         let budget: u64 = if env.retained >= MAX_RETAINED { 0u64 } else { MAX_RETAINED - env.retained }
+-        let r = j_tvf_eval(src.tvf_kind, avals.view_of(), src.tvf_need_json, src.tvf_need_root, budget)?
++        let r = tvf_eval(mut p, s, src.tvf_kind, avals.view_of(), src.tvf_need_json, src.tvf_need_root, budget)?
+         charge(mut env.retained, r.retained)?
+         env.tables[ids[i]] = move r
+     }
+@@ -1346,7 +1346,7 @@
+             q.sources[i].tvf_need_root = need_r
+             q.sources[i].tvf_lateral = false
+             q.sources[i].is_main_table = false
+-            store_table(mut env, j_tvf_describe_rel())?
++            store_table(mut env, tvf_describe_rel(q.sources[i].tvf_kind))?
+         } else {
+             let items = collect_source_pushdown(q, s, mut env, i, depth)
+             let (sid, is_main) = source_data(mut p, s, mut env, q.sources[i], i, depth, items.view_of())?
+--- a/bsqlite/query/subquery/bind.blood
++++ b/bsqlite/query/subquery/bind.blood
+@@ -374,7 +374,7 @@
+             let rid_alias: Option<u32> = .None
+             let from_main: bool = false
+             if !(psrc.tvf_kind is .None) {
+-                let trel = j_tvf_describe_rel()
++                let trel = tvf_describe_rel(psrc.tvf_kind)
+                 for c in move trel.cols {
+                     if c.visibility is .Rowid { without_rid = false } else { scols.push(move c) }
+                 }
+@@ -487,7 +487,7 @@
+     for si in 0..q.sources.len() {
+         let psrc = q.sources[si]
+         if !(psrc.tvf_kind is .None) {
+-            if j_tvf_has_col(name) { return true }
++            if tvf_has_col(psrc.tvf_kind, name) { return true }
+             continue
+         }
+         let need_desc: bool = psrc.sql.len > 0 || (!psrc.in_main && lookup_cte(env, psrc.name) is .Some) || s.table_index(psrc.name) is .None
+--- a/bsqlite/query/subquery/row_set.blood
++++ b/bsqlite/query/subquery/row_set.blood
+@@ -69,7 +69,7 @@
+             if i >= child.projected && !node.no_alias && !node.in_main && find_select_alias(child.cols.view_of(), name) is .Some { continue }
+             if parent_has_column(parent, name, s, env) || env_outer_has_unqual(env, name) { continue }
+             let in_parent_tvf: bool = for ps in parent.sources {
+-                if !(ps.tvf_kind is .None) && j_tvf_has_col(name) { break true }
++                if !(ps.tvf_kind is .None) && tvf_has_col(ps.tvf_kind, name) { break true }
+             } else { false }
+             if in_parent_tvf { continue }
+             if !node.in_main && (node.hint & EXPR_HINT_QUOTED) == 0 && is_truth_name(name) { continue }
+--- a/bsqlite/schema/introspect.blood
++++ b/bsqlite/schema/introspect.blood
+@@ -121,7 +121,7 @@
+     0
+ }
+ 
+-priv fn view_type_overrides(cat: Catalog, view: CommonTable, count: u64) -> Vec<str> {
++priv fn view_type_overrides(s: Schema, view: CommonTable, count: u64) -> Vec<str> {
+     if count == 0 { return [] }
+     let q: Query = try { parse_select(view.sql)? } catch {
+         Error.Io => return [],
+@@ -146,8 +146,8 @@
+     if q.arms.len() != 0 || q.sources.len() != 1 { return [] }
+     let src = q.sources[0]
+     if src.sql.len != 0 || !(src.tvf_kind is .None) { return [] }
+-    let .Some(ti) = cat.schema.table_index(src.name) else { return [] }
+-    let tcols = cat.schema.tables[ti].cols.view_of()
++    let .Some(ti) = s.table_index(src.name) else { return [] }
++    let tcols = s.tables[ti].cols.view_of()
+     let out: Vec<str> = Vec.with_capacity(count)
+     for col in q.cols {
+         if out.len() >= count { break }
+@@ -169,7 +169,7 @@
+                     .None => true,
+                 }
+                 if qok {
+-                    if cat.schema.tables[ti].col_index(span_str(q.lits.view_of(), span)) is .Some(ci) {
++                    if s.tables[ti].col_index(span_str(q.lits.view_of(), span)) is .Some(ci) {
+                         decl = tcols[ci].decl.clone()
+                     }
+                 }
+@@ -180,11 +180,11 @@
+     out
+ }
+ 
+-priv fn intro_view_info(mut p: Pager, cat: Catalog, view: CommonTable, xinfo: bool, mut r: Relation) needs { std.sys.Fs } fails { Error } {
++priv fn intro_view_info(mut p: Pager, s: Schema, view: CommonTable, xinfo: bool, mut r: Relation) needs { std.sys.Fs } fails { Error } {
+     let q = parse_select("SELECT * FROM ${quoted_name(view.name)}")?
+     let fragments: Vec<ReadFragment> = []
+-    let cols = describe_read(mut p, cat.schema, q, [], mut fragments)?
+-    let overrides: Vec<str> = view_type_overrides(cat, view, cols.len())
++    let cols = describe_read(mut p, s, q, [], mut fragments)?
++    let overrides: Vec<str> = view_type_overrides(s, view, cols.len())
+     for i in 0..cols.len() {
+         let c = cols[i]
+         let decl: str = if i < overrides.len() { overrides[i] } else { "" }
+@@ -196,10 +196,10 @@
+     }
+ }
+ 
+-priv fn intro_table_info(mut p: Pager, cat: Catalog, name: str, xinfo: bool, mut r: Relation) needs { std.sys.Fs } fails { Error } {
+-    if cat.schema.table_index(name) is .Some(ti) {
+-        let t = cat.schema.tables[ti]
+-        let def = table_def_for_with_key(t, cat.schema.hash_key)
++priv fn intro_table_info_schema(mut p: Pager, s: Schema, name: str, xinfo: bool, mut r: Relation) needs { std.sys.Fs } fails { Error } {
++    if s.table_index(name) is .Some(ti) {
++        let t = s.tables[ti]
++        let def = table_def_for_with_key(t, s.hash_key)
+         let cid = 0u64
+         for i in 0..t.cols.len() {
+             let c = t.cols[i]
+@@ -227,8 +227,8 @@
+         }
+         return
+     }
+-    if cat.schema.fts_index(name) is .Some(fi) {
+-        let ft = cat.schema.fts[fi]
++    if s.fts_index(name) is .Some(fi) {
++        let ft = s.fts[fi]
+         let cid = 0u64
+         for cname in ft.cols {
+             let vals: Vec<OwnedVal> = [.Int(cid.to_i64()), ss_text(cname), ss_text(""), .Int(0), .Null, .Int(0)]
+@@ -242,8 +242,96 @@
+         }
+         return
+     }
+-    let .Some(vi) = cat.schema.view_index(name) else { return }
+-    intro_view_info(mut p, cat, cat.schema.views[vi], xinfo, mut r)?
++    let .Some(vi) = s.view_index(name) else { return }
++    intro_view_info(mut p, s, s.views[vi], xinfo, mut r)?
++}
++
++priv fn intro_table_info(mut p: Pager, cat: Catalog, name: str, xinfo: bool, mut r: Relation) needs { std.sys.Fs } fails { Error } {
++    intro_table_info_schema(mut p, cat.schema, name, xinfo, mut r)?
++}
++
++priv fn pragma_tvf_describe_rel(xinfo: bool) -> Relation {
++    let rel = relation()
++    let rid = result_column("rowid", .Integer, .Binary, 0)
++    rid.decl = "INTEGER"
++    rid.visibility = .Rowid
++    rid.has_coll = false
++    rel.cols.push(move rid)
++    rel.set_coll.push(.None)
++    rel.in_coll.push(.Binary)
++    let names: [str; 7] = ["cid", "name", "type", "notnull", "dflt_value", "pk", "hidden"]
++    let affs: [Affinity; 7] = [.Integer, .Text, .Text, .Integer, .None, .Integer, .Integer]
++    let decls: [str; 7] = ["INTEGER", "TEXT", "TEXT", "INTEGER", "", "INTEGER", "INTEGER"]
++    let count: u64 = if xinfo { 7 } else { 6 }
++    let i: u64 = 0
++    while i < count {
++        let c = result_column(names[i].clone(), affs[i], .Binary, i + 1)
++        c.decl = decls[i].clone()
++        rel.cols.push(move c)
++        rel.set_coll.push(.Some(.Binary))
++        rel.in_coll.push(.Binary)
++        i += 1
++    }
++    rel
++}
++
++priv fn pragma_tvf_has_col(kind: TvfKind, name: str) -> bool {
++    name_eq(name, "cid") || name_eq(name, "name") || name_eq(name, "type") ||
++        name_eq(name, "notnull") || name_eq(name, "dflt_value") || name_eq(name, "pk") ||
++        (kind is .PragmaTableXInfo && name_eq(name, "hidden")) || is_rowid_alias(name)
++}
++
++priv fn tvf_describe_rel(kind: TvfKind) -> Relation {
++    match kind {
++        .PragmaTableInfo => pragma_tvf_describe_rel(false),
++        .PragmaTableXInfo => pragma_tvf_describe_rel(true),
++        _ => j_tvf_describe_rel(),
++    }
++}
++
++priv fn tvf_has_col(kind: TvfKind, name: str) -> bool {
++    match kind {
++        .PragmaTableInfo | .PragmaTableXInfo => pragma_tvf_has_col(kind, name),
++        _ => j_tvf_has_col(name),
++    }
++}
++
++priv fn pragma_tvf_eval(mut p: Pager, s: Schema, xinfo: bool, args: [OwnedVal], max_bytes: u64) -> Relation needs { std.sys.Fs } fails { Error } {
++    let rel = pragma_tvf_describe_rel(xinfo)
++    if args.len == 0 { return rel }
++    if args.len > 1 { fail Error.Sql { at: 0 } }
++    if args[0] is .Null { return rel }
++    let raw_bytes: Vec<u8> = fts_val_text_bytes(args[0])
++    let nlen: u64 = until_nul(raw_bytes.view_of()).len
++    raw_bytes.truncate(nlen)
++    let name: str = match (try std.text.from_utf8_slice(raw_bytes.view_of())) {
++        .Ok(v) => v,
++        .Err(_) => return rel,
++    }
++    let raw = relation()
++    intro_table_info_schema(mut p, s, name, xinfo, mut raw)?
++    for i in 0..raw.rows.len() {
++        let vals: Vec<OwnedVal> = Vec.with_capacity(raw.rows[i].vals.len() + 1)
++        vals.push(.Int(i.to_i64()))
++        for v in raw.rows[i].vals { vals.push(v.clone()) }
++        let bytes: u64 = 80
++        for v in vals { charge(mut bytes, 32 + binding_bytes(v))? }
++        if bytes > max_bytes || rel.retained > max_bytes - bytes { fail Error.ResourceLimit }
++        charge(mut rel.retained, bytes)?
++        let r = bare_row()
++        r.vals = move vals
++        r.bytes = bytes
++        rel.rows.push(move r)
++    }
++    rel
++}
++
++priv fn tvf_eval(mut p: Pager, s: Schema, kind: TvfKind, args: [OwnedVal], need_json: bool, need_root: bool, max_bytes: u64) -> Relation needs { std.sys.Fs } fails { Error } {
++    match kind {
++        .PragmaTableInfo => pragma_tvf_eval(mut p, s, false, args, max_bytes)?,
++        .PragmaTableXInfo => pragma_tvf_eval(mut p, s, true, args, max_bytes)?,
++        _ => j_tvf_eval(kind, args, need_json, need_root, max_bytes)?,
++    }
+ }
+ 
+ @derive(Copy)
+--- a/bsqlite/schema/rename.blood
++++ b/bsqlite/schema/rename.blood
+@@ -101,9 +101,25 @@
+     refs
+ }
+ 
++priv fn trigger_mentions_name(sql: str, name: str) -> bool {
++    let at: u64 = 0
++    while at < sql.len {
++        let tok: Token = lex_at(sql, at)
++        if tok.kind == TK_END { return false }
++        if tok.kind == TK_BAD { return true }
++        if (tok.kind == TK_IDENT || tok.kind == TK_QUOTED) && name_eq(span_text(sql, tok), name) {
++            return true
++        }
++        let next: u64 = tok_after(tok)
++        if next <= at { return true }
++        at = next
++    }
++    false
++}
++
+ /// Write definitions have already passed admission; the additional spans
+ /// are only needed by a dependency edit. View uses were bound by describe.
+-priv fn resolve_objects(cat: Catalog, rows: [SchemaLine]) -> SqlObjects fails { Error } {
++priv fn resolve_objects(cat: Catalog, rows: [SchemaLine], target_table: str, target_col: Option<str>) -> SqlObjects fails { Error } {
+     let .Some(input) = cat.objects else { fail Error.Corrupt }
+     if input.order.len() != rows.len { fail Error.Corrupt }
+     if input.state is .Deferred && cat.schema.views.len() > 0 { fail Error.Usage }
+@@ -116,8 +132,15 @@
+             .Table(table) => table_uses(cat.schema, table)?,
+             .Index(index) => index_uses(cat.schema, cat.schema.indexes[index.raw])?,
+             // Trigger bodies need a pager-backed bind pass to track token spans;
+-            // fail closed instead of emitting a delta with stale trigger SQL.
+-            .Trigger => fail Error.Unsupported,
++            // allow unrelated triggers to survive, fail closed if a trigger is
++            // attached to the target table or mentions the renamed object/column.
++            .Trigger => {
++                if name_eq(rows[i].owner, target_table) { fail Error.Unsupported }
++                let .Some(tsql) = rows[i].sql else { fail Error.Unsupported }
++                if trigger_mentions_name(tsql, target_table) { fail Error.Unsupported }
++                if target_col is .Some(cn) && trigger_mentions_name(tsql, cn) { fail Error.Unsupported }
++                continue
++            }
+             .View | .Virtual => continue,
+         }
+         bind_uses(mut objects, ids.view_of(), entry.id, refs.view_of())?
+@@ -202,7 +225,11 @@
+             fail Error.Sql { at: 0 }
+         }
+     } else if shadows_rowid(t, name) { fail Error.Sql { at: 0 } }
+-    let objects = resolve_objects(cat, rows)?
++    let target_col: Option<str> = match part {
++        .Column(ci) => .Some(t.cols[ci.raw].name.clone()),
++        .Object => .None,
++    }
++    let objects = resolve_objects(cat, rows, t.name, target_col)?
+     let ids = table_ids(objects)?
+     let target = ids[table.raw]
+     let rule = AlterRule { table, dependencies: true, renamed: true, rejected: objects.state is .InvalidView }
+--- a/bsqlite/session.blood
++++ b/bsqlite/session.blood
+@@ -233,6 +233,98 @@
+     tok_is(b, t, "INSERT") || tok_is(b, t, "REPLACE") || tok_is(b, t, "UPDATE") || tok_is(b, t, "DELETE")
+ }
+ 
++priv fn skip_paren_group(b: [u8], open: Token) -> Option<Token> {
++    if !tok_punct(b, open, '(') { return .None }
++    let depth: u64 = 1
++    let t = lex_at(b, tok_after(open))
++    while t.kind != TK_END && t.kind != TK_BAD {
++        if tok_punct(b, t, '(') { depth += 1 }
++        else if tok_punct(b, t, ')') {
++            depth -= 1
++            if depth == 0 { return .Some(lex_at(b, tok_after(t))) }
++        }
++        t = lex_at(b, tok_after(t))
++    }
++    .None
++}
++
++/// Rewrite leading `WITH [RECURSIVE] <ctes> INSERT|REPLACE [OR ...] INTO <tbl> [(cols)] SELECT|VALUES ...`
++/// into `INSERT|REPLACE [OR ...] INTO <tbl> [(cols)] WITH [RECURSIVE] <ctes> SELECT|VALUES ...`
++/// so `compile_insert` handles it directly without altering parameter order or conflict/RETURNING tails.
++priv fn rewrite_leading_with_insert(sql: str) -> Option<str> {
++    let b: [u8] = sql
++    let first = lex_at(b, 0)
++    if !tok_is(b, first, "WITH") { return .None }
++    let t = lex_at(b, tok_after(first))
++    if tok_is(b, t, "RECURSIVE") { t = lex_at(b, tok_after(t)) }
++    loop {
++        if !is_ident_token(t) { return .None }
++        t = lex_at(b, tok_after(t))
++        if tok_punct(b, t, '(') {
++            let .Some(after_cols) = skip_paren_group(b, t) else { return .None }
++            t = after_cols
++        }
++        if !tok_is(b, t, "AS") { return .None }
++        t = lex_at(b, tok_after(t))
++        if tok_is(b, t, "NOT") {
++            let m = lex_at(b, tok_after(t))
++            if !tok_is(b, m, "MATERIALIZED") { return .None }
++            t = lex_at(b, tok_after(m))
++        } else if tok_is(b, t, "MATERIALIZED") {
++            t = lex_at(b, tok_after(t))
++        }
++        let .Some(after_body) = skip_paren_group(b, t) else { return .None }
++        t = after_body
++        if tok_punct(b, t, ',') {
++            t = lex_at(b, tok_after(t))
++            continue
++        }
++        break
++    }
++    let dml_start: u64 = t.off
++    if tok_is(b, t, "INSERT") {
++        t = lex_at(b, tok_after(t))
++        if tok_is(b, t, "OR") {
++            t = lex_at(b, tok_after(t))
++            if t.kind != TK_IDENT { return .None }
++            t = lex_at(b, tok_after(t))
++        }
++    } else if tok_is(b, t, "REPLACE") {
++        t = lex_at(b, tok_after(t))
++    } else {
++        return .None
++    }
++    if !tok_is(b, t, "INTO") { return .None }
++    t = lex_at(b, tok_after(t))
++    if !is_ident_token(t) { return .None }
++    t = lex_at(b, tok_after(t))
++    if tok_punct(b, t, '.') {
++        t = lex_at(b, tok_after(t))
++        if !is_ident_token(t) { return .None }
++        t = lex_at(b, tok_after(t))
++    }
++    if tok_is(b, t, "AS") {
++        t = lex_at(b, tok_after(t))
++        if !is_ident_token(t) { return .None }
++        t = lex_at(b, tok_after(t))
++    }
++    if tok_punct(b, t, '(') {
++        let .Some(after_targets) = skip_paren_group(b, t) else { return .None }
++        t = after_targets
++    }
++    if !tok_is(b, t, "SELECT") && !tok_is(b, t, "VALUES") { return .None }
++    let hdr_end: u64 = t.off
++    if hdr_end <= dml_start || dml_start <= first.off { return .None }
++    let out = std.text.with_capacity(sql.len + 2)
++    out.push(sql[0..first.off])
++    out.push(sql[dml_start..hdr_end])
++    out.push(" ")
++    out.push(sql[first.off..dml_start])
++    out.push(" ")
++    out.push(sql[hdr_end..sql.len])
++    .Some(move out)
++}
++
+ /// Preserve statement-relative coordinates in cached compilers. The scanner
+ /// never tokenizes a whole streamed VALUES list just to split its tail.
+ @derive(Copy)
+--- a/bsqlite/session/schema_exec.blood
++++ b/bsqlite/session/schema_exec.blood
+@@ -6,15 +6,16 @@
+     if p.word("ALTER") {
+         let ad = Ddl { b: sql, at: 0 }
+         let _ = ad.accept("ALTER")
+-        let is_add_col = false
++        let allow_triggers = false
+         if ad.accept("TABLE") {
+             if (try object_name(mut ad)) is .Ok(tt) {
+                 let tn = span_text(sql, tt)
+                 if cat.schema.fts_index(tn) is .Some || fts_is_shadow(cat.schema, tn) { fail Error.Unsupported }
+             }
+-            if ad.accept("ADD") && !ad.is_word("CHECK") && !ad.is_word("CONSTRAINT") { is_add_col = true }
++            if ad.accept("ADD") && !ad.is_word("CHECK") && !ad.is_word("CONSTRAINT") { allow_triggers = true }
++            else if ad.is_word("RENAME") { allow_triggers = true }
+         }
+-        if !is_add_col && cat.objects is .Some(o) && o.triggers.len() != 0 { fail Error.Unsupported }
++        if !allow_triggers && cat.objects is .Some(o) && o.triggers.len() != 0 { fail Error.Unsupported }
+         let lines = catalog_lines(cat)?
+         let delta = plan_alter(cat, lines.view_of(), sql)?
+         delta.stamp = layout
+@@ -796,6 +797,9 @@
+ /// the INSERT compiler so it need not lex the entire VALUES list again.
+ priv fn ss_execute(mut s: Session, sql: str, header: bool, mut out: Output, scanned: Option<InsertTail>) -> Outcome needs { std.sys.Fs } fails { Error } {
+     watch_lease(s.pager)?
++    if rewrite_leading_with_insert(sql) is .Some(rewritten) {
++        return ss_execute(mut s, rewritten, header, mut out, .None)?
++    }
+     let b: [u8] = sql
+     let t = lex_at(b, 0)
+     if t.kind == TK_END { return ss_state(s.pager) }
+--- a/bsqlite/session/statement.blood
++++ b/bsqlite/session/statement.blood
+@@ -593,6 +593,9 @@
+     let saved_real_clock = s.pager.real_clock
+     s.pager.real_clock = false
+     defer { s.pager.real_clock = saved_real_clock }
++    if rewrite_leading_with_insert(text) is .Some(rewritten) {
++        return prepare_sql_checked(mut s, rewritten, form)?
++    }
+     let first = lex_at(text, 0)
+     if s.pager.fast_paths && form is .Compact && tok_is(text, first, "SELECT") {
+         let syn = PointSyntax {}
+--- a/bsqlite/sql.blood
++++ b/bsqlite/sql.blood
+@@ -206,7 +206,7 @@
+ priv enum NullPlacement { Native, First, Last }
+ 
+ @derive(Copy, Eq)
+-priv enum TvfKind { None, JsonEach, JsonTree }
++priv enum TvfKind { None, JsonEach, JsonTree, PragmaTableInfo, PragmaTableXInfo }
+ 
+ priv enum IndexHint { Auto, Table, Force(str) }
+ 
+--- a/bsqlite/sql/clauses.blood
++++ b/bsqlite/sql/clauses.blood
+@@ -664,6 +664,8 @@
+                 if in_main { fail Error.Unsupported }
+                 if name_eq(name, "json_each") { tvf_kind = .JsonEach }
+                 else if name_eq(name, "json_tree") { tvf_kind = .JsonTree }
++                else if name_eq(name, "pragma_table_info") { tvf_kind = .PragmaTableInfo }
++                else if name_eq(name, "pragma_table_xinfo") { tvf_kind = .PragmaTableXInfo }
+                 else { fail Error.Unsupported }
+                 let open_at = p.peek().off
+                 p.pos += 1
+@@ -675,7 +677,8 @@
+                     }
+                 }
+                 p.expect_punct(')')?
+-                if tvf_args.len() > 2 { fail Error.Sql { at: open_at } }
++                let max_args: u64 = if tvf_kind is .PragmaTableInfo | .PragmaTableXInfo { 1 } else { 2 }
++                if tvf_args.len() > max_args { fail Error.Sql { at: open_at } }
+             } else if p.syntax == .Track {
+                 let src = q.sources.len().to_u32()
+                 remember_token(mut q, p, .Source(src), p.toks[p.pos - 1])?
