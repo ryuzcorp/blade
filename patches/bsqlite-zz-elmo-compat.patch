@@ -122,7 +122,7 @@
  }
  
 -priv fn view_type_overrides(cat: Catalog, view: CommonTable, count: u64) -> Vec<str> {
-+priv fn view_type_overrides(s: Schema, view: CommonTable, count: u64) -> Vec<str> {
++priv fn view_type_overrides_schema(s: Schema, view: CommonTable, count: u64) -> Vec<str> {
      if count == 0 { return [] }
      let q: Query = try { parse_select(view.sql)? } catch {
          Error.Io => return [],
@@ -146,22 +146,26 @@
                          decl = tcols[ci].decl.clone()
                      }
                  }
-@@ -180,11 +180,11 @@
+@@ -180,11 +180,15 @@
      out
  }
  
 -priv fn intro_view_info(mut p: Pager, cat: Catalog, view: CommonTable, xinfo: bool, mut r: Relation) needs { std.sys.Fs } fails { Error } {
++priv fn view_type_overrides(cat: Catalog, view: CommonTable, count: u64) -> Vec<str> {
++    view_type_overrides_schema(cat.schema, view, count)
++}
++
 +priv fn intro_view_info(mut p: Pager, s: Schema, view: CommonTable, xinfo: bool, mut r: Relation) needs { std.sys.Fs } fails { Error } {
      let q = parse_select("SELECT * FROM ${quoted_name(view.name)}")?
      let fragments: Vec<ReadFragment> = []
 -    let cols = describe_read(mut p, cat.schema, q, [], mut fragments)?
 -    let overrides: Vec<str> = view_type_overrides(cat, view, cols.len())
 +    let cols = describe_read(mut p, s, q, [], mut fragments)?
-+    let overrides: Vec<str> = view_type_overrides(s, view, cols.len())
++    let overrides: Vec<str> = view_type_overrides_schema(s, view, cols.len())
      for i in 0..cols.len() {
          let c = cols[i]
          let decl: str = if i < overrides.len() { overrides[i] } else { "" }
-@@ -196,10 +196,10 @@
+@@ -196,10 +200,10 @@
      }
  }
  
@@ -176,7 +180,7 @@
          let cid = 0u64
          for i in 0..t.cols.len() {
              let c = t.cols[i]
-@@ -227,8 +227,8 @@
+@@ -227,8 +231,8 @@
          }
          return
      }
@@ -187,7 +191,7 @@
          let cid = 0u64
          for cname in ft.cols {
              let vals: Vec<OwnedVal> = [.Int(cid.to_i64()), ss_text(cname), ss_text(""), .Int(0), .Null, .Int(0)]
-@@ -242,8 +242,96 @@
+@@ -242,8 +246,96 @@
          }
          return
      }

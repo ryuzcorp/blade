@@ -553,8 +553,10 @@ def together():
         with tap_lock: tamper[0] = True
         # The changed frame may be a ping, and then these calls already have a fresh link.
         ask()
+        dropped = eventually(lambda: len(ended) > before)
+        with tap_lock: saw_tamper = tamper[0]
         check("a tampered frame drops the link and a fresh link recovers",
-              [tamper[0], eventually(lambda: len(ended) > before), ask()], [False, True, ["plain-secret-value"] * 2])
+              [saw_tamper, dropped, ask()], [False, True, ["plain-secret-value"] * 2])
         c_tap.stop()
         bucket(rewrite={})
         for tap in taps.values(): tap.close()
