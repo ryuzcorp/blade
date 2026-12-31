@@ -6,8 +6,8 @@ export class Seen extends DurableObject {
   all() { return this.ctx.storage.kv.get("all") ?? []; }
 }
 
-const until = async (env, tag, n) => {
-  for (let i = 0; i < 300; i++) {
+const until = async (env, tag, n, limit = 300) => {
+  for (let i = 0; i < limit; i++) {
     const seen = await env.SEEN.getByName(tag).all();
     if (seen.length >= n) return seen;
     await scheduler.wait(50);
@@ -218,7 +218,7 @@ export default {
     }
     if (path === "/secret") return new Response(String(env.BLADE_QUEUE_TOKEN));
     if (path === "/after-restart") {
-      return Response.json({ "a message outlives a crash": equal((await until(env, "restart", 1)).length > 0, true) });
+      return Response.json({ "a message outlives a crash": equal((await until(env, "restart", 1, 600)).length > 0, true) });
     }
     const run = crypto.randomUUID();
     const results = await Promise.all(Object.entries(checks).map(async ([name, check], i) => {

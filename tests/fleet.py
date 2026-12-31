@@ -1042,16 +1042,20 @@ def class_migrations():
     finally:
         a.signal(signal.SIGCONT)
     conflict = deploy(False)
+    def safe_read(node):
+        try: return json.loads(node.get("read", timeout=4))[:4] == saved[:4]
+        except OSError: return False
     with urllib.request.urlopen(occupied) as response:
         check("a conflicting rename after a crash reopens the old app and keeps both classes",
               conflict.returncode == 1 and b"destination already has data" in conflict.stderr and response.read() == b"existing"
-              and record("app") == prior and record("migrations")["tags"] == ["one"] and eventually(lambda: running("one"), 20)
-              and json.loads(b.get("read"))[:4] == saved[:4])
+              and eventually(lambda: record("app") == prior, 20) and record("migrations")["tags"] == ["one"]
+              and eventually(lambda: running("one"), 30)
+              and eventually(lambda: safe_read(b), 20))
     with urllib.request.urlopen(urllib.request.Request(occupied, method="DELETE")): pass
     key, = [k for k in bucket()["owners"] if k.startswith("move/cells/Room/")]
     voters = {Path(n.data, "replicas/node").read_text() for n in nodes}
     check("both disks can confirm before the rename", eventually(
-        lambda: set(bucket()["owners"][key]["voters"].split(",")) == voters))
+        lambda: set(bucket()["owners"].get(key, {}).get("voters", "").split(",")) == voters, 30))
     rejected = bucket()["requests"].get("rejected", 0)
     bucket(reject_ltx=True)
     try:

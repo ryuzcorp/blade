@@ -2,7 +2,7 @@
 /// and replaces them when `front` says so.
 Package {
     name: "keeper"
-    version: "0.1.0-beta.12"
+    version: "0.1.0-beta.13"
     deps: [
         Dep { name: "bsqlite", caps: [.Clock, .Fs, .Stdio] }
         Dep { name: "keyless", caps: [.Fs] }
