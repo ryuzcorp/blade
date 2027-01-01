@@ -71,7 +71,7 @@ else
     *) echo "unsupported container archive format" >&2; exit 2 ;;
   esac
 fi
-mkdir -p "$STAGE/proc" "$STAGE/sys" "$STAGE/dev" "$STAGE/tmp" "$STAGE/sbin"
+mkdir -p "$STAGE/proc" "$STAGE/sys" "$STAGE/dev" "$STAGE/tmp" "$STAGE/data" "$STAGE/sbin"
 if [ -n "$INIT" ] && [ -f "$INIT" ]; then
   cp -- "$INIT" "$STAGE/sbin/blade-init"
   chmod 0755 "$STAGE/sbin/blade-init"

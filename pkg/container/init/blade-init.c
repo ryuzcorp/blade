@@ -13,11 +13,13 @@
 #include <fcntl.h>
 #include <linux/vm_sockets.h>
 #include <netinet/in.h>
+#include <net/if.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/mount.h>
 #include <sys/reboot.h>
 #include <sys/socket.h>
@@ -101,6 +103,7 @@ static void mount_basics(void) {
     mkdir("/data", 0755);
     mount("proc", "/proc", "proc", MS_NOSUID | MS_NOEXEC | MS_NODEV, NULL);
     mount("sysfs", "/sys", "sysfs", MS_NOSUID | MS_NOEXEC | MS_NODEV, NULL);
+    mount("devtmpfs", "/dev", "devtmpfs", MS_NOSUID, NULL);
     mount("tmpfs", "/tmp", "tmpfs", MS_NOSUID | MS_NODEV, "size=64m");
     /* Optional writable scratch ext4 drive attached as /dev/vdb. */
     if (access("/dev/vdb", F_OK) == 0) {
@@ -466,8 +469,22 @@ static void *egress_proxy_thread(void *arg) {
     return NULL;
 }
 
+static void bring_up_loopback(void) {
+    int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return;
+    struct ifreq ifr;
+    memset(&ifr, 0, sizeof(ifr));
+    strncpy(ifr.ifr_name, "lo", IFNAMSIZ - 1);
+    if (ioctl(fd, SIOCGIFFLAGS, &ifr) == 0) {
+        ifr.ifr_flags |= IFF_UP | IFF_RUNNING;
+        ioctl(fd, SIOCSIFFLAGS, &ifr);
+    }
+    close(fd);
+}
+
 int main(void) {
     mount_basics();
+    bring_up_loopback();
     pthread_t ctrl;
     pthread_create(&ctrl, NULL, control_thread, NULL);
     pthread_detach(ctrl);
