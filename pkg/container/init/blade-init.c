@@ -404,11 +404,76 @@ static void *http_conn_thread(void *arg) {
     return NULL;
 }
 
+static void *egress_conn_thread(void *arg) {
+    int cfd = *(int *)arg;
+    free(arg);
+    int vfd = socket(AF_VSOCK, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (vfd < 0) {
+        write_all(cfd, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 23\r\n\r\nvsock egress unavailable", 72);
+        close(cfd);
+        return NULL;
+    }
+    struct sockaddr_vm dst;
+    memset(&dst, 0, sizeof(dst));
+    dst.svm_family = AF_VSOCK;
+    dst.svm_cid = VMADDR_CID_HOST;
+    dst.svm_port = EGRESS_PORT;
+    if (connect(vfd, (struct sockaddr *)&dst, sizeof(dst)) < 0) {
+        write_all(cfd, "HTTP/1.1 403 Forbidden\r\nContent-Length: 25\r\n\r\noutbound internet disabled", 72);
+        close(vfd);
+        close(cfd);
+        return NULL;
+    }
+    char req[BUF_SIZE];
+    ssize_t n = read(cfd, req, sizeof(req));
+    if (n > 0) write_all(vfd, req, (size_t)n);
+    shutdown(vfd, SHUT_WR);
+    relay_fd(vfd, cfd);
+    close(vfd);
+    close(cfd);
+    return NULL;
+}
+
+static void *egress_proxy_thread(void *arg) {
+    (void)arg;
+    int lfd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (lfd < 0) return NULL;
+    int yes = 1;
+    setsockopt(lfd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(EGRESS_PORT);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (bind(lfd, (struct sockaddr *)&addr, sizeof(addr)) < 0 || listen(lfd, 32) < 0) {
+        close(lfd);
+        return NULL;
+    }
+    for (;;) {
+        int cfd = accept4(lfd, NULL, NULL, SOCK_CLOEXEC);
+        if (cfd < 0) continue;
+        int *carg = malloc(sizeof(int));
+        if (!carg) { close(cfd); continue; }
+        *carg = cfd;
+        pthread_t tid;
+        if (pthread_create(&tid, NULL, egress_conn_thread, carg) != 0) {
+            free(carg);
+            close(cfd);
+        } else {
+            pthread_detach(tid);
+        }
+    }
+    return NULL;
+}
+
 int main(void) {
     mount_basics();
     pthread_t ctrl;
     pthread_create(&ctrl, NULL, control_thread, NULL);
     pthread_detach(ctrl);
+    pthread_t egress;
+    pthread_create(&egress, NULL, egress_proxy_thread, NULL);
+    pthread_detach(egress);
 
     int lfd = vsock_listen(HTTP_PORT);
     if (lfd < 0) {

@@ -3,7 +3,7 @@
 /// `virtio-vsock` HTTP/control forwarding with no TAP/bridge/iptables required.
 Package {
     name: "container"
-    version: "0.1.0-beta.15"
+    version: "0.1.0-beta.17"
     deps: [
         Dep { name: "config", caps: [.Fs] }
         Dep { name: "wire", caps: [] }
