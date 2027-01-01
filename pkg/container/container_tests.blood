@@ -23,6 +23,8 @@ test "boot-source, drive, vsock, and action JSON reject bad input" {
 test "instance key, image path, port, and signal validation" {
     let valid_obj = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
     assert instance_key("MyContainer", valid_obj) is .Ok(k) && k == "MyContainer/${valid_obj}"
+    assert instance_dir_name("MyContainer/${valid_obj}").len() == 16
+    assert instance_dir_name("MyContainer/${valid_obj}") == instance_dir_name("MyContainer/${valid_obj}")
     assert instance_key("../evil", valid_obj).is_err()
     assert instance_key("MyContainer", "not-hex").is_err()
     assert safe_relative_image("app/base.tar.gz")

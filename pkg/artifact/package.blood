@@ -3,6 +3,6 @@
 /// come in the host-API slice and build on these names.
 Package {
     name: "artifact"
-    version: "0.1.0-beta.18"
+    version: "0.1.0-beta.19"
     caps: []
 }

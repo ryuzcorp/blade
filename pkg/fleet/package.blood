@@ -2,7 +2,7 @@
 /// an object, takes over those that nobody does, and uploads what they change.
 Package {
     name: "fleet"
-    version: "0.1.0-beta.18"
+    version: "0.1.0-beta.19"
     deps: [
         Dep { name: "config", caps: [.Fs] }
         Dep { name: "wire", caps: [] }
