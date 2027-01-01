@@ -149,8 +149,8 @@ priv fn Cell.dynamic_bundle(c: Cell, parent: u64, code: std.json.Value, move_to:
         c.delegate(parent, stub, mut allowed)?
     }
     let outbound = match code.get_view("outbound") {
+        .Some(.Null) | .None => "null",
         .Some(stub) => { c.delegate(parent, stub, mut allowed)?; stub.encode() },
-        .None => "null",
     }
     let json = "${cfg.json[0..cfg.json.len() - 1]},\"resources\":${resources.encode()},\"capabilities\":${capabilities.encode()},\"outbound\":${outbound}}"
     bundle.finish(main, json, std.json.encode<str>(move_to), [], "${limits.subrequests}, null, [], ${traced}, false")?
