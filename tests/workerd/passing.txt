@@ -140,7 +140,6 @@ d1-exec-unicode
 d1-invalid-bookmark
 d1-joins
 d1-meta
-d1-meta-fresh
 d1-session
 d1-shape
 decompression-close-after-error

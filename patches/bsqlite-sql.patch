@@ -428,7 +428,7 @@ index befbe31..e75ce8a 100644
 +    tmp.push_byte(if object { '{' } else { '[' })
 +    tmp.push_bytes(body)
 +    tmp.push_byte(if object { '}' } else { ']' })
-+    Val.JsonText { off: at.to_u32(), len: (body.len + 2).to_u32() }
++    Val.AggJsonText { off: at.to_u32(), len: (body.len + 2).to_u32() }
 +}
 +
 +priv fn group_result(a: AggState, func: Aggregate, mut aux: AggAux, mut tmp: std.bytes.Bytes, mut retained: u64) -> Val fails { Error } {
@@ -868,7 +868,7 @@ index d0de6e4..59591f4 100644
      accept
  }
 diff --git a/bsqlite/query/join/scan.blood b/bsqlite/query/join/scan.blood
-index 18e161c..30122c5 100644
+index 18e161c..1afe142 100644
 --- a/bsqlite/query/join/scan.blood
 +++ b/bsqlite/query/join/scan.blood
 @@ -555,7 +555,13 @@ priv fn join_next_step(mut p: Pager, mut q: Query, t: TableRef, schema: Schema,
@@ -886,6 +886,15 @@ index 18e161c..30122c5 100644
          // Unplaced slots are already Val.Null after initialization and backtrack.
          if eval_filters(q, t, sp.post_filters.view_of(), tuple, mut acc.tmp)? {
              if k + 1 == steps.len {
+@@ -621,7 +627,7 @@ priv fn scan_rowid_outer(
+         steps.len == 2 && tuple.tvf_guard_end == 0 && tuple.pending_inner_res is .None {
+         let sp1: StepPlan = steps[1]
+         if sp1.on_filters.len() == 0 && sp1.post_filters.len() == 0 &&
+-            !(q.sources[sp1.source].join is .Left) &&
++            !(q.sources[sp1.source].join is .Left | .Right | .Full) &&
+             sp1.step is .ProbeInt(lookup, .None) && lookup.head.len() > 0 {
+             let rel: Relation = env.tables[ids[sp1.source]]
+             scan_rowid_probe_int(
 diff --git a/bsqlite/query/recursion.blood b/bsqlite/query/recursion.blood
 new file mode 100644
 index 0000000..f81775f
