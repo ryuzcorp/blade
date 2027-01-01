@@ -1,6 +1,6 @@
 /// Workers HTMLRewriter tokenizer and streaming selector matcher.
 Package {
     name: "rewriter"
-    version: "0.1.0-beta.20"
+    version: "0.1.0-beta.21"
     caps: []
 }

@@ -1,7 +1,7 @@
 /// `egress`: the process for outbound `fetch`, the only one that programs reach the network through.
 Package {
     name: "egress"
-    version: "0.1.0-beta.20"
+    version: "0.1.0-beta.21"
     deps: [
         Dep { name: "crypto", source: .Git { url: "https://github.com/ryuzcorp/bless.git", tag: "v0.1.0-beta.9", path: "pkg/crypto" }, caps: [.Fs] }
         Dep { name: "compress", source: .Git { url: "https://github.com/ryuzcorp/bless.git", tag: "v0.1.0-beta.9", path: "pkg/compress" }, caps: [] }
