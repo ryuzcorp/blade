@@ -92,7 +92,7 @@ priv fn spawn_firecracker(cfg: RuntimeConfig, inst_dir: str, api_sock: str, pid_
     try { let _ = std.sys.Fs.make_dir_all(inst_dir)? } catch { _ => return .Err("cannot create container instance directory") }
     let log_file = std.path.join(inst_dir, "firecracker.log")
     let script = "rm -f -- \"$2\" \"$3\"; nohup \"$1\" --api-sock \"$2\" >\"$4\" 2>&1 </dev/null & echo $! > \"$3\""
-    let cmd = std.sys.argv_command(["sh", "-c", script, "_", cfg.firecracker_bin.clone(), api_sock.clone(), pid_file.clone(), log_file])
+    let cmd = std.sys.argv_command(["/bin/sh", "-c", script, "_", cfg.firecracker_bin.clone(), api_sock.clone(), pid_file.clone(), log_file])
     cmd.stdout = .Capture
     cmd.stderr = .Capture
     cmd.timeout_ns = 5_000_000_000
@@ -114,7 +114,7 @@ priv fn spawn_firecracker(cfg: RuntimeConfig, inst_dir: str, api_sock: str, pid_
 /// Stops a Firecracker process by its PID file and removes its instance directory.
 priv fn kill_instance_process(inst: InstanceState) needs { std.sys.Process, std.sys.Stdio } {
     let script = "if [ -f \"$1\" ]; then PID=$$(cat \"$1\" 2>/dev/null || true); if [ -n \"$$PID\" ]; then kill -TERM \"$$PID\" 2>/dev/null || true; sleep 0.1; kill -KILL \"$$PID\" 2>/dev/null || true; fi; fi; rm -rf -- \"$2\""
-    let cmd = std.sys.argv_command(["sh", "-c", script, "_", inst.pid_file.clone(), inst.dir.clone()])
+    let cmd = std.sys.argv_command(["/bin/sh", "-c", script, "_", inst.pid_file.clone(), inst.dir.clone()])
     cmd.stdout = .Capture
     cmd.stderr = .Capture
     cmd.timeout_ns = 5_000_000_000

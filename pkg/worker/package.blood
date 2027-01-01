@@ -3,7 +3,7 @@
 /// `IncomingRequest`, `Request`, `Response`) work with any Blood web framework.
 Package {
     name: "worker"
-    version: "0.1.0-beta.17"
+    version: "0.1.0-beta.18"
     deps: []
     ffi: Ffi { symbols: ["worker_*"] }
 }

@@ -228,7 +228,7 @@ while b"\n" not in out:
 s.close()
 sys.stdout.buffer.write(out.split(b"\n", 1)[0])
 ' "$1" "$2" "$3""####
-    let cmd = std.sys.argv_command(["sh", "-c", script, "_", uds_path.clone(), "${port}", payload.clone()])
+    let cmd = std.sys.argv_command(["/bin/sh", "-c", script, "_", uds_path.clone(), "${port}", payload.clone()])
     cmd.stdout = .Capture
     cmd.stderr = .Capture
     cmd.timeout_ns = 8_000_000_000
@@ -250,7 +250,7 @@ pub fn vsock_http_exchange(uds_path: str, req_bytes: [u8]) -> Result<HttpRespons
     let rand = (try std.sys.Random.bytes(16u64)).ok() ?? return .Err("cannot generate vsock request nonce")
     let nonce = std.enc.hex_32(std.crypto.sha256(rand.view_of()))[0..16].clone()
     let req_file = "${uds_path}.req.${nonce}"
-    let pre = std.sys.argv_command(["sh", "-c", "umask 077 && : > \"$1\" && chmod 600 \"$1\"", "_", req_file.clone()])
+    let pre = std.sys.argv_command(["/bin/sh", "-c", "umask 077 && : > \"$1\" && chmod 600 \"$1\"", "_", req_file.clone()])
     pre.stdout = .Capture
     pre.stderr = .Capture
     pre.timeout_ns = 2_000_000_000
@@ -292,7 +292,7 @@ while len(out) < 16777216:
 s.close()
 sys.stdout.buffer.write(out)
 ' "$1" "$2" "$3""####
-    let cmd = std.sys.argv_command(["sh", "-c", script, "_", uds_path.clone(), "${HTTP_VSOCK_PORT}", req_file])
+    let cmd = std.sys.argv_command(["/bin/sh", "-c", script, "_", uds_path.clone(), "${HTTP_VSOCK_PORT}", req_file])
     cmd.stdout = .Capture
     cmd.stderr = .Capture
     cmd.timeout_ns = 35_000_000_000

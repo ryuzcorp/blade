@@ -172,7 +172,7 @@ pub fn api_request(method: str, api_sock: str, path: str, body: str) -> Result<(
     }
     let url = "http://localhost${path}"
     let cmd = std.sys.argv_command([
-        "curl", "-sfS", "--max-time", "5", "--proto", "=http",
+        "/usr/bin/curl", "-sfS", "--max-time", "5", "--proto", "=http",
         "--unix-socket", api_sock.clone(),
         "-X", method.clone(),
         "-H", "Accept: application/json",

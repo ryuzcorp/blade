@@ -35,15 +35,18 @@ class DurableObjectContainerPort {
   #cls: string;
   #obj: string;
   #port: number;
-  constructor(cls: string, obj: string, port: number) {
+  #waitReady: () => Promise<void>;
+  constructor(cls: string, obj: string, port: number, waitReady: () => Promise<void>) {
     if (!Number.isInteger(port) || port < 1 || port > 65535) {
       throw new RangeError("Container TCP port must be an integer between 1 and 65535.");
     }
     this.#cls = cls;
     this.#obj = obj;
     this.#port = port;
+    this.#waitReady = waitReady;
   }
   async fetch(input: string | Request | URL, init?: RequestInit): Promise<Response> {
+    await this.#waitReady();
     const request = input instanceof Request ? new Request(input, init) : new Request(String(input), init);
     const parsed = new URL(request.url);
     const path = (parsed.pathname || "/") + (parsed.search || "");
@@ -133,20 +136,25 @@ class DurableObjectContainer {
     await _containerRpc({ op: "timeout", cls: this.#cls, obj: this.#obj, ms });
   }
   async snapshotContainer(options?: { name?: string }): Promise<{ id: string; size: number; name?: string }> {
+    if (this.#startPromise) await this.#startPromise;
     const answer = await _containerRpc({ op: "snapshot", cls: this.#cls, obj: this.#obj, name: options?.name ?? "" });
     const parsed = answer.payload ? JSON.parse(answer.payload) as { id?: string; size?: number; name?: string } : {};
     return { id: String(parsed.id ?? ""), size: Number(parsed.size ?? 0), name: parsed.name };
   }
   async inspect(): Promise<null> {
+    if (this.#startPromise) await this.#startPromise;
     await _containerRpc({ op: "inspect", cls: this.#cls, obj: this.#obj });
     return null;
   }
   async logs(tailBytes = 16384): Promise<string> {
+    if (this.#startPromise) await this.#startPromise;
     const answer = await _containerRpc({ op: "logs", cls: this.#cls, obj: this.#obj, tail: Math.max(256, Math.floor(tailBytes)) });
     const parsed = answer.payload ? JSON.parse(answer.payload) as { logs?: string } : {};
     return String(parsed.logs ?? "");
   }
   getTcpPort(port: number): DurableObjectContainerPort {
-    return new DurableObjectContainerPort(this.#cls, this.#obj, port);
+    return new DurableObjectContainerPort(this.#cls, this.#obj, port, async () => {
+      if (this.#startPromise) await this.#startPromise;
+    });
   }
 }

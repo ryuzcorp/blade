@@ -55,7 +55,7 @@ pub fn build_ext4_from_source(
     let clamped_mib = std.num.max(64, std.num.min(size_mib, 4096))
     let tmp_img = "${out_ext4}.tmp"
     let stage = "${out_ext4}.stage"
-    let script = r####"set -euo pipefail
+    let script = r####"set -eu
 SRC="$1"; OUT="$2"; TMP="$3"; STAGE="$4"; INIT="$5"; MIB="$6"
 rm -rf -- "$STAGE" "$TMP"
 trap 'rm -rf -- "$STAGE" "$TMP"' EXIT
@@ -80,7 +80,7 @@ truncate -s "${MIB}M" "$TMP"
 mkfs.ext4 -q -F -d "$STAGE" "$TMP" >/dev/null
 mv -f -- "$TMP" "$OUT"
 "####
-    let cmd = std.sys.argv_command(["sh", "-c", script, "_", source_path.clone(), out_ext4.clone(), tmp_img, stage, init_bin.clone(), "${clamped_mib}"])
+    let cmd = std.sys.argv_command(["/bin/sh", "-c", script, "_", source_path.clone(), out_ext4.clone(), tmp_img, stage, init_bin.clone(), "${clamped_mib}"])
     cmd.stdout = .Capture
     cmd.stderr = .Capture
     cmd.timeout_ns = 120_000_000_000
@@ -114,7 +114,7 @@ pub fn create_scratch_ext4(out_ext4: str, size_mib: u64) -> Result<(), str> need
     }
     let mib = clamp_scratch_mib(size_mib)
     let tmp_img = "${out_ext4}.tmp"
-    let script = r####"set -euo pipefail
+    let script = r####"set -eu
 OUT="$1"; TMP="$2"; MIB="$3"
 rm -f -- "$TMP"
 trap 'rm -f -- "$TMP"' EXIT
@@ -122,7 +122,7 @@ truncate -s "${MIB}M" "$TMP"
 mkfs.ext4 -q -F -L blade-data "$TMP" >/dev/null
 mv -f -- "$TMP" "$OUT"
 "####
-    let cmd = std.sys.argv_command(["sh", "-c", script, "_", out_ext4.clone(), tmp_img, "${mib}"])
+    let cmd = std.sys.argv_command(["/bin/sh", "-c", script, "_", out_ext4.clone(), tmp_img, "${mib}"])
     cmd.stdout = .Capture
     cmd.stderr = .Capture
     cmd.timeout_ns = 30_000_000_000
