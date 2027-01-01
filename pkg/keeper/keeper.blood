@@ -277,7 +277,7 @@ priv fn serve_node(move o: Options) -> u8 needs { KeeperServices } fails { Start
             .Ok(account) => account,
             .Err(e) => fail StartError { message: e.message },
         }
-        let issuer = match try oidc.issuer_for(account.clone(), oidc_url) {
+        let issuer = match try oidc.issuer_for(account.clone(), oidc_url, std.sys.Env.var("BLADE_OIDC_ISSUER"), std.sys.Env.var("BLADE_PUBLIC_URL")) {
             .Ok(issuer) => issuer,
             .Err(e) => fail StartError { message: e.message },
         }

@@ -155,13 +155,13 @@ pub fn issuer_path(account: str) -> str { "${ISSUER_PATH_PREFIX}/${account}" }
 /// The explicit issuer from `BLADE_OIDC_ISSUER`, or the public origin from
 /// `BLADE_PUBLIC_URL` joined with the issuer path, or `None` when neither
 /// tells this node its public URL.
-pub fn deploy_issuer(account: str) -> Option<str> needs { std.sys.Env } fails { Error } {
-    if std.sys.Env.var("BLADE_OIDC_ISSUER") is .Some(raw) {
+pub fn deploy_issuer(account: str, explicit_issuer: Option<str>, public_url: Option<str>) -> Option<str> fails { Error } {
+    if explicit_issuer is .Some(raw) {
         let value = trim_end_slash(raw.trim().clone())
         if validate_issuer_url(value) is .None { fail Error { message: "BLADE_OIDC_ISSUER must be an http(s) URL with a reserved path prefix and no trailing slash, query or fragment" } }
         return .Some(value)
     }
-    let origin = match std.sys.Env.var("BLADE_PUBLIC_URL") {
+    let origin = match public_url {
         .Some(raw) => {
             let trimmed = trim_end_slash(raw.trim().clone())
             if trimmed.is_empty() { return .None }
@@ -178,10 +178,10 @@ pub fn deploy_issuer(account: str) -> Option<str> needs { std.sys.Env } fails { 
 /// the derivation over the bucket URL hashed as `scheme://name/prefix`.
 /// `None` without either is not an error: the deployment simply carries no
 /// OIDC identity. An explicit value that fails validation is.
-pub fn deploy_account(bucket_url: Option<str>) -> Option<str> needs { std.sys.Env } fails { Error } {
-    if std.sys.Env.var("BLADE_OIDC_ACCOUNT_ID") is .Some(explicit) {
+pub fn deploy_account(bucket_url: Option<str>, explicit_account: Option<str>) -> Option<str> fails { Error } {
+    if explicit_account is .Some(explicit) {
         if validate_account_id(explicit) is .None { fail Error { message: "BLADE_OIDC_ACCOUNT_ID must be 1 to 64 ASCII letters, digits, dots, underscores, or hyphens" } }
-        return .Some(explicit)
+        return .Some(explicit.clone())
     }
     match bucket_url {
         .Some(url) => .Some(account_for_identity(url)),
@@ -192,13 +192,13 @@ pub fn deploy_account(bucket_url: Option<str>) -> Option<str> needs { std.sys.En
 /// The issuer for `blade serve`: the explicit issuer, or the public origin,
 /// or the listener URL the keeper passes in. Fails the same way as
 /// `deploy_issuer` on an explicit value that is not a URL.
-pub fn issuer_for(account: str, listen_url: str) -> str needs { std.sys.Env } fails { Error } {
-    if std.sys.Env.var("BLADE_OIDC_ISSUER") is .Some(raw) {
+pub fn issuer_for(account: str, listen_url: str, explicit_issuer: Option<str>, public_url: Option<str>) -> str fails { Error } {
+    if explicit_issuer is .Some(raw) {
         let value = trim_end_slash(raw.trim().clone())
         if validate_issuer_url(value) is .None { fail Error { message: "BLADE_OIDC_ISSUER must be an http(s) URL with a reserved path prefix and no trailing slash, query or fragment" } }
         return value
     }
-    let origin = match std.sys.Env.var("BLADE_PUBLIC_URL") {
+    let origin = match public_url {
         .Some(raw) => trim_end_slash(raw.trim().clone()),
         .None => trim_end_slash(listen_url.clone()),
     }

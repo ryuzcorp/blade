@@ -143,12 +143,12 @@ pub fn deploy(o: keeper.Options, data: str) -> u8 needs { keeper.KeeperServices,
     if o.json {
         // The workload identity of this deployment: whose tokens these are, for the
         // federated exchanges to check. Null without OIDC bindings or an account.
-        let account = match try oidc.deploy_account(.Some(b.url.clone())) {
+        let account = match try oidc.deploy_account(.Some(b.url.clone()), std.sys.Env.var("BLADE_OIDC_ACCOUNT_ID")) {
             .Ok(account) => account,
             .Err(e) => fail config.AppError { message: e.message },
         }
         let issuer = if account is .Some(id) {
-            match try oidc.deploy_issuer(id.clone()) {
+            match try oidc.deploy_issuer(id.clone(), std.sys.Env.var("BLADE_OIDC_ISSUER"), std.sys.Env.var("BLADE_PUBLIC_URL")) {
                 .Ok(issuer) => issuer,
                 .Err(e) => fail config.AppError { message: e.message },
             }
