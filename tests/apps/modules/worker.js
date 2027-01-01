@@ -80,7 +80,7 @@ export default {
     const b = await (await get()).json();
     const cached = creations === before && b.msg === a.msg;
     // Keep an entrypoint across enough loads to evict the original child.
-    for (let i = 0; i < 9; i++) {
+    for (let i = 0; i < 33; i++) {
       const stub = env.LOADER.get("other-" + i, () => ({
         compatibilityDate: "2025-01-01",
         mainModule: "other.js",
