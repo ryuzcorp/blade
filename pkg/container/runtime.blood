@@ -110,13 +110,15 @@ priv fn spawn_firecracker(cfg: RuntimeConfig, inst_dir: str, api_sock: str, pid_
 }
 
 /// Stops a Firecracker process by its PID file and removes its instance directory.
-priv fn kill_instance_process(inst: InstanceState) needs { std.sys.Process } {
+priv fn kill_instance_process(inst: InstanceState) needs { std.sys.Process, std.sys.Stdio } {
     let script = "if [ -f \"$1\" ]; then PID=$$(cat \"$1\" 2>/dev/null || true); if [ -n \"$$PID\" ]; then kill -TERM \"$$PID\" 2>/dev/null || true; sleep 0.1; kill -KILL \"$$PID\" 2>/dev/null || true; fi; fi; rm -rf -- \"$2\""
     let cmd = std.sys.argv_command(["sh", "-c", script, "_", inst.pid_file.clone(), inst.dir.clone()])
     cmd.stdout = .Capture
     cmd.stderr = .Capture
     cmd.timeout_ns = 5_000_000_000
-    try { let _ = std.sys.Process.run(cmd)? } catch { _ => () }
+    try { let _ = std.sys.Process.run(cmd)? } catch {
+        _ => std.sys.Stdio.eprintln("[blade] container cleanup failed for ${inst.dir}"),
+    }
 }
 
 priv fn mono_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
@@ -170,7 +172,7 @@ priv fn Manager.notify_exit(mut m: Manager, link: std.os.Fd, key: str, exit_code
     }
 }
 
-priv fn Manager.stop_instance(mut m: Manager, link: std.os.Fd, key: str) needs { std.sys.Net, std.sys.Process } {
+priv fn Manager.stop_instance(mut m: Manager, link: std.os.Fd, key: str) needs { std.sys.Net, std.sys.Process, std.sys.Stdio } {
     let .Some(inst) = m.instances.lookup(key) else { return }
     if inst.running {
         let _ = vsock_rpc(inst.uds_path, CONTROL_VSOCK_PORT, control_stop_json())
@@ -180,7 +182,7 @@ priv fn Manager.stop_instance(mut m: Manager, link: std.os.Fd, key: str) needs {
     let _ = m.instances.remove(key)
 }
 
-priv fn Manager.sweep_idle(mut m: Manager, link: std.os.Fd) needs { std.sys.Clock, std.sys.Net, std.sys.Process } {
+priv fn Manager.sweep_idle(mut m: Manager, link: std.os.Fd) needs { std.sys.Clock, std.sys.Net, std.sys.Process, std.sys.Stdio } {
     let now = mono_ms()
     let expired: Vec<str> = []
     for k in m.instances.keys() {
@@ -193,14 +195,14 @@ priv fn Manager.sweep_idle(mut m: Manager, link: std.os.Fd) needs { std.sys.Cloc
     }
 }
 
-priv fn Manager.shutdown_all(mut m: Manager, link: std.os.Fd) needs { std.sys.Net, std.sys.Process } {
+priv fn Manager.shutdown_all(mut m: Manager, link: std.os.Fd) needs { std.sys.Net, std.sys.Process, std.sys.Stdio } {
     let keys = m.instances.keys()
     for key in keys {
         m.stop_instance(link, key)
     }
 }
 
-priv fn Manager.handle_start(mut m: Manager, link: std.os.Fd, id: u64, f: wire.Frame) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process } {
+priv fn Manager.handle_start(mut m: Manager, link: std.os.Fd, id: u64, f: wire.Frame) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio } {
     let key = match instance_key(f.text("cls") ?? "", f.text("obj") ?? "") {
         .Ok(k) => k,
         .Err(e) => return reply_err(link, id, e),
@@ -301,7 +303,7 @@ priv fn Manager.handle_fetch(mut m: Manager, link: std.os.Fd, id: u64, f: wire.F
     send_json(link, "{\"t\":\"res\",\"id\":${id},\"status\":${resp.status},\"headers\":${hdr_json}}", resp.body.view_of())
 }
 
-priv fn Manager.handle_frame(mut m: Manager, link: std.os.Fd, f: wire.Frame) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random } {
+priv fn Manager.handle_frame(mut m: Manager, link: std.os.Fd, f: wire.Frame) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio } {
     let t = f.text("t") ?? ""
     if t == "ping" {
         m.sweep_idle(link)
