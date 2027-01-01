@@ -96,6 +96,48 @@ mv -f -- "$TMP" "$OUT"
     }
 }
 
+pub const DEFAULT_SCRATCH_MIB: u64 = 128
+pub const MIN_SCRATCH_MIB: u64 = 16
+pub const MAX_SCRATCH_MIB: u64 = 4096
+
+/// Clamps a writable per-instance scratch drive quota in MiB.
+pub fn clamp_scratch_mib(raw: u64) -> u64 {
+    if raw == 0 { return DEFAULT_SCRATCH_MIB }
+    std.num.max(MIN_SCRATCH_MIB, std.num.min(raw, MAX_SCRATCH_MIB))
+}
+
+/// Creates a sparse writable `ext4` scratch drive (mounted at `/data` inside the guest)
+/// without root privileges or loop mounts.
+pub fn create_scratch_ext4(out_ext4: str, size_mib: u64) -> Result<(), str> needs { std.sys.Process } {
+    if out_ext4.is_empty() || has_ctl(out_ext4) {
+        return .Err("invalid scratch drive path")
+    }
+    let mib = clamp_scratch_mib(size_mib)
+    let tmp_img = "${out_ext4}.tmp"
+    let script = r####"set -euo pipefail
+OUT="$1"; TMP="$2"; MIB="$3"
+rm -f -- "$TMP"
+trap 'rm -f -- "$TMP"' EXIT
+truncate -s "${MIB}M" "$TMP"
+mkfs.ext4 -q -F -L blade-data "$TMP" >/dev/null
+mv -f -- "$TMP" "$OUT"
+"####
+    let cmd = std.sys.argv_command(["sh", "-c", script, "_", out_ext4.clone(), tmp_img, "${mib}"])
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    cmd.timeout_ns = 30_000_000_000
+    try {
+        let out = std.sys.Process.run(cmd)?
+        if out.status != (.Code { code: 0 }) {
+            let err = out.stderr.trim()
+            return .Err("scratch ext4 creation failed: ${err}")
+        }
+        .Ok(())
+    } catch {
+        _ => .Err("scratch ext4 creation failed to execute"),
+    }
+}
+
 /// Ensures an ext4 rootfs image exists for `image_ref` and returns its path on the host.
 pub fn ensure_rootfs(cfg: RuntimeConfig, image_ref: str, cache_dir: str) -> Result<str, str> needs { std.sys.Fs, std.sys.Process } {
     let source = resolve_image_path(cfg.images_dir, image_ref)?

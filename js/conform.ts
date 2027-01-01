@@ -50,7 +50,7 @@ const checkState: Omit<CF.DurableObjectState, "facets" | "getWebSockets" | "cont
   facets: Pick<CF.DurableObjectFacets, "abort" | "delete" | "clone">;
 } = state;
 declare const container: DurableObjectContainer;
-const checkContainer: Pick<CF.Container, "running" | "images" | "start" | "monitor" | "destroy" | "signal" | "setInactivityTimeout"> = container;
+const checkContainer: Pick<CF.Container, "running" | "images" | "start" | "monitor" | "destroy" | "signal" | "setInactivityTimeout" | "snapshotContainer"> = container;
 const checkSql: CF.SqlStorage = state.storage.sql;
 const checkSyncKv: CF.SyncKvStorage = state.storage.kv;
 declare const transaction: DurableObjectTransaction;
@@ -172,7 +172,7 @@ export const conformance: unknown[] = [
 // Ai: run returns model-dependent data as unknown. Search, WebSockets and batch jobs are missing.
 // Cache and CacheStorage: cache hits return BLADE's Response.
 // CloseEvent: code is unknown and Event targets may be null.
-// Container: Phase 1 omits interceptOutboundHttp(s), interceptAllOutboundHttp, snapshotContainer, exec, and inspect.
+// Container: Phase 2 omits interceptOutboundHttp(s), interceptAllOutboundHttp, exec, and full ContainerInfo typing on inspect.
 // console: Bless omits timeStamp from its declarations.
 // crypto: DigestStream takes a queuing strategy and lacks the toWellFormed option.
 // CustomEvent: detail is unknown; Cloudflare's is generic.

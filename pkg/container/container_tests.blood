@@ -74,3 +74,31 @@ test "inactivity timeout clamping and expiry" {
     assert !is_idle_expired(inst, 5999)
     assert is_idle_expired(inst, 6000)
 }
+
+test "snapshot validation, scratch quota, and egress SSRF gate" {
+    assert safe_snapshot_id("snap-abc_123")
+    assert !safe_snapshot_id("")
+    assert !safe_snapshot_id("../escape")
+    assert !safe_snapshot_id("a/b")
+    assert vm_state_json("Paused") is .Ok(p) && p.contains("\"Paused\"")
+    assert vm_state_json("Resumed") is .Ok(_)
+    assert vm_state_json("Explode").is_err()
+    assert snapshot_create_json("/s/vm.snap", "/s/vm.mem") is .Ok(sc) && sc.contains("\"snapshot_type\":\"Full\"")
+    assert snapshot_load_json("/s/vm.snap", "/s/vm.mem", true) is .Ok(sl) && sl.contains("\"resume_vm\":true")
+    assert clamp_scratch_mib(0) == DEFAULT_SCRATCH_MIB
+    assert clamp_scratch_mib(4) == MIN_SCRATCH_MIB
+    assert clamp_scratch_mib(256) == 256
+    assert clamp_scratch_mib(99_999) == MAX_SCRATCH_MIB
+    assert control_logs_json(10).contains("\"tail\":256")
+    assert control_logs_json(999_999).contains("\"tail\":65536")
+    assert egress_allowed(false, "https://example.com/").is_err()
+    assert egress_allowed(true, "https://example.com/api").is_ok()
+    assert egress_allowed(true, "http://127.0.0.1:8080/").is_err()
+    assert egress_allowed(true, "http://169.254.169.254/latest/meta-data/").is_err()
+    assert egress_allowed(true, "http://10.0.0.1/").is_err()
+    assert egress_allowed(true, "http://192.168.1.1/").is_err()
+    assert egress_allowed(true, "http://172.16.0.1/").is_err()
+    assert egress_allowed(true, "http://localhost/").is_err()
+    assert egress_allowed(true, "http://metadata.internal/").is_err()
+    assert egress_allowed(true, "file:///etc/passwd").is_err()
+}

@@ -45,6 +45,66 @@ pub fn control_signal_json(sig: u64) -> Result<str, str> {
 pub fn control_stop_json() -> str { "{\"op\":\"stop\"}" }
 pub fn control_status_json() -> str { "{\"op\":\"status\"}" }
 
+/// Builds the control request to read the tail of the guest stdout/stderr ring buffer.
+pub fn control_logs_json(tail_bytes: u64) -> str {
+    let clamped = std.num.max(256, std.num.min(tail_bytes, 65_536))
+    "{\"op\":\"logs\",\"tail\":${clamped}}"
+}
+
+priv fn is_private_ipv4_prefix(host: str) -> bool {
+    let parts = host.split(".")
+    if parts.len() != 4 { return false }
+    let a = (try std.num.parse_u64(parts[0])).ok() ?? return false
+    let b = (try std.num.parse_u64(parts[1])).ok() ?? return false
+    let c = (try std.num.parse_u64(parts[2])).ok() ?? return false
+    let d = (try std.num.parse_u64(parts[3])).ok() ?? return false
+    if a > 255 || b > 255 || c > 255 || d > 255 { return true }
+    a == 0 || a == 10 || a == 127 || (a == 169 && b == 254)
+        || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168)
+        || (a == 100 && b >= 64 && b <= 127)
+}
+
+/// Validates an outbound container HTTP(S) URL against SSRF targets before forwarding to `egress`.
+pub fn valid_egress_url(raw: str) -> Result<str, str> {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() || trimmed.len() > 2048 || has_ctl(trimmed) {
+        return .Err("invalid outbound URL")
+    }
+    let rest = if trimmed.starts_with("https://") { trimmed[8..trimmed.len()].clone() }
+        else if trimmed.starts_with("http://") { trimmed[7..trimmed.len()].clone() }
+        else { return .Err("outbound URL must use http:// or https://") }
+    let end = match try rest.find("/") { .Ok(i) => i, .Err(_) => rest.len() }
+    let authority = rest[0..end].clone()
+    if authority.is_empty() || authority.contains("@") || authority.contains("\\") {
+        return .Err("invalid outbound URL authority")
+    }
+    let host_raw = if authority.starts_with("[") {
+        let close = match try authority.find("]") { .Ok(i) => i, .Err(_) => return .Err("invalid IPv6 host") }
+        authority[1..close].clone()
+    } else {
+        let colon = match try authority.find(":") { .Ok(i) => i, .Err(_) => authority.len() }
+        authority[0..colon].clone()
+    }
+    let host = std.text.lower(host_raw)
+    if host.is_empty() || host == "localhost" || host.ends_with(".localhost")
+        || host.ends_with(".local") || host.ends_with(".internal")
+        || host == "::1" || host == "::" || host.starts_with("fc") || host.starts_with("fd") || host.starts_with("fe80") {
+        return .Err("outbound URL host is blocked")
+    }
+    if is_private_ipv4_prefix(host) {
+        return .Err("outbound URL targets a private or reserved IP")
+    }
+    .Ok(trimmed.clone())
+}
+
+/// Host-side policy gate for container outbound internet requests.
+pub fn egress_allowed(enable_internet: bool, raw_url: str) -> Result<str, str> {
+    if !enable_internet {
+        return .Err("container outbound internet is disabled (enableInternet: false)")
+    }
+    valid_egress_url(raw_url)
+}
+
 /// Sanitizes an HTTP header name/value to prevent CRLF injection on the vsock proxy wire.
 pub fn safe_header(name: str, value: str) -> bool {
     if name.is_empty() || has_ctl(name) || has_ctl(value) { return false }

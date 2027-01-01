@@ -132,6 +132,20 @@ class DurableObjectContainer {
     const ms = Math.max(0, Math.floor(Number(durationMs)));
     await _containerRpc({ op: "timeout", cls: this.#cls, obj: this.#obj, ms });
   }
+  async snapshotContainer(options?: { name?: string }): Promise<{ id: string; size: number; name?: string }> {
+    const answer = await _containerRpc({ op: "snapshot", cls: this.#cls, obj: this.#obj, name: options?.name ?? "" });
+    const parsed = answer.payload ? JSON.parse(answer.payload) as { id?: string; size?: number; name?: string } : {};
+    return { id: String(parsed.id ?? ""), size: Number(parsed.size ?? 0), name: parsed.name };
+  }
+  async inspect(): Promise<null> {
+    await _containerRpc({ op: "inspect", cls: this.#cls, obj: this.#obj });
+    return null;
+  }
+  async logs(tailBytes = 16384): Promise<string> {
+    const answer = await _containerRpc({ op: "logs", cls: this.#cls, obj: this.#obj, tail: Math.max(256, Math.floor(tailBytes)) });
+    const parsed = answer.payload ? JSON.parse(answer.payload) as { logs?: string } : {};
+    return String(parsed.logs ?? "");
+  }
   getTcpPort(port: number): DurableObjectContainerPort {
     return new DurableObjectContainerPort(this.#cls, this.#obj, port);
   }

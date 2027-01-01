@@ -22,6 +22,8 @@ pub struct InstanceState {
     pub last_active_ms: u64
     pub inactivity_ms: u64 = DEFAULT_INACTIVITY_MS
     pub enable_internet: bool = false
+    pub image: str = ""
+    pub scratch_mib: u64 = DEFAULT_SCRATCH_MIB
     pub running: bool = true
     pub exit_code: u64 = 0
     pub error: str = ""
@@ -127,12 +129,14 @@ priv fn mono_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_0
 pub struct Manager {
     pub cfg: RuntimeConfig
     pub instances: Map<str, InstanceState> = Map.new<str, InstanceState>()
+    pub pending_egress: Map<u64, u64> = Map.new<u64, u64>()
+    pub next_egress_id: u64 = 1
     pub next_cid: u64 = 100
 }
 
 pub fn Manager.new(cfg: RuntimeConfig) -> Manager {
     let base = std.num.max(MIN_CID, cfg.guest_cid_base)
-    Manager { cfg: cfg.clone(), instances: Map.new<str, InstanceState>(), next_cid: base }
+    Manager { cfg: cfg.clone(), instances: Map.new<str, InstanceState>(), pending_egress: Map.new<u64, u64>(), next_egress_id: 1, next_cid: base }
 }
 
 pub fn Manager.running_count(m: Manager) -> u64 {
@@ -237,13 +241,20 @@ priv fn Manager.handle_start(mut m: Manager, link: std.os.Fd, id: u64, f: wire.F
     let api_sock = std.path.join(inst_dir, "api.sock")
     let uds_path = std.path.join(inst_dir, "vsock.sock")
     let pid_file = std.path.join(inst_dir, "fc.pid")
+    let scratch_path = std.path.join(inst_dir, "scratch.ext4")
+    let scratch_mib = clamp_scratch_mib(f.number("scratchMib") ?? DEFAULT_SCRATCH_MIB)
     if spawn_firecracker(m.cfg, inst_dir, api_sock, pid_file) is .Err(e) {
         return reply_err(link, id, e)
     }
-    if configure_and_start_vm(api_sock, m.cfg.kernel_path, rootfs_path, .None, uds_path, cid, spec) is .Err(e) {
+    if create_scratch_ext4(scratch_path, scratch_mib) is .Err(e) {
         let _ = kill_instance_process(InstanceState { key: key.clone(), cls: "", obj: "", cid, api_sock, uds_path, dir: inst_dir, pid_file, started_ms: 0, last_active_ms: 0 })
         return reply_err(link, id, e)
     }
+    if configure_and_start_vm(api_sock, m.cfg.kernel_path, rootfs_path, .Some(scratch_path), uds_path, cid, spec) is .Err(e) {
+        let _ = kill_instance_process(InstanceState { key: key.clone(), cls: "", obj: "", cid, api_sock, uds_path, dir: inst_dir, pid_file, started_ms: 0, last_active_ms: 0 })
+        return reply_err(link, id, e)
+    }
+    std.sys.Stdio.eprintln("[container] started ${key} (cid=${cid}, scratch=${scratch_mib}MiB)")
     let enable_internet = match f.head.get_view("enableInternet") {
         .Some(.Bool { value }) => value,
         _ => false,
@@ -262,10 +273,10 @@ priv fn Manager.handle_start(mut m: Manager, link: std.os.Fd, id: u64, f: wire.F
         obj: f.text("obj") ?? "",
         cid, api_sock, uds_path, dir: inst_dir, pid_file,
         started_ms: now, last_active_ms: now, inactivity_ms: timeout_ms,
-        enable_internet, running: true,
+        enable_internet, image: image.clone(), scratch_mib, running: true,
     }
     m.instances.insert(key, inst)
-    reply_ok(link, id, "{\"ok\":true,\"running\":true,\"cid\":${cid}}")
+    reply_ok(link, id, "{\"ok\":true,\"running\":true,\"cid\":${cid},\"scratchMib\":${scratch_mib}}")
 }
 
 priv fn Manager.handle_fetch(mut m: Manager, link: std.os.Fd, id: u64, f: wire.Frame) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random } {
@@ -309,6 +320,13 @@ priv fn Manager.handle_frame(mut m: Manager, link: std.os.Fd, f: wire.Frame) nee
         m.sweep_idle(link)
         return send_json(link, "{\"t\":\"pong\"}", [])
     }
+    if t == "res" {
+        let .Some(eid) = f.number("id") else { return }
+        let .Some(caller_id) = m.pending_egress.lookup(eid) else { return }
+        let _ = m.pending_egress.remove(eid)
+        let relayed = wire.renumber(f.head, "id", caller_id)
+        return send_json(link, relayed.encode(), f.payload.view_of())
+    }
     if t != "req" { return }
     let .Some(id) = f.number("id") else { return }
     let op = f.text("op") ?? ""
@@ -333,8 +351,123 @@ priv fn Manager.handle_frame(mut m: Manager, link: std.os.Fd, f: wire.Frame) nee
             .Err(e) => reply_err(link, id, e),
         }
     } else if op == "destroy" {
+        std.sys.Stdio.eprintln("[container] destroying ${key}")
         m.stop_instance(link, key)
         reply_ok(link, id, "{\"ok\":true,\"running\":false}")
+    } else if op == "inspect" {
+        match m.instances.lookup(key) {
+            .Some(inst) => {
+                let obj = std.json.object()
+                obj.push("id", .Str { value: inst.key.clone() })
+                obj.push("cls", .Str { value: inst.cls.clone() })
+                obj.push("obj", .Str { value: inst.obj.clone() })
+                obj.push("image", .Str { value: inst.image.clone() })
+                obj.push("running", .Bool { value: inst.running })
+                obj.push("cid", std.json.Value.from_u64(inst.cid))
+                obj.push("exitCode", std.json.Value.from_u64(inst.exit_code))
+                obj.push("enableInternet", .Bool { value: inst.enable_internet })
+                obj.push("scratchMib", std.json.Value.from_u64(inst.scratch_mib))
+                obj.push("inactivityTimeoutMs", std.json.Value.from_u64(inst.inactivity_ms))
+                reply_ok(link, id, obj.finish().encode())
+            },
+            .None => reply_ok(link, id, "null"),
+        }
+    } else if op == "logs" {
+        let .Some(inst) = m.instances.lookup(key) else { return reply_ok(link, id, "{\"ok\":true,\"logs\":\"\"}") }
+        let tail = f.number("tail") ?? 16_384
+        match vsock_rpc(inst.uds_path, CONTROL_VSOCK_PORT, control_logs_json(tail)) {
+            .Ok(resp) => reply_ok(link, id, resp),
+            .Err(e) => reply_err(link, id, e),
+        }
+    } else if op == "snapshot" {
+        let .Some(inst) = m.instances.lookup(key) else { return reply_err(link, id, "container is not running") }
+        let raw_name = f.text("name") ?? ""
+        let snap_id = if !raw_name.is_empty() && safe_snapshot_id(raw_name) {
+            raw_name.clone()
+        } else {
+            let rand = (try std.sys.Random.bytes(8u64)).ok() ?? return reply_err(link, id, "cannot generate snapshot id")
+            "snap-${std.enc.hex_32(std.crypto.sha256(rand.view_of()))[0..12]}"
+        }
+        let snap_dir = std.path.join(std.path.join(m.cfg.instances_dir, ".snapshots"), snap_id.clone())
+        if (try std.sys.Fs.make_dir_all(snap_dir.clone())) is .Err(_) {
+            return reply_err(link, id, "cannot create snapshot directory")
+        }
+        let snap_file = std.path.join(snap_dir.clone(), "vm.snap")
+        let mem_file = std.path.join(snap_dir, "vm.mem")
+        match create_vm_snapshot(inst.api_sock, snap_file.clone(), mem_file) {
+            .Ok(_) => {
+                std.sys.Stdio.eprintln("[container] snapshot ${snap_id} created for ${key}")
+                let out = std.json.object()
+                out.push("id", .Str { value: snap_id.clone() })
+                out.push("name", .Str { value: snap_id })
+                out.push("size", std.json.Value.from_u64(0))
+                reply_ok(link, id, out.finish().encode())
+            },
+            .Err(e) => reply_err(link, id, e),
+        }
+    } else if op == "restore" {
+        let snap_id = f.text("id") ?? ""
+        if !safe_snapshot_id(snap_id) { return reply_err(link, id, "invalid snapshot id") }
+        if check_firecracker_host(m.cfg) is .Err(e) { return reply_err(link, id, e) }
+        if m.running_count() >= m.cfg.max_instances {
+            return reply_err(link, id, "container max_instances limit reached (${m.cfg.max_instances})")
+        }
+        let snap_dir = std.path.join(std.path.join(m.cfg.instances_dir, ".snapshots"), snap_id.clone())
+        let snap_file = std.path.join(snap_dir.clone(), "vm.snap")
+        let mem_file = std.path.join(snap_dir, "vm.mem")
+        if !(std.sys.Fs.exists(snap_file.clone()) ?? false) || !(std.sys.Fs.exists(mem_file.clone()) ?? false) {
+            return reply_err(link, id, "snapshot not found: ${snap_id}")
+        }
+        let cid = m.next_cid
+        m.next_cid += 1
+        let inst_dir = std.path.join(m.cfg.instances_dir, "${f.text("cls") ?? ""}-${f.text("obj") ?? ""}")
+        let api_sock = std.path.join(inst_dir, "api.sock")
+        let uds_path = std.path.join(inst_dir, "vsock.sock")
+        let pid_file = std.path.join(inst_dir, "fc.pid")
+        if spawn_firecracker(m.cfg, inst_dir, api_sock, pid_file) is .Err(e) { return reply_err(link, id, e) }
+        if restore_vm_snapshot(api_sock, snap_file, mem_file, true) is .Err(e) {
+            let _ = kill_instance_process(InstanceState { key: key.clone(), cls: "", obj: "", cid, api_sock, uds_path, dir: inst_dir, pid_file, started_ms: 0, last_active_ms: 0 })
+            return reply_err(link, id, e)
+        }
+        let now = mono_ms()
+        m.instances.insert(key.clone(), InstanceState {
+            key: key.clone(), cls: f.text("cls") ?? "", obj: f.text("obj") ?? "",
+            cid, api_sock, uds_path, dir: inst_dir, pid_file,
+            started_ms: now, last_active_ms: now, running: true,
+        })
+        std.sys.Stdio.eprintln("[container] restored ${key} from snapshot ${snap_id}")
+        reply_ok(link, id, "{\"ok\":true,\"running\":true,\"cid\":${cid},\"snapshotId\":${std.json.encode<str>(snap_id)}}")
+    } else if op == "egress-fetch" {
+        let .Some(inst) = m.instances.lookup(key) else { return reply_err(link, id, "container is not running") }
+        let raw_url = f.text("url") ?? ""
+        let checked_url = match egress_allowed(inst.enable_internet, raw_url) {
+            .Ok(u) => u,
+            .Err(e) => return send_json(link, "{\"t\":\"res\",\"id\":${id},\"status\":403,\"error\":{\"name\":\"Error\",\"message\":${std.json.encode<str>(e)}}}", []),
+        }
+        let method = f.text("method") ?? "GET"
+        if !safe_method(method) { return reply_err(link, id, "unsupported HTTP method") }
+        let eid = m.next_egress_id
+        m.next_egress_id += 1
+        m.pending_egress.insert(eid, id)
+        let req_obj = std.json.object()
+        req_obj.push("t", .Str { value: "req" })
+        req_obj.push("id", std.json.Value.from_u64(eid))
+        req_obj.push("to", .Str { value: "net" })
+        req_obj.push("kind", .Str { value: "http" })
+        req_obj.push("method", .Str { value: method })
+        req_obj.push("url", .Str { value: checked_url })
+        let h_items = std.buf.new<std.json.Value>()
+        let hdrs = head_headers(f.head)
+        for (hk, hv) in hdrs {
+            if safe_header(hk, hv) {
+                let pair = std.buf.new<std.json.Value>()
+                pair.push(.Str { value: hk.clone() })
+                pair.push(.Str { value: hv.clone() })
+                h_items.push(.List { items: pair })
+            }
+        }
+        req_obj.push("headers", .List { items: h_items })
+        send_json(link, req_obj.finish().encode(), f.payload.view_of())
     } else if op == "timeout" {
         let .Some(inst) = m.instances.lookup(key) else { return reply_ok(link, id, "{\"ok\":true}") }
         let ms = clamp_inactivity_ms(f.number("ms") ?? DEFAULT_INACTIVITY_MS)

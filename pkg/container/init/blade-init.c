@@ -28,21 +28,84 @@
 
 #define CONTROL_PORT 1024
 #define HTTP_PORT 1025
+#define EGRESS_PORT 1026
 #define BUF_SIZE 65536
+#define LOG_CAP 65536
 
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static pid_t g_child_pid = -1;
 static int g_exit_code = 0;
 static int g_running = 0;
+static char g_log_buf[LOG_CAP];
+static size_t g_log_pos = 0;
+static size_t g_log_len = 0;
+
+static void append_log(const char *data, size_t n) {
+    pthread_mutex_lock(&g_mu);
+    for (size_t i = 0; i < n; i++) {
+        g_log_buf[g_log_pos] = data[i];
+        g_log_pos = (g_log_pos + 1) % LOG_CAP;
+        if (g_log_len < LOG_CAP) g_log_len++;
+    }
+    pthread_mutex_unlock(&g_mu);
+}
+
+static void write_json_escaped(int fd, const char *s, size_t n) {
+    char out[4096];
+    size_t o = 0;
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (o + 8 >= sizeof(out)) {
+            write(fd, out, o);
+            o = 0;
+        }
+        if (c == '"' || c == '\\') {
+            out[o++] = '\\';
+            out[o++] = (char)c;
+        } else if (c == '\n') {
+            out[o++] = '\\';
+            out[o++] = 'n';
+        } else if (c == '\r') {
+            out[o++] = '\\';
+            out[o++] = 'r';
+        } else if (c == '\t') {
+            out[o++] = '\\';
+            out[o++] = 't';
+        } else if (c < 0x20) {
+            o += (size_t)snprintf(out + o, sizeof(out) - o, "\\u%04x", c);
+        } else {
+            out[o++] = (char)c;
+        }
+    }
+    if (o > 0) write(fd, out, o);
+}
+
+static void *log_reader(void *arg) {
+    int rfd = *(int *)arg;
+    free(arg);
+    char buf[4096];
+    for (;;) {
+        ssize_t n = read(rfd, buf, sizeof(buf));
+        if (n <= 0) break;
+        append_log(buf, (size_t)n);
+    }
+    close(rfd);
+    return NULL;
+}
 
 static void mount_basics(void) {
     mkdir("/proc", 0555);
     mkdir("/sys", 0555);
     mkdir("/dev", 0755);
     mkdir("/tmp", 01777);
+    mkdir("/data", 0755);
     mount("proc", "/proc", "proc", MS_NOSUID | MS_NOEXEC | MS_NODEV, NULL);
     mount("sysfs", "/sys", "sysfs", MS_NOSUID | MS_NOEXEC | MS_NODEV, NULL);
     mount("tmpfs", "/tmp", "tmpfs", MS_NOSUID | MS_NODEV, "size=64m");
+    /* Optional writable scratch ext4 drive attached as /dev/vdb. */
+    if (access("/dev/vdb", F_OK) == 0) {
+        mount("/dev/vdb", "/data", "ext4", MS_NOSUID | MS_NODEV, NULL);
+    }
 }
 
 static int vsock_listen(unsigned int port) {
@@ -162,6 +225,22 @@ static void handle_control_conn(int cfd) {
                  g_running ? "true" : "false", g_exit_code);
         pthread_mutex_unlock(&g_mu);
         write_all(cfd, reply, strlen(reply));
+    } else if (strcmp(op, "logs") == 0) {
+        int tail = extract_json_int(buf, "tail", 16384);
+        if (tail < 256) tail = 256;
+        if (tail > LOG_CAP) tail = LOG_CAP;
+        char snap[LOG_CAP];
+        size_t take = 0;
+        pthread_mutex_lock(&g_mu);
+        take = g_log_len < (size_t)tail ? g_log_len : (size_t)tail;
+        size_t start = (g_log_pos + LOG_CAP - take) % LOG_CAP;
+        for (size_t i = 0; i < take; i++) {
+            snap[i] = g_log_buf[(start + i) % LOG_CAP];
+        }
+        pthread_mutex_unlock(&g_mu);
+        write_all(cfd, "{\"ok\":true,\"logs\":\"", 19);
+        write_json_escaped(cfd, snap, take);
+        write_all(cfd, "\"}\n", 3);
     } else if (strcmp(op, "signal") == 0) {
         int sig = extract_json_int(buf, "signal", SIGTERM);
         if (sig < 1 || sig > 64) sig = SIGTERM;
@@ -204,11 +283,31 @@ static void handle_control_conn(int cfd) {
             close(cfd);
             return;
         }
+        int log_pipe[2] = {-1, -1};
+        int have_pipe = pipe2(log_pipe, O_CLOEXEC) == 0;
         pid_t pid = fork();
         if (pid == 0) {
+            if (have_pipe) {
+                dup2(log_pipe[1], STDOUT_FILENO);
+                dup2(log_pipe[1], STDERR_FILENO);
+                close(log_pipe[0]);
+                close(log_pipe[1]);
+            }
             execvp(argv[0], argv);
             _exit(127);
         } else if (pid > 0) {
+            if (have_pipe) {
+                close(log_pipe[1]);
+                int *rfd = malloc(sizeof(int));
+                if (rfd) {
+                    *rfd = log_pipe[0];
+                    pthread_t ltid;
+                    if (pthread_create(&ltid, NULL, log_reader, rfd) == 0) pthread_detach(ltid);
+                    else { free(rfd); close(log_pipe[0]); }
+                } else {
+                    close(log_pipe[0]);
+                }
+            }
             g_child_pid = pid;
             g_running = 1;
             g_exit_code = 0;
@@ -218,6 +317,10 @@ static void handle_control_conn(int cfd) {
             snprintf(reply, sizeof(reply), "{\"ok\":true,\"running\":true,\"pid\":%d}\n", pid);
             write_all(cfd, reply, strlen(reply));
         } else {
+            if (have_pipe) {
+                close(log_pipe[0]);
+                close(log_pipe[1]);
+            }
             pthread_mutex_unlock(&g_mu);
             write_all(cfd, "{\"ok\":false,\"error\":\"fork failed\"}\n", 35);
         }

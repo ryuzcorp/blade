@@ -165,16 +165,16 @@ pub fn check_firecracker_host(cfg: RuntimeConfig) -> Result<(), str> needs { std
     .Ok(())
 }
 
-/// Sends a PUT request to the Firecracker REST API over its Unix domain socket.
-pub fn api_put(api_sock: str, path: str, body: str) -> Result<(), str> needs { std.sys.Process } {
-    if api_sock.is_empty() || has_ctl(api_sock) || !path.starts_with("/") || has_ctl(path) {
+/// Sends an HTTP request (`PUT` or `PATCH`) to the Firecracker REST API over its Unix domain socket.
+pub fn api_request(method: str, api_sock: str, path: str, body: str) -> Result<(), str> needs { std.sys.Process } {
+    if (method != "PUT" && method != "PATCH") || api_sock.is_empty() || has_ctl(api_sock) || !path.starts_with("/") || has_ctl(path) {
         return .Err("invalid Firecracker API target")
     }
     let url = "http://localhost${path}"
     let cmd = std.sys.argv_command([
         "curl", "-sfS", "--max-time", "5", "--proto", "=http",
         "--unix-socket", api_sock.clone(),
-        "-X", "PUT",
+        "-X", method.clone(),
         "-H", "Accept: application/json",
         "-H", "Content-Type: application/json",
         "-d", body.clone(),
@@ -187,12 +187,81 @@ pub fn api_put(api_sock: str, path: str, body: str) -> Result<(), str> needs { s
         let out = std.sys.Process.run(cmd)?
         if out.status != (.Code { code: 0 }) {
             let err = out.stderr.trim()
-            return .Err("Firecracker API PUT ${path} failed: ${err}")
+            return .Err("Firecracker API ${method} ${path} failed: ${err}")
         }
         .Ok(())
     } catch {
-        _ => .Err("Firecracker API PUT ${path} failed to execute"),
+        _ => .Err("Firecracker API ${method} ${path} failed to execute"),
     }
+}
+
+/// Sends a PUT request to the Firecracker REST API over its Unix domain socket.
+pub fn api_put(api_sock: str, path: str, body: str) -> Result<(), str> needs { std.sys.Process } {
+    api_request("PUT", api_sock, path, body)
+}
+
+/// Sends a PATCH request to the Firecracker REST API over its Unix domain socket.
+pub fn api_patch(api_sock: str, path: str, body: str) -> Result<(), str> needs { std.sys.Process } {
+    api_request("PATCH", api_sock, path, body)
+}
+
+/// Validates a snapshot identifier (strict `[A-Za-z0-9_-]{1,64}`).
+pub fn safe_snapshot_id(raw: str) -> bool {
+    if raw.is_empty() || raw.len() > 64 { return false }
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
+        if !ok { return false }
+    }
+    true
+}
+
+/// Builds the `PATCH /vm` payload to pause or resume a Firecracker microVM.
+pub fn vm_state_json(state: str) -> Result<str, str> {
+    if state != "Paused" && state != "Resumed" { return .Err("invalid VM state") }
+    let obj = std.json.object()
+    obj.push("state", .Str { value: state.clone() })
+    .Ok(obj.finish().encode())
+}
+
+/// Builds the `PUT /snapshot/create` JSON payload (full VM state + memory file).
+pub fn snapshot_create_json(snapshot_path: str, mem_file_path: str) -> Result<str, str> {
+    if snapshot_path.is_empty() || mem_file_path.is_empty() || has_ctl(snapshot_path) || has_ctl(mem_file_path) {
+        return .Err("invalid snapshot paths")
+    }
+    let obj = std.json.object()
+    obj.push("snapshot_type", .Str { value: "Full" })
+    obj.push("snapshot_path", .Str { value: snapshot_path.clone() })
+    obj.push("mem_file_path", .Str { value: mem_file_path.clone() })
+    .Ok(obj.finish().encode())
+}
+
+/// Builds the `PUT /snapshot/load` JSON payload.
+pub fn snapshot_load_json(snapshot_path: str, mem_file_path: str, resume_vm: bool) -> Result<str, str> {
+    if snapshot_path.is_empty() || mem_file_path.is_empty() || has_ctl(snapshot_path) || has_ctl(mem_file_path) {
+        return .Err("invalid snapshot paths")
+    }
+    let backend = std.json.object()
+    backend.push("backend_type", .Str { value: "File" })
+    backend.push("backend_path", .Str { value: mem_file_path.clone() })
+    let obj = std.json.object()
+    obj.push("snapshot_path", .Str { value: snapshot_path.clone() })
+    obj.push("mem_backend", backend.finish())
+    obj.push("resume_vm", .Bool { value: resume_vm })
+    .Ok(obj.finish().encode())
+}
+
+/// Pauses a running microVM, writes a full snapshot + memory file, and resumes it.
+pub fn create_vm_snapshot(api_sock: str, snap_path: str, mem_path: str) -> Result<(), str> needs { std.sys.Process } {
+    api_patch(api_sock, "/vm", vm_state_json("Paused")?)?
+    let snap_res = api_put(api_sock, "/snapshot/create", snapshot_create_json(snap_path, mem_path)?)
+    let _ = api_patch(api_sock, "/vm", vm_state_json("Resumed")?)
+    snap_res
+}
+
+/// Loads a previously created snapshot + memory file into a fresh Firecracker process.
+pub fn restore_vm_snapshot(api_sock: str, snap_path: str, mem_path: str, resume_vm: bool) -> Result<(), str> needs { std.sys.Process } {
+    api_put(api_sock, "/snapshot/load", snapshot_load_json(snap_path, mem_path, resume_vm)?)
 }
 
 /// Configures and boots a Firecracker microVM via its API socket.
