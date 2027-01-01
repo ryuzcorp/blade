@@ -1,0 +1,377 @@
+/// The `blade container` process: manages Firecracker microVMs on behalf of Durable Objects.
+/// Listens on the `keeper` frame link for `to: "container"` requests and proxies HTTP/control
+/// traffic exclusively over `virtio-vsock` (zero TAP, bridge, iptables, or Docker daemon).
+namespace container
+
+priv const LINK_READ_BYTES: u64 = 1_048_576
+pub const DEFAULT_INACTIVITY_MS: u64 = 600_000
+pub const MAX_INACTIVITY_MS: u64 = 86_400_000
+pub const MIN_INACTIVITY_MS: u64 = 1_000
+
+/// Tracks a single microVM bound to a Durable Object instance.
+pub struct InstanceState {
+    pub key: str
+    pub cls: str
+    pub obj: str
+    pub cid: u64
+    pub api_sock: str
+    pub uds_path: str
+    pub dir: str
+    pub pid_file: str
+    pub started_ms: u64
+    pub last_active_ms: u64
+    pub inactivity_ms: u64 = DEFAULT_INACTIVITY_MS
+    pub enable_internet: bool = false
+    pub running: bool = true
+    pub exit_code: u64 = 0
+    pub error: str = ""
+    pub waiters: Vec<u64> = []
+}
+
+/// Validates and clamps a requested inactivity timeout in milliseconds.
+pub fn clamp_inactivity_ms(raw: u64) -> u64 {
+    if raw == 0 { return 0 }
+    std.num.max(MIN_INACTIVITY_MS, std.num.min(raw, MAX_INACTIVITY_MS))
+}
+
+/// Builds the canonical instance key for a `(cls, obj)` Durable Object pair.
+pub fn instance_key(cls: str, obj: str) -> Result<str, str> {
+    if !valid_class_name(cls) { return .Err("invalid container class name") }
+    if !wire.valid_object_id(obj) { return .Err("invalid container object id") }
+    .Ok("${cls}/${obj}")
+}
+
+/// Returns true when an instance has exceeded its configured inactivity timeout.
+pub fn is_idle_expired(inst: InstanceState, now_ms: u64) -> bool {
+    inst.running && inst.inactivity_ms > 0 && now_ms >= inst.last_active_ms + inst.inactivity_ms
+}
+
+/// Extracts string list field `key` from a JSON frame head.
+priv fn head_str_list(head: std.json.Value, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if head.get_view(key) is .Some(.List { items }) {
+        for i in 0..items.len() {
+            if items[i].as_str() is .Some(s) { out.push(s.clone()) }
+        }
+    }
+    out
+}
+
+/// Extracts `(k, v)` pairs from a JSON object field `key` in a frame head.
+priv fn head_str_map(head: std.json.Value, key: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    if head.get_view(key) is .Some(.Object { keys, values }) {
+        for i in 0..keys.len() {
+            if values[i].as_str() is .Some(v) { out.push((keys[i].clone(), v.clone())) }
+        }
+    }
+    out
+}
+
+/// Extracts `[[k, v], ...]` HTTP header pairs from a frame head.
+priv fn head_headers(head: std.json.Value) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    if head.get_view("headers") is .Some(.List { items }) {
+        for i in 0..items.len() {
+            if items[i] is .List { items: pair } {
+                if pair.len() >= 2 {
+                    let k = pair[0].as_str() ?? continue
+                    let v = pair[1].as_str() ?? continue
+                    out.push((k.clone(), v.clone()))
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Spawns the Firecracker process detached with a PID file and waits for its API socket.
+priv fn spawn_firecracker(cfg: RuntimeConfig, inst_dir: str, api_sock: str, pid_file: str) -> Result<(), str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    try { let _ = std.sys.Fs.make_dir_all(inst_dir)? } catch { _ => return .Err("cannot create container instance directory") }
+    let log_file = std.path.join(inst_dir, "firecracker.log")
+    let script = "rm -f -- \"$2\" \"$3\"; nohup \"$1\" --api-sock \"$2\" >\"$4\" 2>&1 </dev/null & echo $! > \"$3\""
+    let cmd = std.sys.argv_command(["sh", "-c", script, "_", cfg.firecracker_bin.clone(), api_sock.clone(), pid_file.clone(), log_file])
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    cmd.timeout_ns = 5_000_000_000
+    try {
+        let out = std.sys.Process.run(cmd)?
+        if out.status != (.Code { code: 0 }) { return .Err("failed to spawn Firecracker") }
+    } catch {
+        _ => return .Err("failed to spawn Firecracker"),
+    }
+    let tries: u64 = 0
+    while tries < 50 {
+        if (std.sys.Fs.exists(api_sock) ?? false) { return .Ok(()) }
+        std.sys.Clock.sleep(std.time.Duration { ns: 20_000_000 })
+        tries += 1
+    }
+    .Err("Firecracker API socket did not appear")
+}
+
+/// Stops a Firecracker process by its PID file and removes its instance directory.
+priv fn kill_instance_process(inst: InstanceState) needs { std.sys.Process } {
+    let script = "if [ -f \"$1\" ]; then PID=$$(cat \"$1\" 2>/dev/null || true); if [ -n \"$$PID\" ]; then kill -TERM \"$$PID\" 2>/dev/null || true; sleep 0.1; kill -KILL \"$$PID\" 2>/dev/null || true; fi; fi; rm -rf -- \"$2\""
+    let cmd = std.sys.argv_command(["sh", "-c", script, "_", inst.pid_file.clone(), inst.dir.clone()])
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    cmd.timeout_ns = 5_000_000_000
+    try { let _ = std.sys.Process.run(cmd)? } catch { _ => () }
+}
+
+priv fn mono_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
+
+/// Manages active Firecracker microVMs inside the `blade container` process.
+pub struct Manager {
+    pub cfg: RuntimeConfig
+    pub instances: Map<str, InstanceState> = Map.new<str, InstanceState>()
+    pub next_cid: u64 = 100
+}
+
+pub fn Manager.new(cfg: RuntimeConfig) -> Manager {
+    let base = std.num.max(MIN_CID, cfg.guest_cid_base)
+    Manager { cfg: cfg.clone(), instances: Map.new<str, InstanceState>(), next_cid: base }
+}
+
+pub fn Manager.running_count(m: Manager) -> u64 {
+    let n: u64 = 0
+    for k in m.instances.keys() {
+        if m.instances.lookup(k) is .Some(inst) {
+            if inst.running { n += 1 }
+        }
+    }
+    n
+}
+
+priv fn send_json(link: std.os.Fd, head: str, payload: [u8]) needs { std.sys.Net } {
+    let _ = try std.sys.Net.send(link, wire.encode(head, payload))
+}
+
+priv fn reply_err(link: std.os.Fd, id: u64, msg: str) needs { std.sys.Net } {
+    send_json(link, "{\"t\":\"res\",\"id\":${id},\"status\":500,\"error\":{\"name\":\"Error\",\"message\":${std.json.encode<str>(msg)}}}", [])
+}
+
+priv fn reply_ok(link: std.os.Fd, id: u64, json_body: str) needs { std.sys.Net } {
+    let bytes = std.bytes.of_str(json_body)
+    send_json(link, "{\"t\":\"res\",\"id\":${id},\"status\":200,\"headers\":[[\"content-type\",\"application/json\"]]}", bytes.view_of())
+}
+
+priv fn Manager.notify_exit(mut m: Manager, link: std.os.Fd, key: str, exit_code: u64, err: str) needs { std.sys.Net } {
+    let .Some(inst) = m.instances.lookup(key) else { return }
+    let next = InstanceState { running: false, exit_code, error: err.clone(), waiters: [], ..inst }
+    let waiters = inst.waiters.clone()
+    m.instances.insert(key.clone(), move next)
+    for wid in waiters {
+        if err.is_empty() {
+            reply_ok(link, wid, "{\"ok\":true,\"exitCode\":${exit_code}}")
+        } else {
+            reply_err(link, wid, err)
+        }
+    }
+}
+
+priv fn Manager.stop_instance(mut m: Manager, link: std.os.Fd, key: str) needs { std.sys.Net, std.sys.Process } {
+    let .Some(inst) = m.instances.lookup(key) else { return }
+    if inst.running {
+        let _ = vsock_rpc(inst.uds_path, CONTROL_VSOCK_PORT, control_stop_json())
+    }
+    kill_instance_process(inst)
+    m.notify_exit(link, key, 0, "")
+    let _ = m.instances.remove(key)
+}
+
+priv fn Manager.sweep_idle(mut m: Manager, link: std.os.Fd) needs { std.sys.Clock, std.sys.Net, std.sys.Process } {
+    let now = mono_ms()
+    let expired: Vec<str> = []
+    for k in m.instances.keys() {
+        if m.instances.lookup(k) is .Some(inst) {
+            if is_idle_expired(inst, now) { expired.push(k.clone()) }
+        }
+    }
+    for key in expired {
+        m.stop_instance(link, key)
+    }
+}
+
+priv fn Manager.shutdown_all(mut m: Manager, link: std.os.Fd) needs { std.sys.Net, std.sys.Process } {
+    let keys = m.instances.keys()
+    for key in keys {
+        m.stop_instance(link, key)
+    }
+}
+
+priv fn Manager.handle_start(mut m: Manager, link: std.os.Fd, id: u64, f: wire.Frame) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process } {
+    let key = match instance_key(f.text("cls") ?? "", f.text("obj") ?? "") {
+        .Ok(k) => k,
+        .Err(e) => return reply_err(link, id, e),
+    }
+    if m.instances.lookup(key) is .Some(existing) {
+        if existing.running {
+            return reply_ok(link, id, "{\"ok\":true,\"running\":true,\"cid\":${existing.cid}}")
+        }
+    }
+    if check_firecracker_host(m.cfg) is .Err(e) {
+        return reply_err(link, id, e)
+    }
+    if m.running_count() >= m.cfg.max_instances {
+        return reply_err(link, id, "container max_instances limit reached (${m.cfg.max_instances})")
+    }
+    let image = f.text("image") ?? ""
+    if image.is_empty() { return reply_err(link, id, "container start requires an image") }
+    let cache_dir = std.path.join(m.cfg.instances_dir, ".rootfs-cache")
+    let rootfs_path = match ensure_rootfs(m.cfg, image, cache_dir) {
+        .Ok(p) => p,
+        .Err(e) => return reply_err(link, id, e),
+    }
+    let spec = MachineSpec {
+        vcpu_count: f.number("vcpu") ?? 1,
+        mem_size_mib: f.number("mem_mib") ?? 256,
+        disk_mib: f.number("disk_mib") ?? 2048,
+    }
+    if validate_machine_spec(spec) is .Err(e) { return reply_err(link, id, e) }
+    let cid = m.next_cid
+    m.next_cid += 1
+    let inst_dir = std.path.join(m.cfg.instances_dir, "${f.text("cls") ?? ""}-${f.text("obj") ?? ""}")
+    let api_sock = std.path.join(inst_dir, "api.sock")
+    let uds_path = std.path.join(inst_dir, "vsock.sock")
+    let pid_file = std.path.join(inst_dir, "fc.pid")
+    if spawn_firecracker(m.cfg, inst_dir, api_sock, pid_file) is .Err(e) {
+        return reply_err(link, id, e)
+    }
+    if configure_and_start_vm(api_sock, m.cfg.kernel_path, rootfs_path, .None, uds_path, cid, spec) is .Err(e) {
+        let _ = kill_instance_process(InstanceState { key: key.clone(), cls: "", obj: "", cid, api_sock, uds_path, dir: inst_dir, pid_file, started_ms: 0, last_active_ms: 0 })
+        return reply_err(link, id, e)
+    }
+    let enable_internet = match f.head.get_view("enableInternet") {
+        .Some(.Bool { value }) => value,
+        _ => false,
+    }
+    let cmd = head_str_list(f.head, "cmd")
+    let entrypoint = head_str_list(f.head, "entrypoint")
+    let env = head_str_map(f.head, "env")
+    if !cmd.is_empty() || !entrypoint.is_empty() {
+        let _ = vsock_rpc(uds_path, CONTROL_VSOCK_PORT, control_start_json(cmd, entrypoint, env, enable_internet))
+    }
+    let now = mono_ms()
+    let timeout_ms = match f.number("inactivityTimeoutMs") { .Some(v) => clamp_inactivity_ms(v), .None => DEFAULT_INACTIVITY_MS }
+    let inst = InstanceState {
+        key: key.clone(),
+        cls: f.text("cls") ?? "",
+        obj: f.text("obj") ?? "",
+        cid, api_sock, uds_path, dir: inst_dir, pid_file,
+        started_ms: now, last_active_ms: now, inactivity_ms: timeout_ms,
+        enable_internet, running: true,
+    }
+    m.instances.insert(key, inst)
+    reply_ok(link, id, "{\"ok\":true,\"running\":true,\"cid\":${cid}}")
+}
+
+priv fn Manager.handle_fetch(mut m: Manager, link: std.os.Fd, id: u64, f: wire.Frame) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random } {
+    let key = match instance_key(f.text("cls") ?? "", f.text("obj") ?? "") {
+        .Ok(k) => k,
+        .Err(e) => return reply_err(link, id, e),
+    }
+    let .Some(inst) = m.instances.lookup(key) else {
+        return reply_err(link, id, "container is not running")
+    }
+    if !inst.running { return reply_err(link, id, "container is not running") }
+    let port = f.number("port") ?? 0
+    if !valid_port(port) { return reply_err(link, id, "invalid container TCP port") }
+    let uds_path = inst.uds_path.clone()
+    m.instances.insert(key, InstanceState { last_active_ms: mono_ms(), ..inst })
+    let method = f.text("method") ?? "GET"
+    let path = f.text("path") ?? "/"
+    let headers = head_headers(f.head)
+    let req_bytes = match encode_vsock_http_request(port, method, path, headers, f.payload.view_of()) {
+        .Ok(b) => b,
+        .Err(e) => return reply_err(link, id, e),
+    }
+    let resp = match vsock_http_exchange(uds_path, req_bytes.view_of()) {
+        .Ok(r) => r,
+        .Err(e) => return reply_err(link, id, e),
+    }
+    let h_items = std.buf.new<std.json.Value>()
+    for (k, v) in resp.headers {
+        let pair = std.buf.new<std.json.Value>()
+        pair.push(.Str { value: k.clone() })
+        pair.push(.Str { value: v.clone() })
+        h_items.push(.List { items: pair })
+    }
+    let hdr_json = std.json.Value.List { items: h_items }.encode()
+    send_json(link, "{\"t\":\"res\",\"id\":${id},\"status\":${resp.status},\"headers\":${hdr_json}}", resp.body.view_of())
+}
+
+priv fn Manager.handle_frame(mut m: Manager, link: std.os.Fd, f: wire.Frame) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random } {
+    let t = f.text("t") ?? ""
+    if t == "ping" {
+        m.sweep_idle(link)
+        return send_json(link, "{\"t\":\"pong\"}", [])
+    }
+    if t != "req" { return }
+    let .Some(id) = f.number("id") else { return }
+    let op = f.text("op") ?? ""
+    if op == "start" { return m.handle_start(link, id, f) }
+    if op == "fetch" { return m.handle_fetch(link, id, f) }
+    let key = match instance_key(f.text("cls") ?? "", f.text("obj") ?? "") {
+        .Ok(k) => k,
+        .Err(e) => return reply_err(link, id, e),
+    }
+    if op == "status" {
+        match m.instances.lookup(key) {
+            .Some(inst) => reply_ok(link, id, "{\"ok\":true,\"running\":${inst.running},\"cid\":${inst.cid},\"exitCode\":${inst.exit_code}}"),
+            .None => reply_ok(link, id, "{\"ok\":true,\"running\":false,\"exitCode\":0}"),
+        }
+    } else if op == "signal" {
+        let .Some(inst) = m.instances.lookup(key) else { return reply_err(link, id, "container is not running") }
+        let raw_sig = f.text("signal") ?? "${f.number("signal") ?? 15}"
+        let .Some(sig) = parse_signal(raw_sig) else { return reply_err(link, id, "invalid signal: ${raw_sig}") }
+        let payload = match control_signal_json(sig) { .Ok(p) => p, .Err(e) => return reply_err(link, id, e) }
+        match vsock_rpc(inst.uds_path, CONTROL_VSOCK_PORT, payload) {
+            .Ok(_) => reply_ok(link, id, "{\"ok\":true,\"signal\":${sig}}"),
+            .Err(e) => reply_err(link, id, e),
+        }
+    } else if op == "destroy" {
+        m.stop_instance(link, key)
+        reply_ok(link, id, "{\"ok\":true,\"running\":false}")
+    } else if op == "timeout" {
+        let .Some(inst) = m.instances.lookup(key) else { return reply_ok(link, id, "{\"ok\":true}") }
+        let ms = clamp_inactivity_ms(f.number("ms") ?? DEFAULT_INACTIVITY_MS)
+        m.instances.insert(key, InstanceState { inactivity_ms: ms, last_active_ms: mono_ms(), ..inst })
+        reply_ok(link, id, "{\"ok\":true,\"inactivityTimeoutMs\":${ms}}")
+    } else if op == "monitor" {
+        let .Some(inst) = m.instances.lookup(key) else {
+            return reply_ok(link, id, "{\"ok\":true,\"exitCode\":0}")
+        }
+        if !inst.running {
+            return reply_ok(link, id, "{\"ok\":true,\"exitCode\":${inst.exit_code}}")
+        }
+        let waiters = inst.waiters.clone()
+        waiters.push(id)
+        m.instances.insert(key, InstanceState { waiters, ..inst })
+    } else {
+        reply_err(link, id, "unknown container op: ${op}")
+    }
+}
+
+/// Entry point of the `blade container` jailed process.
+pub fn run(link_fd: i32, cfg: RuntimeConfig) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio } {
+    let link = std.os.from_raw(link_fd)
+    defer std.sys.Net.close_quiet(move link)
+    let manager = Manager.new(cfg)
+    send_json(link, "{\"t\":\"ready\"}", [])
+    let input = std.bytes.Bytes.new()
+    loop {
+        loop {
+            let frame = try { wire.next(mut input)? } catch { wire.BadFrame { .. } => {
+                manager.shutdown_all(link)
+                return 1
+            } }
+            let .Some(got) = frame else { break }
+            manager.handle_frame(link, got)
+        }
+        if (std.sys.Net.recv_upto(link, mut input, LINK_READ_BYTES) ?? 0) == 0 {
+            manager.shutdown_all(link)
+            return 0
+        }
+    }
+}

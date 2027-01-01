@@ -7,6 +7,7 @@ pub const PARTITIONS: u64 = 16
 /// Where the switch has the other processes: the cells by their shard, and then these.
 pub fn egress_port(cells: u64) -> u64 { cells }
 pub fn fleet_port(cells: u64) -> u64 { cells + 1 }
+pub fn container_port(cells: u64) -> u64 { cells + 2 }
 
 /// The class part of a worker's name, which no class can have. The id part is its shard.
 pub const WORKER_CLASS: str = "@"

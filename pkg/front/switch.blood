@@ -114,6 +114,8 @@ pub struct Switch {
     webhook_secret: str = ""
     /// Objects can be on other nodes.
     replicated: bool
+    /// Firecracker container runtime is active.
+    containers: bool = false
     stopping: bool = false
     hibernating: bool = false
     /// The port of each object that is found or being looked for, by `class/id`.
@@ -146,7 +148,7 @@ pub struct Switch {
 pub fn Switch.new(cells: u64, fetch_ok: bool, connect_ok: bool, replicated: bool, ai_ok: bool) -> Switch requires cells > 0 && cells <= wire.PARTITIONS {
     Switch {
         operator: Operator.new(),
-        links: [Link.new(MAX_HELD_MS) for _ in 0..=wire.fleet_port(cells)], cells, egress: fetch_ok || connect_ok || ai_ok, fetch_ok, connect_ok, ai_ok, replicated, routes: Map.new<str, u64>(), turn: 0, draining: .None, drain_since: .None, day_ms: 0, waiting: Set.new<u64>(), object_turns: 0, last_number: 0,
+        links: [Link.new(MAX_HELD_MS) for _ in 0..=wire.container_port(cells)], cells, egress: fetch_ok || connect_ok || ai_ok, fetch_ok, connect_ok, ai_ok, replicated, routes: Map.new<str, u64>(), turn: 0, draining: .None, drain_since: .None, day_ms: 0, waiting: Set.new<u64>(), object_turns: 0, last_number: 0,
         activity: Map.new<str, u64>(), requests: Map.new<u64, Request>(), streams: Map.new<u64, Stream>(), senders: Map.new<Sender, u64>(),
         caps: Map.new<u64, Capability>(), exports: Map.new<Sender, u64>(),
         sockets: Map.new<str, u64>(), out: std.VecDeque.new<Routed>(),
@@ -155,7 +157,7 @@ pub fn Switch.new(cells: u64, fetch_ok: bool, connect_ok: bool, replicated: bool
 
 /// A new port below `FIRST_CLIENT`.
 pub fn Switch.open_port(mut s: Switch, patience_ms: u64) -> u64 {
-    for port in wire.fleet_port(s.cells) + 1..s.links.len() {
+    for port in wire.container_port(s.cells) + 1..s.links.len() {
         if !s.links[port].used {
             s.links[port] = Link.new(patience_ms)
             return port
@@ -166,7 +168,7 @@ pub fn Switch.open_port(mut s: Switch, patience_ms: u64) -> u64 {
 }
 
 /// Whether another node is at `port`.
-pub fn Switch.is_node(s: Switch, port: u64) -> bool { port > wire.fleet_port(s.cells) && port < s.links.len() }
+pub fn Switch.is_node(s: Switch, port: u64) -> bool { port > wire.container_port(s.cells) && port < s.links.len() }
 
 pub fn Switch.send(mut s: Switch, port: u64, move frame: wire.Frame, now_ms: u64) {
     if s.draining == .Some(port) && !s.for_next(port, frame) {
@@ -218,7 +220,7 @@ pub fn Switch.drop_port(mut s: Switch, port: u64, now_ms: u64) {
             s.links[port].held_bytes = 0
         }
         s.links[port].finds = .None
-        s.links[port].used = port <= wire.fleet_port(s.cells)
+        s.links[port].used = port <= wire.container_port(s.cells)
     }
     for number in s.requests.keys() {
         if replacing && s.waiting.contains(number) { continue }
@@ -330,6 +332,10 @@ priv fn Switch.destination(mut s: Switch, from: u64, f: wire.Frame, now_ms: u64)
     // walks. Only front writes this target: clients address workers, loaders and objects.
     if target == "fleet" { return .Ok(wire.fleet_port(s.cells)) }
     // Only the listener can ask a cell to choose a Worker by URL. A binding names its own target.
+    if target == "container" {
+        if from >= s.cells { return .Err("Containers are only accessible from Durable Objects") }
+        return if s.containers { .Ok(wire.container_port(s.cells)) } else { .Err("Containers are disabled; start blade with --firecracker PATH --container-kernel PATH") }
+    }
     if target == "worker" || target.starts_with("service:") || target == "oidc" || (target == "ingress" && from >= FIRST_CLIENT && f.text("kind") == .Some("http")) {
         for _ in 0..s.cells {
             s.turn = (s.turn + 1) % s.cells

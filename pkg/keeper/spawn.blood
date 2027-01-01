@@ -68,6 +68,12 @@ pub struct Options {
     json: bool = false
     /// Original code and data roots, even if bundling or replication changes the binds.
     jail_roots: Vec<str> = []
+    /// Optional Firecracker microVM runtime for Cloudflare Containers.
+    firecracker: str = ""
+    container_kernel: str = ""
+    container_images: str = ""
+    container_init: str = ""
+    max_containers: u64 = 8
     bucket: Option<BucketOptions>
 }
 
@@ -165,7 +171,7 @@ priv fn front_jail(o: Options) -> Jailed {
         if o.ai_endpoint.is_empty() { "no-ai" } else { "ai" },
     ]
     args.append_move(o.trust_proxy.clone())
-    Jailed { role: .Front { nodes }, memory: NETWORK_MEMORY_BYTES, max_file: 0, binds, args, env: ["BLADE_QUEUE_TOKEN=${o.queue_token}", "BLADE_DATA_TOKEN=${o.data_token}", "BLADE_ARTIFACTS_MAX_PUSH_BYTES=${o.artifacts_max_push}", "BLADE_ARTIFACTS_WEBHOOK_URL=${o.webhook_url}", "BLADE_ARTIFACTS_WEBHOOK_SECRET=${o.webhook_secret}"] }
+    Jailed { role: .Front { nodes }, memory: NETWORK_MEMORY_BYTES, max_file: 0, binds, args, env: ["BLADE_QUEUE_TOKEN=${o.queue_token}", "BLADE_DATA_TOKEN=${o.data_token}", "BLADE_ARTIFACTS_MAX_PUSH_BYTES=${o.artifacts_max_push}", "BLADE_ARTIFACTS_WEBHOOK_URL=${o.webhook_url}", "BLADE_ARTIFACTS_WEBHOOK_SECRET=${o.webhook_secret}", "BLADE_CONTAINERS=${!o.firecracker.is_empty() && !o.container_kernel.is_empty()}"] }
 }
 
 priv fn Directory.bind(d: Directory, mut binds: Vec<str>, target: str) {
@@ -257,6 +263,67 @@ priv fn fleet_jail(o: Options, b: BucketOptions) -> Jailed {
     let env: Vec<str> = ["AWS_ACCESS_KEY_ID=${b.access_key}", "AWS_SECRET_ACCESS_KEY=${b.secret}"]
     if b.token is .Some(token) { env.push("AWS_SESSION_TOKEN=${token}") }
     Jailed { role: .Fleet, memory: NETWORK_MEMORY_BYTES, max_file: o.max_object_bytes + FILE_MARGIN_BYTES, binds, args, env }
+}
+
+/// Isolated container manager process: NO host network (`--unshare-all`), NO app data partitions,
+/// NO secrets — only `/dev/kvm`, Firecracker binary (ro), kernel (ro), images dir (ro), and
+/// its dedicated instances directory (rw).
+priv fn container_command(o: Options, binary: Binary, inherited: i32) -> std.sys.Command {
+    let instances_dir = "${o.data}/containers"
+    let argv: Vec<str> = [
+        "/usr/bin/prlimit", "--as=${NETWORK_MEMORY_BYTES}", "--core=0", "--nofile=4096", "--",
+        "/usr/bin/bwrap", "--unshare-all", "--die-with-parent", "--cap-drop", "ALL",
+        "--dev-bind", "/dev/null", "/dev/null",
+        "--dev-bind", "/dev/kvm", "/dev/kvm",
+        "--ro-bind-try", "/usr", "/usr",
+        "--ro-bind-try", "/bin", "/bin",
+        "--ro-bind-try", "/sbin", "/sbin",
+        "--ro-bind-try", "/lib", "/lib",
+        "--ro-bind-try", "/lib64", "/lib64",
+        "--proc", "/proc",
+        "--tmpfs", "/tmp",
+    ]
+    argv.append_move(binary.binds())
+    argv.append_move(["--ro-bind", o.firecracker.clone(), o.firecracker.clone()])
+    argv.append_move(["--ro-bind", o.container_kernel.clone(), o.container_kernel.clone()])
+    if !o.container_images.is_empty() {
+        argv.append_move(["--ro-bind-try", o.container_images.clone(), o.container_images.clone()])
+    }
+    if !o.container_init.is_empty() {
+        argv.append_move(["--ro-bind-try", o.container_init.clone(), o.container_init.clone()])
+    }
+    argv.append_move(["--bind", instances_dir.clone(), instances_dir.clone()])
+    argv.append_move(["--", "/blade", "container", "${inherited}", o.firecracker.clone(), o.container_kernel.clone(), o.container_images.clone(), instances_dir, o.container_init.clone(), "${o.max_containers}"])
+    let command = std.sys.argv_command(argv)
+    command.env = .Some(["PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"])
+    command
+}
+
+/// Starts the jailed Firecracker container manager process without touching the strict
+/// seccomp allowlists of `front`, `cell`, `egress`, or `fleet`.
+priv fn start_container(o: Options, binary: Binary) -> (std.os.Fd, std.sys.IoChild) needs { handover.Descriptors, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Unix } fails { StartError } {
+    let instances_dir = "${o.data}/containers"
+    try { std.sys.Fs.make_dir_all(instances_dir)? } catch { _ => fail StartError { message: "Cannot create container instances directory" } }
+    let pair = match move (try std.sys.Unix.pair()) { .Ok(pair) => pair, .Err(_) => fail StartError { message: "Cannot make a socket" } }
+    let (ours, theirs) = move pair
+    defer std.sys.Net.close_quiet(move theirs)
+    let started: Result<std.sys.IoChild, StartError> = try {
+        let inherited = handover.inherit(theirs)?
+        let options = std.sys.SpawnOptions {
+            stdin: .Null, stdout: .Null, stderr: .Inherit, own_group: true, reset_sigpipe: true, detached: true,
+        }
+        Result<std.sys.IoChild, StartError>.Ok(move std.sys.spawn_io(container_command(o, binary, inherited), options)?)
+    } catch {
+        std.os.Errno { .. } => .Err(StartError { message: "Cannot make a socket" }),
+        std.sys.IoError { .. } => .Err(StartError { message: "Cannot start container jail" }),
+    }
+    match move started {
+        .Ok(child) => (move ours, move child),
+        .Err(e) => {
+            std.sys.Net.close_quiet(move ours)
+            fail e
+        },
+    }
 }
 
 /// The jail of the process at `port` of the switch.

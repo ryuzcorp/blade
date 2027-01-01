@@ -1,0 +1,218 @@
+/// Firecracker VMM configuration builders and Unix-socket REST API client.
+/// All microVMs communicate strictly over `virtio-vsock` (zero TAP, bridge, or iptables).
+namespace container
+
+pub const MIN_VCPU: u64 = 1
+pub const MAX_VCPU: u64 = 8
+pub const MIN_MEM_MIB: u64 = 128
+pub const MAX_MEM_MIB: u64 = 16_384
+pub const MIN_CID: u64 = 3
+pub const DEFAULT_BOOT_ARGS: str = "console=ttyS0 reboot=k panic=1 pci=off quiet init=/sbin/blade-init"
+pub const CONTROL_VSOCK_PORT: u32 = 1024
+pub const HTTP_VSOCK_PORT: u32 = 1025
+pub const EGRESS_VSOCK_PORT: u32 = 1026
+
+/// Operator-supplied Firecracker host configuration.
+pub struct RuntimeConfig {
+    pub firecracker_bin: str = ""
+    pub kernel_path: str = ""
+    pub images_dir: str = ""
+    pub instances_dir: str = ""
+    pub init_bin: str = ""
+    pub max_instances: u64 = 8
+    pub guest_cid_base: u64 = 100
+}
+
+/// Resource specification for a single microVM instance.
+@derive(Copy)
+pub struct MachineSpec {
+    pub vcpu_count: u64 = 1
+    pub mem_size_mib: u64 = 256
+    pub disk_mib: u64 = 2048
+}
+
+/// Validates a control-character-free path string.
+pub fn has_ctl(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 0x20 || b == 0x7f { return true }
+    }
+    false
+}
+
+/// Validates a Durable Object class name used in instance paths.
+pub fn valid_class_name(cls: str) -> bool {
+    if cls.is_empty() || cls.len() > 100 || has_ctl(cls) { return false }
+    for i in 0..cls.len() {
+        let b = cls.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' || (i > 0 && b >= '0' && b <= '9')
+        if !ok { return false }
+    }
+    true
+}
+
+/// Validates a POSIX signal name or number (1..=64) and returns its numeric value.
+pub fn parse_signal(raw: str) -> Option<u64> {
+    let trimmed = raw.trim()
+    if (try std.num.parse_u64(trimmed)).ok() is .Some(n) {
+        return if n >= 1 && n <= 64 { .Some(n) } else { .None }
+    }
+    match std.text.upper(trimmed) {
+        "SIGHUP" | "HUP" => .Some(1),
+        "SIGINT" | "INT" => .Some(2),
+        "SIGQUIT" | "QUIT" => .Some(3),
+        "SIGKILL" | "KILL" => .Some(9),
+        "SIGUSR1" | "USR1" => .Some(10),
+        "SIGUSR2" | "USR2" => .Some(12),
+        "SIGPIPE" | "PIPE" => .Some(13),
+        "SIGALRM" | "ALRM" => .Some(14),
+        "SIGTERM" | "TERM" => .Some(15),
+        "SIGCONT" | "CONT" => .Some(18),
+        "SIGSTOP" | "STOP" => .Some(19),
+        _ => .None,
+    }
+}
+
+/// Validates a TCP port exposed inside a container.
+pub fn valid_port(port: u64) -> bool { port >= 1 && port <= 65_535 }
+
+/// Validates Firecracker machine sizing against safe host bounds.
+pub fn validate_machine_spec(spec: MachineSpec) -> Result<MachineSpec, str> {
+    if spec.vcpu_count < MIN_VCPU || spec.vcpu_count > MAX_VCPU {
+        return .Err("container vcpu_count must be between ${MIN_VCPU} and ${MAX_VCPU}")
+    }
+    if spec.mem_size_mib < MIN_MEM_MIB || spec.mem_size_mib > MAX_MEM_MIB {
+        return .Err("container mem_size_mib must be between ${MIN_MEM_MIB} and ${MAX_MEM_MIB}")
+    }
+    .Ok(spec)
+}
+
+/// Builds the Firecracker `PUT /boot-source` JSON payload.
+pub fn boot_source_json(kernel_path: str, boot_args: str) -> Result<str, str> {
+    if kernel_path.is_empty() || has_ctl(kernel_path) || has_ctl(boot_args) {
+        return .Err("invalid boot-source parameters")
+    }
+    let obj = std.json.object()
+    obj.push("kernel_image_path", .Str { value: kernel_path.clone() })
+    obj.push("boot_args", .Str { value: boot_args.clone() })
+    .Ok(obj.finish().encode())
+}
+
+/// Builds the Firecracker `PUT /machine-config` JSON payload.
+pub fn machine_config_json(spec: MachineSpec) -> Result<str, str> {
+    let checked = validate_machine_spec(spec)?
+    let obj = std.json.object()
+    obj.push("vcpu_count", std.json.Value.from_u64(checked.vcpu_count))
+    obj.push("mem_size_mib", std.json.Value.from_u64(checked.mem_size_mib))
+    obj.push("smt", .Bool { value: false })
+    .Ok(obj.finish().encode())
+}
+
+/// Builds the Firecracker `PUT /drives/<id>` JSON payload.
+pub fn drive_json(drive_id: str, path_on_host: str, is_root_device: bool, is_read_only: bool) -> Result<str, str> {
+    if drive_id.is_empty() || !valid_class_name(drive_id) || path_on_host.is_empty() || has_ctl(path_on_host) {
+        return .Err("invalid drive parameters")
+    }
+    let obj = std.json.object()
+    obj.push("drive_id", .Str { value: drive_id.clone() })
+    obj.push("path_on_host", .Str { value: path_on_host.clone() })
+    obj.push("is_root_device", .Bool { value: is_root_device })
+    obj.push("is_read_only", .Bool { value: is_read_only })
+    .Ok(obj.finish().encode())
+}
+
+/// Builds the Firecracker `PUT /vsock` JSON payload.
+pub fn vsock_json(guest_cid: u64, uds_path: str) -> Result<str, str> {
+    if guest_cid < MIN_CID || uds_path.is_empty() || has_ctl(uds_path) {
+        return .Err("invalid vsock parameters")
+    }
+    let obj = std.json.object()
+    obj.push("guest_cid", std.json.Value.from_u64(guest_cid))
+    obj.push("uds_path", .Str { value: uds_path.clone() })
+    .Ok(obj.finish().encode())
+}
+
+/// Builds the Firecracker `PUT /actions` JSON payload.
+pub fn action_json(action_type: str) -> Result<str, str> {
+    match action_type {
+        "InstanceStart" | "SendCtrlAltDel" | "FlushMetrics" => {
+            let obj = std.json.object()
+            obj.push("action_type", .Str { value: action_type.clone() })
+            .Ok(obj.finish().encode())
+        },
+        _ => .Err("unsupported Firecracker action"),
+    }
+}
+
+/// Checks whether the host has `/dev/kvm`, the Firecracker binary, and guest kernel.
+/// Fails closed — never falls back silently to unisolated execution.
+pub fn check_firecracker_host(cfg: RuntimeConfig) -> Result<(), str> needs { std.sys.Fs } {
+    if cfg.firecracker_bin.is_empty() {
+        return .Err("Containers require --firecracker PATH")
+    }
+    if cfg.kernel_path.is_empty() {
+        return .Err("Containers require --container-kernel PATH")
+    }
+    if !(std.sys.Fs.exists("/dev/kvm") ?? false) {
+        return .Err("Containers require /dev/kvm (hardware virtualization unavailable on this host)")
+    }
+    if !(std.sys.Fs.exists(cfg.firecracker_bin) ?? false) {
+        return .Err("Firecracker binary not found at ${cfg.firecracker_bin}")
+    }
+    if !(std.sys.Fs.exists(cfg.kernel_path) ?? false) {
+        return .Err("Container guest kernel not found at ${cfg.kernel_path}")
+    }
+    .Ok(())
+}
+
+/// Sends a PUT request to the Firecracker REST API over its Unix domain socket.
+pub fn api_put(api_sock: str, path: str, body: str) -> Result<(), str> needs { std.sys.Process } {
+    if api_sock.is_empty() || has_ctl(api_sock) || !path.starts_with("/") || has_ctl(path) {
+        return .Err("invalid Firecracker API target")
+    }
+    let url = "http://localhost${path}"
+    let cmd = std.sys.argv_command([
+        "curl", "-sfS", "--max-time", "5", "--proto", "=http",
+        "--unix-socket", api_sock.clone(),
+        "-X", "PUT",
+        "-H", "Accept: application/json",
+        "-H", "Content-Type: application/json",
+        "-d", body.clone(),
+        "--", url,
+    ])
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    cmd.timeout_ns = 6_000_000_000
+    try {
+        let out = std.sys.Process.run(cmd)?
+        if out.status != (.Code { code: 0 }) {
+            let err = out.stderr.trim()
+            return .Err("Firecracker API PUT ${path} failed: ${err}")
+        }
+        .Ok(())
+    } catch {
+        _ => .Err("Firecracker API PUT ${path} failed to execute"),
+    }
+}
+
+/// Configures and boots a Firecracker microVM via its API socket.
+pub fn configure_and_start_vm(
+    api_sock: str,
+    kernel_path: str,
+    rootfs_path: str,
+    scratch_path: Option<str>,
+    uds_path: str,
+    guest_cid: u64,
+    spec: MachineSpec,
+) -> Result<(), str> needs { std.sys.Process } {
+    let boot_args = "${DEFAULT_BOOT_ARGS} blade.cid=${guest_cid}"
+    api_put(api_sock, "/boot-source", boot_source_json(kernel_path, boot_args)?)?
+    api_put(api_sock, "/machine-config", machine_config_json(spec)?)?
+    api_put(api_sock, "/drives/rootfs", drive_json("rootfs", rootfs_path, true, true)?)?
+    if scratch_path is .Some(sp) {
+        api_put(api_sock, "/drives/scratch", drive_json("scratch", sp, false, false)?)?
+    }
+    api_put(api_sock, "/vsock", vsock_json(guest_cid, uds_path)?)?
+    api_put(api_sock, "/actions", action_json("InstanceStart")?)?
+    .Ok(())
+}

@@ -149,6 +149,11 @@ priv fn parse_options(raw: [str]) -> Option<keeper.Options> needs { std.sys.Env 
             if egress.parse_connect_rule(value) is .None { return .None }
             o.connect_allowed.push(value.clone())
         }
+        else if args[i] == "--firecracker" { o.firecracker = value.clone() }
+        else if args[i] == "--container-kernel" { o.container_kernel = value.clone() }
+        else if args[i] == "--container-images" { o.container_images = value.clone() }
+        else if args[i] == "--container-init" { o.container_init = value.clone() }
+        else if args[i] == "--max-containers" { o.max_containers = number(value, 1, 256) ?? return .None }
         else if args[i] == "--bucket" { b.url = value.clone() }
         else if args[i] == "--endpoint" { b.endpoint = value.clone() }
         else if args[i] == "--region" { b.zone = value.clone() }
@@ -172,7 +177,7 @@ priv fn run_jailed(role: str, link: i32, args: Vec<str>) -> u8 needs { std.os.Li
     if (try handover.Descriptors.blade_lockdown()) is .Err(_) {
         fail front.StartError { message: "Cannot restrict the jailed process with seccomp" }
     }
-    if role == "front" && args.len() >= 6 { return front.run(link, std.num.parse_u64(args[0]) ?? 1, args[1] == "fetch", args[2] == "connect", args[3] == "replicated", std.num.parse_u64(args[4]) ?? 1000, args[5] == "ai", std.sys.Env.var("BLADE_QUEUE_TOKEN") ?? "", std.sys.Env.var("BLADE_DATA_TOKEN") ?? "", std.sys.Env.var("BLADE_ARTIFACTS_MAX_PUSH_BYTES") ?? "", std.sys.Env.var("BLADE_ARTIFACTS_WEBHOOK_URL") ?? "", std.sys.Env.var("BLADE_ARTIFACTS_WEBHOOK_SECRET") ?? "", args[6..args.len()])? }
+    if role == "front" && args.len() >= 6 { return front.run(link, std.num.parse_u64(args[0]) ?? 1, args[1] == "fetch", args[2] == "connect", args[3] == "replicated", std.num.parse_u64(args[4]) ?? 1000, args[5] == "ai", std.sys.Env.var("BLADE_CONTAINERS") == .Some("true"), std.sys.Env.var("BLADE_QUEUE_TOKEN") ?? "", std.sys.Env.var("BLADE_DATA_TOKEN") ?? "", std.sys.Env.var("BLADE_ARTIFACTS_MAX_PUSH_BYTES") ?? "", std.sys.Env.var("BLADE_ARTIFACTS_WEBHOOK_URL") ?? "", std.sys.Env.var("BLADE_ARTIFACTS_WEBHOOK_SECRET") ?? "", args[6..args.len()])? }
     if role == "cell" && args.len() >= 12 {
         let max_object_bytes = std.num.parse_u64(args[5]) ?? DEFAULT_MAX_OBJECT_BYTES
         let max_data_bytes = std.num.parse_u64(args[6]) ?? DEFAULT_MAX_DATA_BYTES
@@ -182,6 +187,17 @@ priv fn run_jailed(role: str, link: i32, args: Vec<str>) -> u8 needs { std.os.Li
     if role == "egress" {
         if (try handover.limit_threads(egress.MAX_THREADS)) is .Err(_) { fail front.StartError { message: "Cannot limit threads" } }
         return egress.run(link, args, std.sys.Env.var("AI_BEARER") ?? "", std.sys.Env.var("BLADE_OTEL_HEADERS") ?? "")
+    }
+    if role == "container" && args.len() >= 6 {
+        let cfg = container.RuntimeConfig {
+            firecracker_bin: args[0].clone(),
+            kernel_path: args[1].clone(),
+            images_dir: args[2].clone(),
+            instances_dir: args[3].clone(),
+            init_bin: args[4].clone(),
+            max_instances: std.num.parse_u64(args[5]) ?? 8,
+        }
+        return container.run(link, cfg)
     }
     if role == "fleet" && args.len() == 9 {
         if (try handover.limit_threads(fleet.MAX_THREADS)) is .Err(_) { fail front.StartError { message: "Cannot limit threads" } }
@@ -207,6 +223,9 @@ priv fn run(args: Vec<str>) -> u8 needs { std.os.Libc, handover.Partitions, hand
     let .Some(o) = parse_options(args) else { return usage() }
     if o.tls_key.is_some() != o.tls_cert.is_some() {
         fail keeper.StartError { message: "--tls-cert and --tls-key must be given together" }
+    }
+    if o.firecracker.is_empty() != o.container_kernel.is_empty() {
+        fail keeper.StartError { message: "--firecracker and --container-kernel must be given together" }
     }
     // One that the user names may be a link. This one may have come with the app.
     if o.data == default_data(o.app.code.dir) { keeper.own_dir(o.data)? } else { std.sys.Fs.make_dir_all(o.data)? }

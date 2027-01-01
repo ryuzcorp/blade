@@ -79,17 +79,24 @@ priv fn give_listener(link: std.os.Fd, what: u8, address: std.sys.SocketAddr) ->
 
 /// Whether there has to be a process at `port`.
 priv fn Options.wants(o: Options, port: u64) -> bool {
-    port < o.cells || (port == wire.egress_port(o.cells) && (!o.allowed.is_empty() || !o.connect_allowed.is_empty() || !o.ai_endpoint.is_empty() || !o.email_endpoint.is_empty() || !o.otel_endpoint.is_empty() || !o.mtls.is_empty() || o.federated || !o.hyperdrive.is_empty())) || (port == wire.fleet_port(o.cells) && o.bucket is .Some(_))
+    port < o.cells
+        || (port == wire.egress_port(o.cells) && (!o.allowed.is_empty() || !o.connect_allowed.is_empty() || !o.ai_endpoint.is_empty() || !o.email_endpoint.is_empty() || !o.otel_endpoint.is_empty() || !o.mtls.is_empty() || o.federated || !o.hyperdrive.is_empty()))
+        || (port == wire.fleet_port(o.cells) && o.bucket is .Some(_))
+        || (port == wire.container_port(o.cells) && !o.firecracker.is_empty() && !o.container_kernel.is_empty())
 }
 
 /// Starts the process at `port`, and gives `front` its link.
 priv fn Keeper.start_process(mut k: Keeper, port: u64) needs { KeeperServices } fails { StartError } {
-    let jail = if port < k.options.cells && k.changed[port] && k.candidate is .Some(next) {
-        jail_of(next, port)
-    } else { jail_of(k.options, port) }
-    let pair = if port == wire.egress_port(k.options.cells) && (!k.options.mtls.is_empty() || !k.options.hyperdrive.is_empty()) {
-        start_egress(k.options, k.binary, move jail)?
-    } else { start(jail, k.binary)? }
+    let pair = if port == wire.container_port(k.options.cells) {
+        start_container(k.options, k.binary)?
+    } else {
+        let jail = if port < k.options.cells && k.changed[port] && k.candidate is .Some(next) {
+            jail_of(next, port)
+        } else { jail_of(k.options, port) }
+        if port == wire.egress_port(k.options.cells) && (!k.options.mtls.is_empty() || !k.options.hyperdrive.is_empty()) {
+            start_egress(k.options, k.binary, move jail)?
+        } else { start(jail, k.binary)? }
+    }
     let (link, child) = move pair
     k.running.push_linear(Running { port, child: move child, started_ms: now_ms() })
     let given = try handover.give(k.link, port.to_u8(), link)
@@ -260,7 +267,7 @@ priv fn serve_node(move o: Options) -> u8 needs { KeeperServices } fails { Start
     }
     let k = Keeper {
         signer: Vec.new_linear<Signer>(), candidate: .None, changed: [false for _ in 0..o.cells], options: o, binary, link: move link, front: move front, running: Vec.new_linear<Running>(), restarts: [],
-        backoff_ms: [MIN_BACKOFF_MS for _ in 0..=wire.fleet_port(o.cells)],
+        backoff_ms: [MIN_BACKOFF_MS for _ in 0..=wire.container_port(o.cells)],
     }
     let stopped = StopReason.FrontEnded
     let failure: Option<StartError> = try {

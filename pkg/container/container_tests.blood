@@ -1,0 +1,76 @@
+/// Unit tests for the Firecracker container runtime package.
+namespace container
+
+test "machine config validation and JSON" {
+    let ok = machine_config_json(MachineSpec { vcpu_count: 2, mem_size_mib: 512, disk_mib: 4096 })
+    assert ok is .Ok(json) && json.contains("\"vcpu_count\":2") && json.contains("\"mem_size_mib\":512")
+    assert machine_config_json(MachineSpec { vcpu_count: 0, mem_size_mib: 256, disk_mib: 2048 }).is_err()
+    assert machine_config_json(MachineSpec { vcpu_count: 9, mem_size_mib: 256, disk_mib: 2048 }).is_err()
+    assert machine_config_json(MachineSpec { vcpu_count: 1, mem_size_mib: 64, disk_mib: 2048 }).is_err()
+}
+
+test "boot-source, drive, vsock, and action JSON reject bad input" {
+    assert boot_source_json("/boot/vmlinux", DEFAULT_BOOT_ARGS) is .Ok(_)
+    assert boot_source_json("/boot/vmlinux\n", DEFAULT_BOOT_ARGS).is_err()
+    assert drive_json("rootfs", "/images/app.ext4", true, true) is .Ok(d) && d.contains("\"is_read_only\":true")
+    assert drive_json("../bad", "/images/app.ext4", true, true).is_err()
+    assert vsock_json(100, "/run/vsock.sock") is .Ok(v) && v.contains("\"guest_cid\":100")
+    assert vsock_json(2, "/run/vsock.sock").is_err()
+    assert action_json("InstanceStart") is .Ok(_)
+    assert action_json("DeleteAll").is_err()
+}
+
+test "instance key, image path, port, and signal validation" {
+    let valid_obj = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    assert instance_key("MyContainer", valid_obj) is .Ok(k) && k == "MyContainer/${valid_obj}"
+    assert instance_key("../evil", valid_obj).is_err()
+    assert instance_key("MyContainer", "not-hex").is_err()
+    assert safe_relative_image("app/base.tar.gz")
+    assert !safe_relative_image("/etc/passwd")
+    assert !safe_relative_image("../escape.tar")
+    assert !safe_relative_image("a\\b.tar")
+    assert valid_port(8080) && !valid_port(0) && !valid_port(70000)
+    assert parse_signal("SIGTERM") == .Some(15)
+    assert parse_signal("9") == .Some(9)
+    assert parse_signal("0") is .None
+    assert parse_signal("99") is .None
+    assert parse_signal("SIGBOGUS") is .None
+}
+
+test "vsock handshake, HTTP encoding, and CRLF protection" {
+    assert vsock_connect_line(1025) == "CONNECT 1025\n"
+    assert vsock_handshake_ok("OK 12345\n")
+    assert !vsock_handshake_ok("ERR denied\n")
+    let req = encode_vsock_http_request(
+        8080,
+        "POST",
+        "/hello?a=1",
+        [("x-ok", "yes"), ("x-bad", "line1\r\nInjected: 1"), ("Host", "evil.test")],
+        b"hi",
+    )
+    let .Ok(bytes) = req else { assert false; return }
+    let text = std.text.from_utf8_lossy(bytes.view_of())
+    assert text.starts_with("PORT 8080\nPOST /hello?a=1 HTTP/1.1\r\n")
+    assert text.contains("Host: 127.0.0.1:8080\r\n")
+    assert text.contains("x-ok: yes\r\n")
+    assert !text.contains("Injected:")
+    assert !text.contains("evil.test")
+    assert encode_vsock_http_request(8080, "TRACE", "/", [], []).is_err()
+    assert encode_vsock_http_request(8080, "GET", "/bad\r\npath", [], []).is_err()
+    let parsed = parse_vsock_http_response(b"HTTP/1.1 201 Created\r\nContent-Type: text/plain\r\n\r\nok!")
+    let .Ok(r) = parsed else { assert false; return }
+    assert r.status == 201 && std.text.from_utf8_lossy(r.body.view_of()) == "ok!"
+}
+
+test "inactivity timeout clamping and expiry" {
+    assert clamp_inactivity_ms(0) == 0
+    assert clamp_inactivity_ms(50) == MIN_INACTIVITY_MS
+    assert clamp_inactivity_ms(60_000) == 60_000
+    assert clamp_inactivity_ms(999_999_999) == MAX_INACTIVITY_MS
+    let inst = InstanceState {
+        key: "k", cls: "C", obj: "0", cid: 100, api_sock: "", uds_path: "", dir: "", pid_file: "",
+        started_ms: 1000, last_active_ms: 1000, inactivity_ms: 5000, running: true,
+    }
+    assert !is_idle_expired(inst, 5999)
+    assert is_idle_expired(inst, 6000)
+}

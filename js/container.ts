@@ -1,0 +1,138 @@
+// Cloudflare Containers API exposed on `this.ctx.container` inside Durable Objects
+// configured under `containers` in `wrangler.json`. Backed by Firecracker microVMs
+// managed by the `blade container` process over `virtio-vsock`.
+
+interface ContainerConfigEntry {
+  class_name: string;
+  name: string;
+  image: string;
+  images: Record<string, string>;
+  max_instances: number;
+  instance_type: string;
+  vcpu_count: number;
+  memory_mib: number;
+  disk_mib: number;
+}
+
+interface ContainerStartOptions {
+  image?: string;
+  entrypoint?: string[];
+  cmd?: string[];
+  env?: Record<string, string>;
+  enableInternet?: boolean;
+  inactivityTimeoutMs?: number;
+}
+
+const _containerConfigs = new Map<string, ContainerConfigEntry>();
+
+const _containerRpc = async (head: Record<string, unknown>, payload?: Uint8Array | null): Promise<FrameAnswer> => {
+  return _call((id) => {
+    _send({ t: "req", id, to: "container", kind: "container", ...head }, payload ?? null);
+  });
+};
+
+class DurableObjectContainerPort {
+  #cls: string;
+  #obj: string;
+  #port: number;
+  constructor(cls: string, obj: string, port: number) {
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      throw new RangeError("Container TCP port must be an integer between 1 and 65535.");
+    }
+    this.#cls = cls;
+    this.#obj = obj;
+    this.#port = port;
+  }
+  async fetch(input: string | Request | URL, init?: RequestInit): Promise<Response> {
+    const request = input instanceof Request ? new Request(input, init) : new Request(String(input), init);
+    const parsed = new URL(request.url);
+    const path = (parsed.pathname || "/") + (parsed.search || "");
+    const headers: [string, string][] = [];
+    request.headers.forEach((value, name) => { headers.push([name, value]); });
+    let body: Uint8Array | null = null;
+    if (request.method !== "GET" && request.method !== "HEAD" && request.body) {
+      const ab = await request.arrayBuffer();
+      if (ab.byteLength > 0) body = new Uint8Array(ab);
+    }
+    const answer = await _containerRpc({
+      op: "fetch",
+      cls: this.#cls,
+      obj: this.#obj,
+      port: this.#port,
+      method: request.method,
+      path,
+      headers,
+    }, body);
+    const status = typeof answer.head.status === "number" ? answer.head.status : 502;
+    const respHeaders = new Headers();
+    if (Array.isArray(answer.head.headers)) {
+      for (const pair of answer.head.headers) {
+        if (Array.isArray(pair) && pair.length >= 2) respHeaders.append(String(pair[0]), String(pair[1]));
+      }
+    }
+    const rawBody = answer.payload ? Uint8Array.fromBase64(answer.payload) : null;
+    const out = status === 204 || status === 304 || request.method === "HEAD" ? null : rawBody;
+    return new Response(out, { status, headers: respHeaders });
+  }
+}
+
+class DurableObjectContainer {
+  #cls: string;
+  #obj: string;
+  #cfg: ContainerConfigEntry;
+  #running = false;
+  #startPromise: Promise<void> | null = null;
+  readonly images: Record<string, string>;
+  constructor(cls: string, obj: string, cfg: ContainerConfigEntry) {
+    this.#cls = cls;
+    this.#obj = obj;
+    this.#cfg = cfg;
+    this.images = Object.freeze({ ...cfg.images });
+  }
+  get running(): boolean { return this.#running; }
+  start(options?: ContainerStartOptions): void {
+    const opts = options ?? {};
+    const image = opts.image ?? this.#cfg.image ?? this.#cfg.images.base ?? "";
+    if (!image) throw new Error("Container has no configured image.");
+    this.#running = true;
+    this.#startPromise = _containerRpc({
+      op: "start",
+      cls: this.#cls,
+      obj: this.#obj,
+      image,
+      entrypoint: opts.entrypoint ?? [],
+      cmd: opts.cmd ?? [],
+      env: opts.env ?? {},
+      enableInternet: Boolean(opts.enableInternet),
+      vcpu: this.#cfg.vcpu_count,
+      mem_mib: this.#cfg.memory_mib,
+      disk_mib: this.#cfg.disk_mib,
+      inactivityTimeoutMs: opts.inactivityTimeoutMs,
+    }).then(() => {
+      this.#running = true;
+    }, (err) => {
+      this.#running = false;
+      throw err;
+    });
+  }
+  async monitor(): Promise<void> {
+    if (this.#startPromise) await this.#startPromise;
+    await _containerRpc({ op: "monitor", cls: this.#cls, obj: this.#obj });
+    this.#running = false;
+  }
+  signal(signal: number | string): void {
+    void _containerRpc({ op: "signal", cls: this.#cls, obj: this.#obj, signal: String(signal) });
+  }
+  async destroy(): Promise<void> {
+    this.#running = false;
+    this.#startPromise = null;
+    await _containerRpc({ op: "destroy", cls: this.#cls, obj: this.#obj });
+  }
+  async setInactivityTimeout(durationMs: number): Promise<void> {
+    const ms = Math.max(0, Math.floor(Number(durationMs)));
+    await _containerRpc({ op: "timeout", cls: this.#cls, obj: this.#obj, ms });
+  }
+  getTcpPort(port: number): DurableObjectContainerPort {
+    return new DurableObjectContainerPort(this.#cls, this.#obj, port);
+  }
+}

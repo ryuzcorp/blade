@@ -149,7 +149,7 @@ priv fn Front.stop_process(mut f: Front, port: u64, why: str) needs { FrontServi
 }
 
 priv fn Front.process_name(f: Front, port: u64) -> str {
-    if port < f.cells { "cell ${port}" } else if port == wire.egress_port(f.cells) { "egress" } else { "fleet" }
+    if port < f.cells { "cell ${port}" } else if port == wire.egress_port(f.cells) { "egress" } else if port == wire.fleet_port(f.cells) { "fleet" } else { "container" }
 }
 
 /// Handles a process's socket becoming readable.
@@ -456,7 +456,7 @@ priv fn Front.run(mut f: Front) needs { FrontServices } fails { StartError, std.
             else if port == SIGNER { if event.readable { f.hear_signer()? } }
             else if port == ADMIN_LISTENER { f.accept_probes() }
             else if port == NODE_LISTENER { f.accept_nodes() }
-            else if port <= wire.fleet_port(f.cells) { if event.readable { f.read_process(port)? } }
+            else if port <= wire.container_port(f.cells) { if event.readable { f.read_process(port)? } }
             else if port < KEEPER { f.hear_node(port) }
             else if (f.probes.is_empty() || !f.probe_event(port, event.readable)) && event.readable { f.read_client(port) }
         }
@@ -483,12 +483,12 @@ priv fn Front.run(mut f: Front) needs { FrontServices } fails { StartError, std.
 
 /// Whether there has to be a process at `port`.
 priv fn Front.wants(f: Front, port: u64) -> bool {
-    port < f.cells || (port == wire.egress_port(f.cells) && f.switch.egress) || (port == wire.fleet_port(f.cells) && f.switch.replicated)
+    port < f.cells || (port == wire.egress_port(f.cells) && f.switch.egress) || (port == wire.fleet_port(f.cells) && f.switch.replicated) || (port == wire.container_port(f.cells) && f.switch.containers)
 }
 
 pub fn Front.all_ready(f: Front) -> bool {
     if f.listener.is_empty() || (!f.signer.is_empty() && f.servers.is_empty()) { return false }
-    for port in 0..=wire.fleet_port(f.cells) {
+    for port in 0..=wire.container_port(f.cells) {
         if !f.wants(port) { continue }
         let ready = match f.place_of_process(port) { .Some(i) => f.processes[i].ready, .None => false }
         if !ready { return false }
@@ -498,7 +498,7 @@ pub fn Front.all_ready(f: Front) -> bool {
 
 /// The `blade front` process, over the link `keeper`. `fetch_ok`, `connect_ok`, `replicated` and `ai_ok`
 /// say whether those capabilities are active.
-pub fn run(keeper: i32, cells: u64, fetch_ok: bool, connect_ok: bool, replicated: bool, max_cpu_ms: u64, ai_ok: bool, queue_token: str, data_token: str, max_push_raw: str, webhook_url: str, webhook_secret: str, trusted_proxies: [str]) -> u8 needs { FrontServices } fails { StartError, std.sys.IoError } requires cells > 0 && cells <= wire.PARTITIONS {
+pub fn run(keeper: i32, cells: u64, fetch_ok: bool, connect_ok: bool, replicated: bool, max_cpu_ms: u64, ai_ok: bool, containers_ok: bool, queue_token: str, data_token: str, max_push_raw: str, webhook_url: str, webhook_secret: str, trusted_proxies: [str]) -> u8 needs { FrontServices } fails { StartError, std.sys.IoError } requires cells > 0 && cells <= wire.PARTITIONS {
     // A bad push cap or a half webhook pair refuses the boot before anything listens.
     let max_push = match artifact.parse_push_cap(if max_push_raw.is_empty() { .None } else { .Some(max_push_raw.clone()) }) {
         .Ok(cap) => cap,
@@ -522,6 +522,7 @@ pub fn run(keeper: i32, cells: u64, fetch_ok: bool, connect_ok: bool, replicated
     f.switch.artifacts_max_push = max_push
     f.switch.webhook_url = webhook_url.clone()
     f.switch.webhook_secret = webhook_secret.clone()
+    f.switch.containers = containers_ok
     let failure: Option<StartError> = try {
         f.run()?
         Option<StartError>.None

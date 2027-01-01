@@ -622,3 +622,20 @@ test "routes compare the host first, then the path, and fall back to the app" {
     assert route_worker(routes, "http://example.com/secure") == 0
     assert route_worker(routes, "https://example.com/secure?q") == 0
 }
+
+test "containers config parses, maps instance types, and rejects invalid entries" {
+    let ok = read(std.json.Value.parse(r#"{"containers":[{"class_name":"MyBox","image":"app/base.tar.gz","instance_type":"basic","max_instances":4}]}"#)?)?
+    assert ok.containers.len() == 1
+    assert ok.containers[0].class_name == "MyBox"
+    assert ok.containers[0].vcpu_count == 1 && ok.containers[0].memory_mib == 1024
+    assert ok.containers[0].max_instances == 4
+    assert ok.json.contains("\"containers\":[")
+    let multi = read(std.json.Value.parse(r#"{"containers":[{"class_name":"Runner","images":{"base":{"image":"base.ext4"},"worker":"worker.tar.zst"},"instance_type":"standard-2"}]}"#)?)?
+    assert multi.containers[0].vcpu_count == 2 && multi.containers[0].memory_mib == 4096
+    assert multi.containers[0].images.lookup("base") == .Some("base.ext4")
+    assert multi.containers[0].images.lookup("worker") == .Some("worker.tar.zst")
+    assert reading(r#"{"containers":[{"class_name":"Bad","scheduling_policy":"stateless"}]}"#).contains("durable_object")
+    assert reading(r#"{"containers":[{"class_name":"Bad","instance_type":"mega-99"}]}"#).contains("instance_type")
+    assert reading(r#"{"containers":[{"class_name":"Bad","image":"../escape.tar"}]}"#).contains("safe relative")
+    assert reading(r#"{"containers":[{"class_name":"Dup"},{"class_name":"Dup"}]}"#).contains("duplicate")
+}

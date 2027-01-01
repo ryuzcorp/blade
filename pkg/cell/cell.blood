@@ -510,6 +510,11 @@ pub fn Cell.may_send_req(c: Cell, at: u64, head: std.json.Value) -> bool {
     // Workflow actors run untrusted app code with the script's grants, just like its objects.
     // Only the binding's RPC protocol may address them.
     if to.is_object() && head_text(to, "cls").starts_with(config.WORKFLOW_PREFIX) && head_text(head, "kind") != "rpc" { return false }
+    if to.as_str() == .Some("container") {
+        if c.vms[at].parent != 0 || cls.starts_with(wire.WORKER_CLASS) { return false }
+        if head_text(head, "kind") != "container" { return false }
+        return head_text(head, "cls") == cls && head_text(head, "obj") == c.vms[at].obj
+    }
     if to.as_str() == .Some("loader") {
         let owner = owner_of_class(c.app, cls) ?? return false
         return head_text(head, "kind") == "load" && c.app.programs[owner].loaders.contains(head_text(head, "binding"))

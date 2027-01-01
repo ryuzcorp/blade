@@ -1,0 +1,112 @@
+/// Zero-Docker rootfs builder: converts a relative image path (OCI/tarball or directory)
+/// into an immutable content-addressed `ext4` image using `mkfs.ext4 -d` (no root, no loop mounts).
+namespace container
+
+/// Rejects absolute paths, traversal segments, backslashes, and control bytes.
+pub fn safe_relative_image(raw: str) -> bool {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() || has_ctl(trimmed) { return false }
+    if trimmed.starts_with("/") || trimmed.starts_with("\\") || trimmed.contains("\\") { return false }
+    for part in trimmed.split("/") {
+        if part.is_empty() || part == "." || part == ".." { return false }
+    }
+    true
+}
+
+/// Resolves an image reference safely within `images_dir`.
+pub fn resolve_image_path(images_dir: str, image_ref: str) -> Result<str, str> {
+    if images_dir.is_empty() || has_ctl(images_dir) {
+        return .Err("container images directory not configured")
+    }
+    if !safe_relative_image(image_ref) {
+        return .Err("unsafe container image reference")
+    }
+    .Ok(std.path.join(images_dir, image_ref.trim()))
+}
+
+/// Returns true when the path looks like an already-built ext4/raw rootfs image.
+pub fn is_ext4_image(path: str) -> bool {
+    let lower = std.text.lower(path)
+    lower.ends_with(".ext4") || lower.ends_with(".img")
+}
+
+/// Returns the deterministic cache path for a converted ext4 rootfs image.
+pub fn cached_rootfs_path(cache_dir: str, key_sha256: str) -> Result<str, str> {
+    if cache_dir.is_empty() || !wire.valid_object_id(key_sha256) {
+        return .Err("invalid rootfs cache key")
+    }
+    .Ok(std.path.join(cache_dir, "${key_sha256}.ext4"))
+}
+
+/// Converts a tarball (`.tar`, `.tar.gz`, `.tgz`, `.tar.zst`) or rootfs directory into an
+/// `ext4` image using `mkfs.ext4 -d` without Docker, loop mounts, or root privileges.
+pub fn build_ext4_from_source(
+    source_path: str,
+    out_ext4: str,
+    init_bin: str,
+    size_mib: u64,
+) -> Result<(), str> needs { std.sys.Fs, std.sys.Process } {
+    if has_ctl(source_path) || has_ctl(out_ext4) || has_ctl(init_bin) {
+        return .Err("invalid rootfs build path")
+    }
+    if !(std.sys.Fs.exists(source_path) ?? false) {
+        return .Err("container image source not found")
+    }
+    let clamped_mib = std.num.max(64, std.num.min(size_mib, 4096))
+    let tmp_img = "${out_ext4}.tmp"
+    let stage = "${out_ext4}.stage"
+    let script = r####"set -euo pipefail
+SRC="$1"; OUT="$2"; TMP="$3"; STAGE="$4"; INIT="$5"; MIB="$6"
+rm -rf -- "$STAGE" "$TMP"
+trap 'rm -rf -- "$STAGE" "$TMP"' EXIT
+if [ -d "$SRC" ]; then
+  mkdir -p "$STAGE"
+  cp -a "$SRC"/. "$STAGE"/
+else
+  mkdir -p "$STAGE"
+  case "$SRC" in
+    *.tar.gz|*.tgz) tar -xzf "$SRC" -C "$STAGE" --no-same-owner --no-same-permissions ;;
+    *.tar.zst) tar --zstd -xf "$SRC" -C "$STAGE" --no-same-owner --no-same-permissions ;;
+    *.tar) tar -xf "$SRC" -C "$STAGE" --no-same-owner --no-same-permissions ;;
+    *) echo "unsupported container archive format" >&2; exit 2 ;;
+  esac
+fi
+mkdir -p "$STAGE/proc" "$STAGE/sys" "$STAGE/dev" "$STAGE/tmp" "$STAGE/sbin"
+if [ -n "$INIT" ] && [ -f "$INIT" ]; then
+  cp -- "$INIT" "$STAGE/sbin/blade-init"
+  chmod 0755 "$STAGE/sbin/blade-init"
+fi
+truncate -s "${MIB}M" "$TMP"
+mkfs.ext4 -q -F -d "$STAGE" "$TMP" >/dev/null
+mv -f -- "$TMP" "$OUT"
+"####
+    let cmd = std.sys.argv_command(["sh", "-c", script, "_", source_path.clone(), out_ext4.clone(), tmp_img, stage, init_bin.clone(), "${clamped_mib}"])
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    cmd.timeout_ns = 120_000_000_000
+    try {
+        let out = std.sys.Process.run(cmd)?
+        if out.status != (.Code { code: 0 }) {
+            let err = out.stderr.trim()
+            return .Err("rootfs build failed: ${err}")
+        }
+        .Ok(())
+    } catch {
+        _ => .Err("rootfs build failed to execute"),
+    }
+}
+
+/// Ensures an ext4 rootfs image exists for `image_ref` and returns its path on the host.
+pub fn ensure_rootfs(cfg: RuntimeConfig, image_ref: str, cache_dir: str) -> Result<str, str> needs { std.sys.Fs, std.sys.Process } {
+    let source = resolve_image_path(cfg.images_dir, image_ref)?
+    if !(std.sys.Fs.exists(source) ?? false) {
+        return .Err("container image not found: ${image_ref}")
+    }
+    if is_ext4_image(source) { return .Ok(source) }
+    let key = std.enc.hex_32(std.crypto.sha256("${image_ref}\0${cfg.init_bin}"))
+    let cached = cached_rootfs_path(cache_dir, key)?
+    if (std.sys.Fs.exists(cached) ?? false) { return .Ok(cached) }
+    try { let _ = std.sys.Fs.make_dir_all(cache_dir)? } catch { _ => return .Err("cannot create rootfs cache directory") }
+    build_ext4_from_source(source, cached, cfg.init_bin, 256)?
+    .Ok(cached)
+}

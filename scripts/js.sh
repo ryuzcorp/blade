@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 # In dependency order: a class must come after the one it extends.
-runtime=(web clone base streams form jsg headers wire events performance websocket sockets http eventsource html assets cache storage object tail workers loader bindings ai capability rpc pipeline stores workflow workflow_steps kv r2 d1 queue metrics email scheduled context intl facets fs modules standards iterators report timers main)
+runtime=(web clone base streams form jsg headers wire events performance websocket sockets http eventsource html assets cache storage object tail workers loader bindings ai capability rpc pipeline stores workflow workflow_steps kv r2 d1 queue metrics email scheduled context intl facets container fs modules standards iterators report timers main)
 system=(system/classes system/queue system/schedule system/cron system/blobs system/cache system/kv system/r2 system/d1 system/gitproto system/artifacts system/metrics system/start)
 # The node: modules, as app.blood's node_source names them: one constant per module, so that a
 # program holds only the modules it imports. Files under internal/ are shared pieces that no app

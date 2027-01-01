@@ -1,0 +1,249 @@
+/// Firecracker host↔guest vsock protocol: control channel (`1024`) and HTTP proxy (`1025`).
+/// Firecracker multiplexes host-initiated vsock streams over `<uds_path>` using:
+///   -> `CONNECT <port>\n`
+///   <- `OK <host_port>\n`
+namespace container
+
+/// Encodes the Firecracker host-initiated vsock connection line.
+pub fn vsock_connect_line(port: u32) -> str { "CONNECT ${port}\n" }
+
+/// Parses the Firecracker vsock handshake response (`OK <port>\n`).
+pub fn vsock_handshake_ok(reply: str) -> bool {
+    let line = reply.trim()
+    line.starts_with("OK ") && (try std.num.parse_u64(line[3..line.len()].trim())).ok().is_some()
+}
+
+/// Validates a guest control-plane JSON command before sending on port `1024`.
+pub fn control_start_json(cmd: [str], entrypoint: [str], env: [(str, str)], enable_internet: bool) -> str {
+    let env_obj = std.json.object()
+    for (k, v) in env {
+        if !k.is_empty() && !has_ctl(k) && !has_ctl(v) {
+            env_obj.push(k.clone(), .Str { value: v.clone() })
+        }
+    }
+    let cmd_items = std.buf.new<std.json.Value>()
+    for a in cmd { cmd_items.push(.Str { value: a.clone() }) }
+    let ep_items = std.buf.new<std.json.Value>()
+    for a in entrypoint { ep_items.push(.Str { value: a.clone() }) }
+    let obj = std.json.object()
+    obj.push("op", .Str { value: "start" })
+    obj.push("cmd", .List { items: cmd_items })
+    obj.push("entrypoint", .List { items: ep_items })
+    obj.push("env", env_obj.finish())
+    obj.push("enableInternet", .Bool { value: enable_internet })
+    obj.finish().encode()
+}
+
+pub fn control_signal_json(sig: u64) -> Result<str, str> {
+    if sig < 1 || sig > 64 { return .Err("signal must be between 1 and 64") }
+    let obj = std.json.object()
+    obj.push("op", .Str { value: "signal" })
+    obj.push("signal", std.json.Value.from_u64(sig))
+    .Ok(obj.finish().encode())
+}
+
+pub fn control_stop_json() -> str { "{\"op\":\"stop\"}" }
+pub fn control_status_json() -> str { "{\"op\":\"status\"}" }
+
+/// Sanitizes an HTTP header name/value to prevent CRLF injection on the vsock proxy wire.
+pub fn safe_header(name: str, value: str) -> bool {
+    if name.is_empty() || has_ctl(name) || has_ctl(value) { return false }
+    if name.contains(":") || name.contains(" ") { return false }
+    true
+}
+
+/// Validates an HTTP method forwarded to a container TCP port.
+pub fn safe_method(method: str) -> bool {
+    match method {
+        "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS" => true,
+        _ => false,
+    }
+}
+
+/// Encodes an HTTP/1.1 request envelope prefixed with the target guest TCP port for `blade-init`.
+pub fn encode_vsock_http_request(
+    target_port: u64,
+    method: str,
+    target_path: str,
+    headers: [(str, str)],
+    body: [u8],
+) -> Result<Vec<u8>, str> {
+    if !valid_port(target_port) { return .Err("invalid container TCP port") }
+    if !safe_method(method) { return .Err("unsupported HTTP method") }
+    if target_path.is_empty() || !target_path.starts_with("/") || has_ctl(target_path) || target_path.contains(" ") {
+        return .Err("invalid request target path")
+    }
+    let out = std.bytes.Bytes.new()
+    // Fixed first line tells `blade-init` which guest loopback port to dial.
+    out.push_str("PORT ${target_port}\n")
+    out.push_str("${method} ${target_path} HTTP/1.1\r\n")
+    out.push_str("Host: 127.0.0.1:${target_port}\r\n")
+    out.push_str("Connection: close\r\n")
+    for (k, v) in headers {
+        let lk = std.text.lower(k)
+        if lk == "host" || lk == "connection" || lk == "content-length" || lk == "transfer-encoding" { continue }
+        if !safe_header(k, v) { continue }
+        out.push_str("${k}: ${v}\r\n")
+    }
+    if !body.is_empty() {
+        out.push_str("Content-Length: ${body.len()}\r\n")
+    }
+    out.push_str("\r\n")
+    out.push_bytes(body)
+    .Ok(out.view_of().to_vec())
+}
+
+/// Parsed HTTP/1.x response returned by `blade-init` over vsock port `1025`.
+pub struct HttpResponse {
+    pub status: u64
+    pub headers: Vec<(str, str)>
+    pub body: Vec<u8>
+}
+
+pub fn parse_vsock_http_response(raw: [u8]) -> Result<HttpResponse, str> {
+    let text = std.text.from_utf8_lossy(raw)
+    let sep = match try text.find("\r\n\r\n") {
+        .Ok(i) => (i, 4u64),
+        .Err(_) => match try text.find("\n\n") {
+            .Ok(i) => (i, 2u64),
+            .Err(_) => return .Err("malformed HTTP response from container"),
+        },
+    }
+    let (hdr_end, sep_len) = sep
+    let hdr_text = text[0..hdr_end].clone()
+    let body: Vec<u8> = if hdr_end + sep_len <= raw.len() { raw[hdr_end + sep_len..raw.len()].to_vec() } else { [] }
+    let status: u64 = 502
+    let headers: Vec<(str, str)> = []
+    let first = true
+    for line in hdr_text.lines() {
+        let l = line.trim()
+        if l.is_empty() { continue }
+        if first {
+            first = false
+            if !l.starts_with("HTTP/") { return .Err("malformed HTTP status line from container") }
+            let parts = l.split(" ")
+            if parts.len() >= 2 {
+                if (try std.num.parse_u64(parts[1])).ok() is .Some(code) {
+                    if code >= 100 && code <= 599 { status = code }
+                }
+            }
+            continue
+        }
+        if (try l.find(":")) is .Ok(colon) {
+            let k = std.text.lower(l[0..colon].trim())
+            let v = l[colon + 1..l.len()].trim()
+            if k == "connection" || k == "transfer-encoding" { continue }
+            if safe_header(k, v) { headers.push((k, v)) }
+        }
+    }
+    .Ok(HttpResponse { status, headers, body })
+}
+
+/// Performs one newline-delimited JSON RPC over Firecracker's vsock UDS proxy.
+pub fn vsock_rpc(uds_path: str, port: u32, payload: str) -> Result<str, str> needs { std.sys.Process } {
+    if uds_path.is_empty() || has_ctl(uds_path) { return .Err("invalid vsock path") }
+    let script = r####"python3 -c '
+import socket, sys
+uds, port, body = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.settimeout(5.0)
+s.connect(uds)
+s.sendall(f"CONNECT {port}\n".encode())
+buf = b""
+while b"\n" not in buf:
+    chunk = s.recv(1024)
+    if not chunk:
+        raise RuntimeError("vsock closed during handshake")
+    buf += chunk
+line, rest = buf.split(b"\n", 1)
+if not line.startswith(b"OK "):
+    raise RuntimeError("vsock handshake rejected: " + line.decode(errors="replace"))
+s.sendall((body + "\n").encode())
+out = rest
+while b"\n" not in out:
+    chunk = s.recv(4096)
+    if not chunk:
+        break
+    out += chunk
+s.close()
+sys.stdout.buffer.write(out.split(b"\n", 1)[0])
+' "$1" "$2" "$3""####
+    let cmd = std.sys.argv_command(["sh", "-c", script, "_", uds_path.clone(), "${port}", payload.clone()])
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    cmd.timeout_ns = 8_000_000_000
+    try {
+        let out = std.sys.Process.run(cmd)?
+        if out.status != (.Code { code: 0 }) {
+            let err = out.stderr.trim()
+            return .Err("vsock RPC failed: ${err}")
+        }
+        .Ok(out.stdout.clone())
+    } catch {
+        _ => .Err("vsock RPC failed to execute"),
+    }
+}
+
+/// Forwards an HTTP request over Firecracker's vsock UDS proxy to `blade-init` port `1025`.
+pub fn vsock_http_exchange(uds_path: str, req_bytes: [u8]) -> Result<HttpResponse, str> needs { std.sys.Fs, std.sys.Process, std.sys.Random } {
+    if uds_path.is_empty() || has_ctl(uds_path) { return .Err("invalid vsock path") }
+    let rand = (try std.sys.Random.bytes(16u64)).ok() ?? return .Err("cannot generate vsock request nonce")
+    let nonce = std.enc.hex_32(std.crypto.sha256(rand.view_of()))[0..16].clone()
+    let req_file = "${uds_path}.req.${nonce}"
+    let pre = std.sys.argv_command(["sh", "-c", "umask 077 && : > \"$1\" && chmod 600 \"$1\"", "_", req_file.clone()])
+    pre.stdout = .Capture
+    pre.stderr = .Capture
+    pre.timeout_ns = 2_000_000_000
+    try { let _ = std.sys.Process.run(pre)? } catch { _ => return .Err("cannot prepare vsock request buffer") }
+    if (try std.sys.Fs.write(req_file.clone(), req_bytes.to_vec())) is .Err(_) {
+        return .Err("cannot write vsock request buffer")
+    }
+    let script = r####"python3 -c '
+import os, socket, sys
+uds, port, req_path = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+try:
+    with open(req_path, "rb") as f:
+        req = f.read()
+finally:
+    try:
+        os.unlink(req_path)
+    except OSError:
+        pass
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.settimeout(30.0)
+s.connect(uds)
+s.sendall(f"CONNECT {port}\n".encode())
+buf = b""
+while b"\n" not in buf:
+    chunk = s.recv(1024)
+    if not chunk:
+        raise RuntimeError("vsock closed during handshake")
+    buf += chunk
+line, rest = buf.split(b"\n", 1)
+if not line.startswith(b"OK "):
+    raise RuntimeError("vsock handshake rejected: " + line.decode(errors="replace"))
+s.sendall(req)
+out = bytearray(rest)
+while len(out) < 16777216:
+    chunk = s.recv(65536)
+    if not chunk:
+        break
+    out.extend(chunk)
+s.close()
+sys.stdout.buffer.write(out)
+' "$1" "$2" "$3""####
+    let cmd = std.sys.argv_command(["sh", "-c", script, "_", uds_path.clone(), "${HTTP_VSOCK_PORT}", req_file])
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    cmd.timeout_ns = 35_000_000_000
+    try {
+        let out = std.sys.Process.run(cmd)?
+        if out.status != (.Code { code: 0 }) {
+            let err = out.stderr.trim()
+            return .Err("vsock HTTP proxy failed: ${err}")
+        }
+        parse_vsock_http_response(std.bytes.of_str(out.stdout).view_of())
+    } catch {
+        _ => .Err("vsock HTTP proxy failed to execute"),
+    }
+}

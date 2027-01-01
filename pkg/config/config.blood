@@ -18,6 +18,32 @@ pub struct BoundWorker { name: str, class_name: str }
 pub const WORKFLOW_PREFIX: str = "$$Workflow_"
 pub struct Workflow { script: str, name: str, class_name: str, actor: str }
 
+/// A Cloudflare Container bound to a Durable Object class.
+pub struct ContainerConfig {
+    pub class_name: str
+    pub name: str = ""
+    pub image: str = ""
+    pub images: Map<str, str> = Map.new<str, str>()
+    pub max_instances: u64 = 10
+    pub instance_type: str = "lite"
+    pub vcpu_count: u64 = 1
+    pub memory_mib: u64 = 256
+    pub disk_mib: u64 = 2048
+}
+
+/// Maps a Cloudflare Container `instance_type` to Firecracker `(vcpu_count, memory_mib, disk_mib)`.
+pub fn container_instance_spec(instance_type: str) -> Option<(u64, u64, u64)> {
+    match instance_type {
+        "dev" | "lite" => .Some((1, 256, 2048)),
+        "basic" => .Some((1, 1024, 4096)),
+        "standard-1" => .Some((1, 2048, 8192)),
+        "standard-2" => .Some((2, 4096, 12288)),
+        "standard-3" => .Some((2, 6144, 16384)),
+        "standard-4" => .Some((4, 8192, 20480)),
+        _ => .None,
+    }
+}
+
 /// `json` goes to this Worker alone. The built-in objects take events from all the Workers.
 pub struct Config {
     json: str
@@ -27,6 +53,7 @@ pub struct Config {
     routes: Vec<Route>
     loaders: Vec<str>
     classes: Vec<str>
+    containers: Vec<ContainerConfig> = []
     migrations: Vec<Migration>
     services: Vec<BoundWorker>
     workflows: Vec<Workflow>
@@ -41,8 +68,8 @@ pub struct Config {
 }
 
 /// What BLADE reads at the top level.
-priv const TOP_LEVEL: [str; 33] = [
-    "observability",
+priv const TOP_LEVEL: [str; 34] = [
+    "observability", "containers",
     "hyperdrive", "mtls_certificates", "send_email", "ratelimits", "unsafe", "version_metadata", "analytics_engine_datasets",
     "main", "route", "routes", "assets", "ai", "vars", "durable_objects", "kv_namespaces", "d1_databases", "r2_buckets", "queues", "triggers",
     "worker_loaders", "services", "workflows", "tail_consumers", "oidc_tokens", "federated_credentials", "artifacts",
@@ -269,9 +296,9 @@ pub fn select_local(root: std.json.Value, name: str) -> std.json.Value fails { A
     // A single route and a list are two spellings of the same setting.
     let replaces_routes = overrides.get_view("route").is_some() || overrides.get_view("routes").is_some()
     // What Wrangler does not let an environment inherit.
-    let scoped: [str; 22] = [
+    let scoped: [str; 23] = [
         "hyperdrive", "mtls_certificates", "send_email", "ratelimits", "unsafe", "version_metadata", "analytics_engine_datasets",
-        "vars", "define", "durable_objects", "workflows", "kv_namespaces", "r2_buckets", "d1_databases", "queues", "services", "tail_consumers", "ai", "worker_loaders",
+        "vars", "define", "durable_objects", "containers", "workflows", "kv_namespaces", "r2_buckets", "d1_databases", "queues", "services", "tail_consumers", "ai", "worker_loaders",
         "oidc_tokens", "federated_credentials", "artifacts",
     ]
     let out = std.json.object()
@@ -971,8 +998,99 @@ pub fn read_with_databases(config: std.json.Value, databases: std.json.Value) ->
         || ((date_val.is_empty() || date_val >= "2024-09-23") && !node_flags.any(|v: std.json.Value| -> bool { v.as_str() == .Some("no_nodejs_compat_v2") }))
     let mode = if node_of(config) == .AsyncContext { ",\"als\":true" } else if node_of(config) == .All && !v2 { ",\"legacyNode\":true" } else { "" }
     let registry = if modern_registry(config) { ",\"modern\":true" } else { "" }
-    let json = "{\"bindings\":[${std.text.join(bindings, ",")}]${registry}${mode}${assets_json}${flags_json}${compatibility_json}${date_json}${node_json(config)}}"
-    Config { json, routes: routes_of(config)?, observability: observability_of(config)?, limits: limits_of(config)?, defines: defines_of(config)?, rules, loaders, classes, migrations, services: bound, workflows, tail_consumers, certificates, hyperdrive, mail_targets, ai_egress, consumers, crons }
+    let containers = containers_of(config, classes)?
+    let containers_json = if containers.is_empty() { "" } else {
+        let entries: Vec<str> = []
+        for c in containers {
+            let imgs = std.json.object()
+            for k in c.images.keys() {
+                if c.images.lookup(k) is .Some(v) { imgs.push(k.clone(), .Str { value: v }) }
+            }
+            let obj = std.json.object()
+            obj.push("class_name", .Str { value: c.class_name.clone() })
+            obj.push("name", .Str { value: c.name.clone() })
+            obj.push("image", .Str { value: c.image.clone() })
+            obj.push("images", imgs.finish())
+            obj.push("max_instances", std.json.Value.from_u64(c.max_instances))
+            obj.push("instance_type", .Str { value: c.instance_type.clone() })
+            obj.push("vcpu_count", std.json.Value.from_u64(c.vcpu_count))
+            obj.push("memory_mib", std.json.Value.from_u64(c.memory_mib))
+            obj.push("disk_mib", std.json.Value.from_u64(c.disk_mib))
+            entries.push(obj.finish().encode())
+        }
+        ",\"containers\":[${std.text.join(entries, ",")}]"
+    }
+    let json = "{\"bindings\":[${std.text.join(bindings, ",")}]${registry}${mode}${assets_json}${flags_json}${compatibility_json}${date_json}${containers_json}${node_json(config)}}"
+    Config { json, routes: routes_of(config)?, observability: observability_of(config)?, limits: limits_of(config)?, defines: defines_of(config)?, rules, loaders, classes, containers, migrations, services: bound, workflows, tail_consumers, certificates, hyperdrive, mail_targets, ai_egress, consumers, crons }
+}
+
+priv fn safe_image_ref(raw: str) -> bool {
+    if raw.is_empty() || raw.contains("\0") { return false }
+    if raw.starts_with("/") || raw.starts_with("\\") || raw.contains("\\") { return false }
+    for part in raw.split("/") {
+        if part == ".." { return false }
+    }
+    true
+}
+
+priv fn containers_of(config: std.json.Value, classes: [str]) -> Vec<ContainerConfig> fails { AppError } {
+    let entries = list_of(config, "", "containers")?
+    let out: Vec<ContainerConfig> = []
+    let seen = Set.new<str>()
+    for i in 0..entries.len() {
+        let entry = entries[i]
+        let path = "containers[${i}]"
+        check_fields(entry, path, ["class_name", "name", "image", "images", "scheduling_policy", "max_instances", "instance_type", "image_vars", "configuration", "rollout_step_percentage", "rollout_kind", "rollout_active_grace_period"])?
+        let class_name = required_field(entry, path, "class_name")?
+        if !is_identifier(class_name) { fail refused("\"${path}.class_name\" must be a valid class name") }
+        if seen.contains(class_name) { fail refused("duplicate container class_name \"${class_name}\"") }
+        seen.insert(class_name.clone())
+        let _ = classes
+        let policy = field_or(entry, path, "scheduling_policy", "durable_object")?
+        if policy != "durable_object" {
+            fail refused("\"${path}.scheduling_policy\" must be \"durable_object\" (got \"${policy}\")")
+        }
+        let name = field_or(entry, path, "name", class_name)?
+        let instance_type = field_or(entry, path, "instance_type", "lite")?
+        let .Some((vcpu_count, memory_mib, disk_mib)) = container_instance_spec(instance_type) else {
+            fail refused("\"${path}.instance_type\" is not recognized: \"${instance_type}\"")
+        }
+        let max_instances = limit(entry, path, "max_instances", 1, 1024, 10)?
+        let image = ""
+        if entry.get_view("image") is .Some(v) {
+            let ref_str = v.as_str() ?? fail refused("\"${path}.image\" must be a string")
+            if !safe_image_ref(ref_str) { fail refused("\"${path}.image\" must be a safe relative image ref or path") }
+            image = ref_str.clone()
+        }
+        let images = Map.new<str, str>()
+        if entry.get_view("images") is .Some(v) {
+            let .Object { keys, values } = v else { fail refused("\"${path}.images\" must be an object") }
+            for j in 0..keys.len() {
+                let label = keys[j]
+                if label.is_empty() || !is_identifier(label) { fail refused("\"${path}.images.${label}\" key must be a valid identifier") }
+                let spec = values[j]
+                let img_ref = match spec {
+                    .Str { value } => value.clone(),
+                    .Object { .. } => {
+                        check_fields(spec, "${path}.images.${label}", ["image", "dockerfile", "image_build_context", "image_vars"])?
+                        let r = text_of(spec, "image")
+                        if !r.is_empty() { r } else { text_of(spec, "dockerfile") }
+                    },
+                    _ => fail refused("\"${path}.images.${label}\" must be a string or object"),
+                }
+                if img_ref.is_empty() || !safe_image_ref(img_ref) {
+                    fail refused("\"${path}.images.${label}\" must be a safe relative image ref or path")
+                }
+                images.insert(label.clone(), img_ref.clone())
+                if image.is_empty() && label == "base" { image = img_ref.clone() }
+            }
+        }
+        if !image.is_empty() && images.lookup("base").is_none() {
+            images.insert("base", image.clone())
+        }
+        out.push(ContainerConfig { class_name, name, image, images, max_instances, instance_type, vcpu_count, memory_mib, disk_mib })
+    }
+    out
 }
 
 priv fn is_letter(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }

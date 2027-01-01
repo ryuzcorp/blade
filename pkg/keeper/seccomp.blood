@@ -13,10 +13,11 @@ pub enum Role {
     Cell,
     Egress,
     Fleet,
+    Container,
 }
 
 /// The first argument of `blade` in this role.
-pub fn Role.name(r: Role) -> str { match r { .Front { .. } => "front", .Cell => "cell", .Egress => "egress", .Fleet => "fleet" } }
+pub fn Role.name(r: Role) -> str { match r { .Front { .. } => "front", .Cell => "cell", .Egress => "egress", .Fleet => "fleet", .Container => "container" } }
 
 /// The architectures `blade` is built for.
 @derive(Copy)

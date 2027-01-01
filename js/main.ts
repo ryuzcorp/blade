@@ -29,6 +29,7 @@ interface ConsumerConfig {
 interface AppConfig {
   assets?: AssetOptions;
   bindings: ConfigBinding[];
+  containers?: ContainerConfigEntry[];
   released?: string[];
   date?: string;
   flags?: string[];
@@ -174,6 +175,8 @@ const _start = (modules: ModuleTable, main: string, config: AppConfig, to: strin
   for (const flag of config.flags ?? []) _flags.add(flag);
   _compatDate = config.date ?? "";
   for (const name of classes) _objectClasses.add(name);
+  _containerConfigs.clear();
+  for (const c of config.containers ?? []) _containerConfigs.set(c.class_name, c);
   Object.assign(_compatibilityFlags, config.compatibility);
   // Undated, unflagged apps keep their compact config and their boolean globals.
   for (const name of ["enable_nodejs_global_timers", "enable_nodejs_perf_hooks_module", "enable_global_performance_classes",
@@ -420,15 +423,15 @@ let _hibWsTimeout: number | null = null;
 class DurableObjectState<Id extends DurableObjectId | string = DurableObjectId> {
   #gate: ObjectGate;
   declare facets: DurableObjectFacets;
-  declare container: undefined;
+  declare container: DurableObjectContainer | undefined;
   declare storage: DurableObjectStorage;
   declare id: Id;
   declare props: Record<string, unknown>;
   declare exports: Record<string, unknown>;
-  constructor(id: Id, gate = _rootGate, path = "", route: FacetRoute[] = [], startup?: () => string) {
+  constructor(id: Id, gate = _rootGate, path = "", route: FacetRoute[] = [], startup?: () => string, container?: DurableObjectContainer) {
     this.#gate = gate;
     this.facets = new DurableObjectFacets(id, path, gate, route);
-    this.container = undefined;
+    this.container = container;
     this.storage = _makeStorage(path ? () => { gate.check(); return path; } : undefined, startup);
     this.id = id;
     this.props = {};
@@ -470,7 +473,10 @@ const _boot = async ({ cls, obj, name }: FrameHead): Promise<void> => {
       _hibWsTimeout = null;
       _object = null;
     }
-    const ctx = new DurableObjectState(new DurableObjectId(obj as string, name as string | undefined ?? undefined));
+    const objId = new DurableObjectId(obj as string, name as string | undefined ?? undefined);
+    const ccfg = typeof cls === "string" ? _containerConfigs.get(cls) : undefined;
+    const container = ccfg && typeof cls === "string" ? new DurableObjectContainer(cls, obj as string, ccfg) : undefined;
+    const ctx = new DurableObjectState(objId, _rootGate, "", [], undefined, container);
     const flow = typeof cls === "string" && _workflows.get(cls);
     _object = flow ? new WorkflowActor(ctx, flow) : new (_app as Record<string, ObjectClass>)[cls as string](ctx, _env);
     while (_rootGate.blocked) await _rootGate.blocked;
