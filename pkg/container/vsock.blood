@@ -51,6 +51,43 @@ pub fn control_logs_json(tail_bytes: u64) -> str {
     "{\"op\":\"logs\",\"tail\":${clamped}}"
 }
 
+/// Builds the control request to run a short-lived command inside the guest microVM.
+pub fn control_exec_json(cmd: [str], cwd: str, env: [(str, str)], timeout_ms: u64) -> Result<str, str> {
+    if cmd.is_empty() { return .Err("exec requires a non-empty command array") }
+    let clamped = std.num.max(100, std.num.min(timeout_ms, 120_000))
+    let cmd_items = std.buf.new<std.json.Value>()
+    for a in cmd {
+        if has_ctl(a) { return .Err("exec argument contains control characters") }
+        cmd_items.push(.Str { value: a.clone() })
+    }
+    let env_obj = std.json.object()
+    for (k, v) in env {
+        if !k.is_empty() && !has_ctl(k) && !has_ctl(v) {
+            env_obj.push(k.clone(), .Str { value: v.clone() })
+        }
+    }
+    let obj = std.json.object()
+    obj.push("op", .Str { value: "exec" })
+    obj.push("cmd", .List { items: cmd_items })
+    if !cwd.is_empty() && !has_ctl(cwd) {
+        obj.push("cwd", .Str { value: cwd.clone() })
+    }
+    obj.push("env", env_obj.finish())
+    obj.push("timeoutMs", std.json.Value.from_u64(clamped))
+    .Ok(obj.finish().encode())
+}
+
+/// Returns true when `host` matches a registered `interceptOutboundHttp` rule.
+pub fn egress_host_intercepted(host: str, rules: [str], intercept_all: bool) -> bool {
+    if intercept_all { return true }
+    let wanted = std.text.lower(host.trim())
+    if wanted.is_empty() { return false }
+    for rule in rules {
+        if std.text.lower(rule.trim()) == wanted { return true }
+    }
+    false
+}
+
 priv fn is_private_ipv4_prefix(host: str) -> bool {
     let parts = host.split(".")
     if parts.len() != 4 { return false }

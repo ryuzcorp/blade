@@ -14,6 +14,7 @@
 #include <linux/vm_sockets.h>
 #include <netinet/in.h>
 #include <net/if.h>
+#include <poll.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
@@ -26,6 +27,7 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #define CONTROL_PORT 1024
@@ -327,6 +329,111 @@ static void handle_control_conn(int cfd) {
             pthread_mutex_unlock(&g_mu);
             write_all(cfd, "{\"ok\":false,\"error\":\"fork failed\"}\n", 35);
         }
+    } else if (strcmp(op, "exec") == 0) {
+        char *argv[64];
+        char arena[8192];
+        char cwd[1024];
+        cwd[0] = '\0';
+        extract_json_str(buf, "cwd", cwd, sizeof(cwd));
+        int timeout_ms = extract_json_int(buf, "timeoutMs", 30000);
+        if (timeout_ms < 100) timeout_ms = 100;
+        if (timeout_ms > 120000) timeout_ms = 120000;
+        int argc = parse_cmd_array(buf, "cmd", argv, 64, arena, sizeof(arena));
+        if (argc == 0) {
+            write_all(cfd, "{\"ok\":false,\"error\":\"exec requires cmd\"}\n", 41);
+            close(cfd);
+            return;
+        }
+        int out_p[2] = {-1, -1}, err_p[2] = {-1, -1};
+        if (pipe2(out_p, O_CLOEXEC) != 0 || pipe2(err_p, O_CLOEXEC) != 0) {
+            if (out_p[0] >= 0) { close(out_p[0]); close(out_p[1]); }
+            if (err_p[0] >= 0) { close(err_p[0]); close(err_p[1]); }
+            write_all(cfd, "{\"ok\":false,\"error\":\"pipe failed\"}\n", 35);
+            close(cfd);
+            return;
+        }
+        pid_t pid = fork();
+        if (pid == 0) {
+            dup2(out_p[1], STDOUT_FILENO);
+            dup2(err_p[1], STDERR_FILENO);
+            close(out_p[0]); close(out_p[1]);
+            close(err_p[0]); close(err_p[1]);
+            if (cwd[0]) (void)chdir(cwd);
+            execvp(argv[0], argv);
+            _exit(127);
+        } else if (pid < 0) {
+            close(out_p[0]); close(out_p[1]);
+            close(err_p[0]); close(err_p[1]);
+            write_all(cfd, "{\"ok\":false,\"error\":\"fork failed\"}\n", 35);
+            close(cfd);
+            return;
+        }
+        close(out_p[1]);
+        close(err_p[1]);
+        char *stdout_buf = malloc(LOG_CAP);
+        char *stderr_buf = malloc(LOG_CAP);
+        size_t out_len = 0, err_len = 0;
+        int out_open = 1, err_open = 1;
+        struct timespec now, start;
+        clock_gettime(CLOCK_MONOTONIC, &start);
+        int status = 0;
+        int exited = 0;
+        int timed_out = 0;
+        while (out_open || err_open || !exited) {
+            clock_gettime(CLOCK_MONOTONIC, &now);
+            long elapsed_ms = (now.tv_sec - start.tv_sec) * 1000L + (now.tv_nsec - start.tv_nsec) / 1000000L;
+            if (!exited && elapsed_ms >= timeout_ms) {
+                kill(pid, SIGKILL);
+                timed_out = 1;
+                waitpid(pid, &status, 0);
+                exited = 1;
+                break;
+            }
+            struct pollfd pfds[2];
+            int nfds = 0;
+            int out_idx = -1, err_idx = -1;
+            if (out_open) { out_idx = nfds; pfds[nfds].fd = out_p[0]; pfds[nfds].events = POLLIN; nfds++; }
+            if (err_open) { err_idx = nfds; pfds[nfds].fd = err_p[0]; pfds[nfds].events = POLLIN; nfds++; }
+            if (nfds > 0) {
+                (void)poll(pfds, (nfds_t)nfds, 50);
+                char tmp[4096];
+                if (out_idx >= 0 && (pfds[out_idx].revents & (POLLIN | POLLHUP | POLLERR))) {
+                    ssize_t n = read(out_p[0], tmp, sizeof(tmp));
+                    if (n <= 0) { out_open = 0; }
+                    else if (stdout_buf && out_len < LOG_CAP) {
+                        size_t take = (size_t)n;
+                        if (out_len + take > LOG_CAP) take = LOG_CAP - out_len;
+                        memcpy(stdout_buf + out_len, tmp, take);
+                        out_len += take;
+                    }
+                }
+                if (err_idx >= 0 && (pfds[err_idx].revents & (POLLIN | POLLHUP | POLLERR))) {
+                    ssize_t n = read(err_p[0], tmp, sizeof(tmp));
+                    if (n <= 0) { err_open = 0; }
+                    else if (stderr_buf && err_len < LOG_CAP) {
+                        size_t take = (size_t)n;
+                        if (err_len + take > LOG_CAP) take = LOG_CAP - err_len;
+                        memcpy(stderr_buf + err_len, tmp, take);
+                        err_len += take;
+                    }
+                }
+            }
+            if (!exited) {
+                pid_t r = waitpid(pid, &status, WNOHANG);
+                if (r == pid) exited = 1;
+            }
+        }
+        close(out_p[0]);
+        close(err_p[0]);
+        int code = timed_out ? 124 : (WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status));
+        snprintf(reply, sizeof(reply), "{\"ok\":true,\"exitCode\":%d,\"timedOut\":%s,\"stdout\":\"", code, timed_out ? "true" : "false");
+        write_all(cfd, reply, strlen(reply));
+        if (stdout_buf && out_len > 0) write_json_escaped(cfd, stdout_buf, out_len);
+        write_all(cfd, "\",\"stderr\":\"", 12);
+        if (stderr_buf && err_len > 0) write_json_escaped(cfd, stderr_buf, err_len);
+        write_all(cfd, "\"}\n", 3);
+        free(stdout_buf);
+        free(stderr_buf);
     } else {
         write_all(cfd, "{\"ok\":false,\"error\":\"unknown op\"}\n", 34);
     }

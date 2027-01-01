@@ -2,7 +2,7 @@
 /// never moves an object's storage. Each slot owns its program and VM.
 namespace cell
 
-priv const MAX_DYNAMIC_VMS: u64 = 8
+priv const MAX_DYNAMIC_VMS: u64 = 32
 
 pub fn Cell.dynamic_target(c: Cell, target: str, parent: u64) -> Result<u64, str> {
     let serial = std.num.parse_u64(target[8..target.len()]) ?? 0

@@ -104,3 +104,18 @@ test "snapshot validation, scratch quota, and egress SSRF gate" {
     assert egress_allowed(true, "http://metadata.internal/").is_err()
     assert egress_allowed(true, "file:///etc/passwd").is_err()
 }
+
+test "container exec JSON and interceptOutboundHttp host matching" {
+    assert control_exec_json([], "", [], 1000).is_err()
+    assert control_exec_json(["echo", "bad\narg"], "", [], 1000).is_err()
+    let exec_res = control_exec_json(["uname", "-a"], "/workspace", [("FOO", "bar")], 50)
+    let .Ok(exec_json) = exec_res else { assert false; return }
+    assert exec_json.contains("\"op\":\"exec\"")
+    assert exec_json.contains("\"cwd\":\"/workspace\"")
+    assert exec_json.contains("\"timeoutMs\":100")
+    assert exec_json.contains("\"FOO\":\"bar\"")
+    assert egress_host_intercepted("computer.internal", ["computer.internal"], false)
+    assert egress_host_intercepted("COMPUTER.INTERNAL", ["computer.internal"], false)
+    assert !egress_host_intercepted("evil.example", ["computer.internal"], false)
+    assert egress_host_intercepted("anything.example", [], true)
+}

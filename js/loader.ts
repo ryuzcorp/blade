@@ -52,7 +52,7 @@ const _loadWorker = async (binding: string, code: LoaderCode): Promise<string> =
     else if (resource) resources.push({ name, binding: resource });
     else vars[name] = value;
   }
-  const outbound = _loaderBinding(globalOutbound);
+  const outbound = globalOutbound === null ? null : _loaderBinding(globalOutbound);
   if (globalOutbound != null && !outbound) throw new TypeError("globalOutbound must be a Fetcher or null");
   const tails = (code.tails ?? []).map((consumer) => {
     const stub = _loaderBinding(consumer);
@@ -144,17 +144,19 @@ const _workerLoader = (binding: string) => {
         _loadedClasses.set(handle, { target, entrypoint: name, props });
         return handle;
       },
-      getEntrypoint(name = "", options?: { props?: unknown }) {
+      getEntrypoint(name = "", options?: { props?: unknown; limits?: { cpuMs?: number; subrequests?: number } }) {
         const service: ServiceOptions = { entrypoint: name };
         if (options?.props !== undefined) service.props = _encode(options.props);
         const endpoint = { head: async () => ({ t: "req", kind: "rpc", to: await target(), ...service }) };
         return _rpcProxy({
+          [Symbol.dispose]() {},
           async fetch(input: string | Request, init?: RequestInit): Promise<Response> {
             const request = input instanceof Request && init === undefined ? input : new Request(input, init);
             return _fetch(await target(), request, service);
           },
         }, (name) => _rpcProperty(endpoint, name));
       },
+      [Symbol.dispose]() {},
     };
   };
   return { get, load: (code: LoaderCode) => get(null, () => code) };

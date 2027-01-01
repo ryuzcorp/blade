@@ -16,11 +16,25 @@ interface ContainerConfigEntry {
 
 interface ContainerStartOptions {
   image?: string;
+  name?: string;
+  instance?: unknown;
   entrypoint?: string[];
   cmd?: string[];
   env?: Record<string, string>;
   enableInternet?: boolean;
   inactivityTimeoutMs?: number;
+}
+
+interface ContainerExecOptions {
+  cwd?: string;
+  env?: Record<string, string>;
+  timeoutMs?: number;
+}
+
+interface ContainerExecResult {
+  exitCode: number;
+  stdout: string;
+  stderr: string;
 }
 
 const _containerConfigs = new Map<string, ContainerConfigEntry>();
@@ -95,7 +109,8 @@ class DurableObjectContainer {
   get running(): boolean { return this.#running; }
   start(options?: ContainerStartOptions): void {
     const opts = options ?? {};
-    const image = opts.image ?? this.#cfg.image ?? this.#cfg.images.base ?? "";
+    const named = opts.name ? this.#cfg.images[opts.name] : undefined;
+    const image = opts.image ?? named ?? this.#cfg.image ?? this.#cfg.images.app ?? this.#cfg.images.base ?? "";
     if (!image) throw new Error("Container has no configured image.");
     this.#running = true;
     this.#startPromise = _containerRpc({
@@ -151,6 +166,36 @@ class DurableObjectContainer {
     const answer = await _containerRpc({ op: "logs", cls: this.#cls, obj: this.#obj, tail: Math.max(256, Math.floor(tailBytes)) });
     const parsed = answer.payload ? JSON.parse(answer.payload) as { logs?: string } : {};
     return String(parsed.logs ?? "");
+  }
+  async exec(command: string[], options?: ContainerExecOptions): Promise<ContainerExecResult> {
+    if (!Array.isArray(command) || command.length === 0) {
+      throw new TypeError("container.exec requires a non-empty command array.");
+    }
+    if (this.#startPromise) await this.#startPromise;
+    const opts = options ?? {};
+    const answer = await _containerRpc({
+      op: "exec",
+      cls: this.#cls,
+      obj: this.#obj,
+      cmd: command.map(String),
+      cwd: opts.cwd ?? "",
+      env: opts.env ?? {},
+      timeoutMs: opts.timeoutMs ?? 30_000,
+    });
+    const parsed = answer.payload ? JSON.parse(answer.payload) as Partial<ContainerExecResult> : {};
+    return {
+      exitCode: Number(parsed.exitCode ?? -1),
+      stdout: String(parsed.stdout ?? ""),
+      stderr: String(parsed.stderr ?? ""),
+    };
+  }
+  interceptOutboundHttp(host: string, _fetcher: unknown): void {
+    const clean = String(host).trim().toLowerCase();
+    if (!clean) throw new TypeError("interceptOutboundHttp requires a host.");
+    void _containerRpc({ op: "intercept", cls: this.#cls, obj: this.#obj, host: clean });
+  }
+  interceptAllOutboundHttp(_fetcher: unknown): void {
+    void _containerRpc({ op: "intercept-all", cls: this.#cls, obj: this.#obj });
   }
   getTcpPort(port: number): DurableObjectContainerPort {
     return new DurableObjectContainerPort(this.#cls, this.#obj, port, async () => {
