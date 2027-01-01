@@ -1,9 +1,8 @@
-Write validated HTTP field octets directly in HttpStream and HttpUpload.
-The text API still takes UTF-8 headers. Both use the same head validation.
-
+diff --git a/http/client/client.blood b/http/client/client.blood
+index 007ce63..ed84371 100644
 --- a/http/client/client.blood
 +++ b/http/client/client.blood
-@@ -244,8 +244,7 @@ priv const REQ_HDR_TRACE_SECRET: u8 = 8u8
+@@ -259,8 +259,7 @@ priv const REQ_HDR_TRACE_SECRET: u8 = 8u8
  priv const REQ_HDR_USER_AGENT: u8 = 16u8
  
  @overflow(wrap)
@@ -13,7 +12,7 @@ The text API still takes UTF-8 headers. Both use the same head validation.
      let hlen: u64 = bs.len
      let flags: u8 = 0u8
      let at: u64 = 0u64
-@@ -309,6 +308,13 @@ pub fn http.format_request_head(method: http.Method, u: http.Url, accept: str, h
+@@ -323,6 +322,13 @@ pub fn http.format_request_head(method: http.Method, u: http.Url, accept: str, h
  }
  
  priv fn request_wire_head(method: Method, u: Url, accept: str, headers: str, framing: HeadFraming, keep_alive: bool, extra: u64) -> str fails { BadUrl } {
@@ -27,7 +26,7 @@ The text API still takes UTF-8 headers. Both use the same head validation.
      let accept_ok: bool = (accept.len == 3u64 && accept.byte(0u64) == 42u8 && accept.byte(1u64) == 47u8 && accept.byte(2u64) == 42u8)
          || scan_field_value_inner(accept, 0u64, accept.len) == accept.len
      if !host_ok(u.host) || !request_target_ok(method, u.target) || !accept_ok {
-@@ -367,7 +373,10 @@ priv fn request_wire_head(method: Method, u: Url, accept: str, headers: str, fra
+@@ -381,7 +387,10 @@ priv fn request_wire_head(method: Method, u: Url, accept: str, headers: str, fra
      if (hflags & REQ_HDR_CONN) == 0u8 {
          out.push(if keep_alive { "Connection: keep-alive\r\n" } else { "Connection: close\r\n" })
      }
@@ -39,7 +38,7 @@ The text API still takes UTF-8 headers. Both use the same head validation.
      if framing is .Chunked {
          out.push("Transfer-Encoding: chunked\r\n")
      } else if framing is .Length(n) {
-@@ -378,7 +387,6 @@ priv fn request_wire_head(method: Method, u: Url, accept: str, headers: str, fra
+@@ -392,7 +401,6 @@ priv fn request_wire_head(method: Method, u: Url, accept: str, headers: str, fra
          }
      }
      out.push("\r\n")
@@ -47,9 +46,11 @@ The text API still takes UTF-8 headers. Both use the same head validation.
  }
  
  /// Shared writer for HTTP and HTTPS requests: validates and writes the closing head, then `body`.
+diff --git a/http/h1/stream_client.blood b/http/h1/stream_client.blood
+index dc3d335..7a4959e 100644
 --- a/http/h1/stream_client.blood
 +++ b/http/h1/stream_client.blood
-@@ -777,18 +777,35 @@ priv fn stream_transport_read(
+@@ -786,18 +786,35 @@ priv fn stream_transport_read(
      }
  }
  
@@ -96,6 +97,8 @@ The text API still takes UTF-8 headers. Both use the same head validation.
      match req.body {
          ClientBody.Empty => (),
          ClientBody.Text { data } => if data.len > 0u64 { out.push_str(data) },
+diff --git a/http/h1/upload.blood b/http/h1/upload.blood
+index f390ad7..c73799e 100644
 --- a/http/h1/upload.blood
 +++ b/http/h1/upload.blood
 @@ -18,14 +18,8 @@ pub linear struct HttpUpload {
@@ -114,3 +117,62 @@ The text API still takes UTF-8 headers. Both use the same head validation.
      defer tx.zeroize()
      provide { std.tasks.Tasks.Deterministic } {
          let (transport, total) = stream_connect(req, cfg, move url, .None)?
+@@ -40,6 +34,34 @@ pub fn HttpUpload.open(move req: ClientRequest, cfg: StreamConfig, length: Optio
+     }
+ }
+ 
++priv fn upload_read_some(mut transport: StreamTransport, req: ClientRequest, mut buf: std.bytes.Bytes, want: u64) -> Result<bool, ClientError>
++    needs { http.Tls, std.sys.Net, std.sys.Clock } {
++    let t = move transport
++    match move t {
++        .Closed => {
++            transport = .Closed
++            .Err(stream_req_err(req.method, req.url, .Cancelled))
++        },
++        .Clear { fd, poller, events, interest } => {
++            let res = match try { std.sys.Net.recv_upto(fd, mut buf, want)? } {
++                .Ok(_) => .Ok(true),
++                .Err(err) => if fetch_is_errno(err, std.os.EAGAIN) || fetch_is_errno(err, std.os.EINTR) { .Ok(false) } else { .Err(stream_io_err(req.method, req.url, err)) },
++            }
++            transport = .Clear { fd, poller, events, interest }
++            res
++        },
++        .Tls { stream } => {
++            let res = match try { http.Tls.read_within(stream, want, .Some(0))? } {
++                .Ok(.Some(chunk)) => { buf.push_bytes(chunk); .Ok(true) },
++                .Ok(.None) => .Ok(false),
++                .Err(err) => .Err(err),
++            }
++            transport = .Tls { stream }
++            res
++        },
++    }
++}
++
+ /// Look for a final response between writes and while waiting for the producer.
+ /// Retain the whole head for stream_read_head, including a partial line.
+ pub fn HttpUpload.answered(mut u: HttpUpload) -> bool needs { http.Tls, std.sys.Net, std.sys.Clock } fails { ClientError } {
+@@ -47,21 +69,8 @@ pub fn HttpUpload.answered(mut u: HttpUpload) -> bool needs { http.Tls, std.sys.
+     let limit = stream_effective_head_limit(u.cfg)
+     let want = std.num.min(limit + 2 - u.rx.len(), STREAM_READ_CHUNK_BYTES)
+     let buf = std.bytes.Bytes.with_capacity(want)
+-    match u.transport {
+-        .Closed => fail stream_req_err(u.req.method, u.req.url, .Cancelled),
+-        .Clear { fd, .. } => {
+-            let _ = try { std.sys.Net.recv_upto(fd, mut buf, want)? } catch {
+-                err => {
+-                    if fetch_is_errno(err, std.os.EAGAIN) || fetch_is_errno(err, std.os.EINTR) { return false }
+-                    fail stream_io_err(u.req.method, u.req.url, err)
+-                },
+-            }
+-        },
+-        .Tls { stream } => {
+-            let .Some(chunk) = http.Tls.read_within(stream, want, .Some(0))? else { return false }
+-            buf.push_bytes(chunk)
+-        },
+-    }
++    let read_res = upload_read_some(mut u.transport, u.req, mut buf, want)
++    if !(read_res?) { return false }
+     if buf.is_empty() { fail stream_req_err(u.req.method, u.req.url, .Transport { detail: "upload connection closed" }) }
+     u.rx.push_bytes(buf.view_of())
+     let parsed = try { take_final_head(mut u.rx, mut u.scan, mut u.interim, mut u.continued, false, limit)? }

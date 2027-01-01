@@ -148,11 +148,11 @@ priv fn Fleet.run_thread(f: Fleet, me: u64) needs { FleetServices } {
 }
 
 /// Runs the process over its link to `front`. The journal and local copies go to `data`.
-pub fn run(link_fd: i32, data: str, cells: u64, settings: Settings) -> u8 needs { std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots, std.tasks.Tasks } fails { std.sys.IoError } {
-    provide { http.DnsLookup, http.HostLookup.Cached(ADDRESS_NS), http.Client.Reactor(bucket.client_config()) } { serve(link_fd, data, cells, settings)? }
+pub fn run(link_fd: i32, data: str, cells: u64, settings: Settings) -> u8 needs { std.os.Libc, std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots, std.tasks.Tasks } fails { std.sys.IoError } {
+    provide { keyless.Unaudited, http.DnsLookup, http.HostLookup.Cached(ADDRESS_NS), http.Client.Reactor(bucket.client_config()) } { serve(link_fd, data, cells, settings)? }
 }
 
-priv fn serve(link_fd: i32, data: str, cells: u64, settings: Settings) -> u8 needs { FleetServices } fails { std.sys.IoError } {
+priv fn serve(link_fd: i32, data: str, cells: u64, settings: Settings) -> u8 needs { FleetServices, std.os.Libc } fails { std.sys.IoError } {
     let link = std.os.from_raw(link_fd)
     let joined = try join(settings, data, link)
     let member = match move joined {

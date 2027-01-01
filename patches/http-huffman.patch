@@ -1,10 +1,8 @@
-Add opt-in RFC 7541 Huffman encoding to the streaming HTTP/2 sender. Keep
-the static table and never-index encoding for literals. Use the existing
-decoder and dynamic table for incoming blocks.
-
+diff --git a/http/h2/h2.blood b/http/h2/h2.blood
+index b1386da..f0e0d8d 100644
 --- a/http/h2/h2.blood
 +++ b/http/h2/h2.blood
-@@ -89,6 +89,7 @@ pub const H2_MAX_STREAMS_CAP: u32 = 16_384
+@@ -92,6 +92,7 @@ pub const H2_MAX_BUFFERED_HEADERS: u64 = 1_048_576
  
  @derive(Copy)
  pub struct H2Config {
@@ -12,9 +10,11 @@ decoder and dynamic table for incoming blocks.
      pub max_streams: u32 = 256,
      pub max_body: u64 = 1_048_576,
      /// Outgoing response body cap (0 falls back to max_body), separate from
+diff --git a/http/h2/hpack.blood b/http/h2/hpack.blood
+index 139af5e..aa4dab2 100644
 --- a/http/h2/hpack.blood
 +++ b/http/h2/hpack.blood
-@@ -1014,10 +1014,108 @@ pub fn hpack_encode_date(value: [u8], mut out: std.bytes.Bytes) {
+@@ -1015,10 +1015,108 @@ pub fn hpack_encode_date(value: [u8], mut out: std.bytes.Bytes) {
      })
  }
  
@@ -123,7 +123,7 @@ decoder and dynamic table for incoming blocks.
      let max_add: u64 = if first { 1u64 } else { 0u64 }
      for f in fields {
          max_add += 22u64 + f.name.len() + f.value.len()
-@@ -1034,16 +1132,14 @@ priv fn hpack_encode(fields: Vec<H2Field>, first: bool, mut out: std.bytes.Bytes
+@@ -1035,16 +1133,14 @@ priv fn hpack_encode(fields: Vec<H2Field>, first: bool, mut out: std.bytes.Bytes
              } else {
                  if name == 0u64 {
                      w.push(16u8)
@@ -142,6 +142,8 @@ decoder and dynamic table for incoming blocks.
              }
          }
      })
+diff --git a/http/h2/send.blood b/http/h2/send.blood
+index 28da8f1..31e1eaf 100644
 --- a/http/h2/send.blood
 +++ b/http/h2/send.blood
 @@ -5,7 +5,7 @@ priv fn h2_emit(mut c: H2Conn, id: u32, fields: Vec<H2Field>, end: bool, mut out

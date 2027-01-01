@@ -38,7 +38,7 @@ pub fn publish(s: Settings, bytes: [u8], services: u64, migrations: config.Plan)
     let b = bucket.Bucket.new(s.url, s.endpoint, s.zone, s.access_key, s.secret, s.token)
         ?? fail config.AppError { message: "The bucket's address or its credentials make no sense" }
     let d = Deployment { sha: bucket.sha256_hex(bytes), services, revision: 1 }
-    provide { http.DnsLookup, http.HostLookup.Cached(ADDRESS_NS), http.Client.Reactor(bucket.client_config()) } {
+    provide { keyless.Unaudited, http.DnsLookup, http.HostLookup.Cached(ADDRESS_NS), http.Client.Reactor(bucket.client_config()) } {
         try {
             publish_app(b, d, bytes, migrations, s.local)?
         } catch {

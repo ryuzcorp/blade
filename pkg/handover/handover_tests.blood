@@ -1,6 +1,6 @@
 namespace handover
 
-priv fn is_empty(link: std.os.Fd) -> bool needs { Descriptors, std.sys.Net } {
+priv fn is_empty(link: std.os.Fd) -> bool needs { Descriptors, std.os.Libc, std.sys.Net } {
     match move (try take(link)) {
         .Ok((_, fd)) => {
             std.sys.Net.close_quiet(move fd)
@@ -11,7 +11,7 @@ priv fn is_empty(link: std.os.Fd) -> bool needs { Descriptors, std.sys.Net } {
 }
 
 test "a descriptor arrives with its byte, once" {
-    provide { Descriptors, std.sys.Net.Live, std.sys.Unix.Live } {
+    provide { Descriptors, std.os.Libc, std.sys.Net.Live, std.sys.Unix.Live } {
         let (a, b) = std.sys.Unix.pair()?
         defer { std.sys.Net.close_quiet(move a); std.sys.Net.close_quiet(move b) }
         let (c, d) = std.sys.Unix.pair()?

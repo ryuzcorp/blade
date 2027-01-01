@@ -163,7 +163,7 @@ which is how long the disk takes, 4 ms to create an object, 0.5 ms to wake one, 
 | [`patches/`](patches/) | Changes to Bless, `http` and `bsqlite` |
 | [`vendor/`](vendor/) | Third-party Blood packages the build fetches |
 
-With Blood 0.0.25, clang and git: `./scripts/build.sh` makes `bin/blade`, and `./tests/e2e.sh` tests it.
+With Blood 0.0.30, clang and git: `./scripts/build.sh` makes `bin/blade`, and `./tests/e2e.sh` tests it.
 [Contributing](docs/contributing.md) has the rest.
 
 ## Contributors

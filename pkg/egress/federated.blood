@@ -243,7 +243,7 @@ priv fn Egress.exchange(e: Egress, fed: FedFetch, now_ms: u64) -> oidc.Cached ne
 
 /// The authorized answer: the provider's response as-is, never a redirect
 /// followed. `report` is the authorized URL; the transport URL never shows.
-priv fn Egress.respond_federated(e: Egress, f: Fetch, mut s: FetchStream, report: str, me: u64) needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+priv fn Egress.respond_federated(e: Egress, f: Fetch, mut s: FetchStream, report: str, me: u64) needs { keyless.Tls, http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let id = f.id
     let status = s.status()
     let headers: Vec<str> = []
@@ -277,7 +277,7 @@ priv fn Egress.respond_federated(e: Egress, f: Fetch, mut s: FetchStream, report
 /// Fetches with a federated binding: authorizes the request, exchanges (or
 /// reuses) the credential, signs, and sends. The provider's answer comes
 /// back as-is; a 401 drops a credential old enough to be stale.
-pub fn Egress.fetch_federated(e: Egress, fed: FedFetch, me: u64) needs { http.Tls, std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random } {
+pub fn Egress.fetch_federated(e: Egress, fed: FedFetch, me: u64) needs { keyless.Tls, http.Tls, std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random } {
     let id = fed.fetch.id
     let now_ms = std.sys.Clock.now() / 1_000_000
     let authorized = try { oidc.authorize(fed.provider, fed.fetch.method, fed.fetch.url, fed.fetch.headers)? } catch {

@@ -55,7 +55,7 @@ priv fn h2_find(exchanges: [H2Exchange], id: u32) -> Option<u64> {
 
 priv fn H2Session.find(s: H2Session, id: u32) -> Option<u64> { h2_find(s.exchanges, id) }
 
-priv fn H2Session.close(mut s: H2Session, why: str) needs { std.sys.Net } {
+priv fn H2Session.close(mut s: H2Session, why: str) needs { keyless.Tls, std.sys.Net } {
     if move std.mem.replace(mut s.tls, .None) is .Some(tls) { tls.close() }
     s.state = .Closed
     for i in 0..s.exchanges.len() {
@@ -96,7 +96,7 @@ priv fn h2_event(mut exchanges: Vec<H2Exchange>, move event: http.H2StreamEvent)
     }
 }
 
-priv fn H2Session.drive(mut s: H2Session) needs { std.sys.Net, std.sys.Clock } {
+priv fn H2Session.drive(mut s: H2Session) needs { keyless.Tls, std.sys.Net, std.sys.Clock } {
     let .Some(tls) = move std.mem.replace(mut s.tls, .None) else { return }
     let broken = false
     for _ in 0..32 {
@@ -143,7 +143,7 @@ priv fn H2Session.drive(mut s: H2Session) needs { std.sys.Net, std.sys.Clock } {
 }
 
 priv fn Egress.h2_dial(e: Egress, host: str, port: u16, named: bool, certificate: str) -> keyless.io.Stream from {}
-    needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { FetchFailed } {
+    needs { keyless.Tls, std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { FetchFailed } {
     let ips = try { resolve_ips(host, named)? } catch { _ => fail FetchFailed { why: "no public address for ${host}" } }
     let deadline = now_ms() + CONNECT_TIMEOUT_MS
     for ip in ips {
@@ -157,7 +157,13 @@ priv fn Egress.h2_dial(e: Egress, host: str, port: u16, named: bool, certificate
         let .Some(name) = (try keyless.ServerName.parse(plain_host(host))).ok() else { std.sys.Net.close_quiet(move fd); break }
         let .Some(seed) = draw_seed() else { std.sys.Net.close_quiet(move fd); break }
         let cfg = keyless.ClientConfig { server_name: name, roots: e.roots.clone(), alpn: ["h2", "http/1.1"], sig_schemes: [] }
-        let hs = keyless.io.Handshake.authenticated(move cfg, move fd, seed, std.sys.Clock.wall(), now_ms(), HANDSHAKE_TIMEOUT_MS, e.identities.lookup(certificate))
+        let hs = match try keyless.io.Handshake.authenticated(move cfg, move fd, seed, std.sys.Clock.wall(), now_ms(), HANDSHAKE_TIMEOUT_MS, e.identities.lookup(certificate)) {
+            .Ok(h) => h,
+            .Err(_) => {
+                clear_seed(mut seed)
+                fail FetchFailed { why: "the certificate or the TLS handshake failed" }
+            },
+        }
         clear_seed(mut seed)
         loop {
             match move (try hs.drive(now_ms())) {
@@ -172,7 +178,7 @@ priv fn Egress.h2_dial(e: Egress, host: str, port: u16, named: bool, certificate
 
 /// A dialing reservation prevents a burst of concurrent fetches from opening duplicate TLS sessions.
 priv fn Egress.h2_session(e: Egress, origin: H2Origin, named: bool) -> Option<(u64, u64)>
-    needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { FetchFailed } {
+    needs { keyless.Tls, std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { FetchFailed } {
     let until = now_ms() + CONNECT_TIMEOUT_MS + HANDSHAKE_TIMEOUT_MS
     loop {
         let selected = e.h2.with(|mut pool: Vec<H2Session>| -> Option<(u64, bool)> {
@@ -234,7 +240,7 @@ priv fn h2_fields(req: http.ClientRequest, length: Option<u64>) -> Vec<http.H2Fi
     fields
 }
 
-pub fn Egress.h2_cancel(e: Egress, h: H2Handle) needs { std.sys.Net, std.sys.Clock } {
+pub fn Egress.h2_cancel(e: Egress, h: H2Handle) needs { keyless.Tls, std.sys.Net, std.sys.Clock } {
     e.h2.with(|mut pool: Vec<H2Session>| {
         pool[h.session].conn.cancel(h.stream, mut pool[h.session].out)
         if pool[h.session].find(h.stream) is .Some(i) { let _ = pool[h.session].exchanges.swap_remove(i) ?? return }
@@ -243,7 +249,7 @@ pub fn Egress.h2_cancel(e: Egress, h: H2Handle) needs { std.sys.Net, std.sys.Clo
     })
 }
 
-pub fn Egress.h2_chunk(e: Egress, h: H2Handle) -> Option<Vec<u8>> needs { std.sys.Net, std.sys.Clock } fails { FetchFailed } {
+pub fn Egress.h2_chunk(e: Egress, h: H2Handle) -> Option<Vec<u8>> needs { keyless.Tls, std.sys.Net, std.sys.Clock } fails { FetchFailed } {
     let until = now_ms() + 60_000
     loop {
         let result = e.h2.with(|mut pool: Vec<H2Session>| -> Result<Chunk, str> {
@@ -272,7 +278,7 @@ pub fn Egress.h2_chunk(e: Egress, h: H2Handle) -> Option<Vec<u8>> needs { std.sy
 /// Returns None only when the server negotiated HTTP/1.1. GOAWAY retries are limited to
 /// streams the peer explicitly says it did not process, before any response is exposed.
 pub fn Egress.h2_open(e: Egress, req: http.ClientRequest, certificate: str, named: bool, upload: Option<Pipe>, length: Option<u64>, body: [u8], mut replay: Replay) -> Option<H2Response>
-    needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { FetchFailed } {
+    needs { keyless.Tls, std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { FetchFailed } {
     let url = (try http.parse_url(req.url)).ok() ?? fail FetchFailed { why: "the URL is invalid" }
     if !(url.scheme is .Https) { return .None }
     let fields = h2_fields(req, if upload.is_some() { length } else if body.is_empty() { .None } else { .Some(body.len()) })?
@@ -313,7 +319,7 @@ pub fn Egress.h2_open(e: Egress, req: http.ClientRequest, certificate: str, name
 }
 
 priv fn Egress.h2_exchange(e: Egress, h: H2Handle, upload: Option<Pipe>, length: Option<u64>, body: [u8], mut replay: Replay) -> Option<H2Response>
-    needs { std.sys.Net, std.sys.Clock } fails { FetchFailed } {
+    needs { keyless.Tls, std.sys.Net, std.sys.Clock } fails { FetchFailed } {
     let at: u64 = 0
     let ended = upload.is_none() && body.is_empty()
     let until = now_ms() + 60_000

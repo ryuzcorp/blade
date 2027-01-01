@@ -40,7 +40,7 @@ priv fn Reactor.room_for(r: Reactor, id: str) -> bool {
     count < PG_PER_ID && total < PG_IDLE_MAX
 }
 
-pub fn Reactor.pg_finish(mut r: Reactor, e: Egress, idx: u64) needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } {
+pub fn Reactor.pg_finish(mut r: Reactor, e: Egress, idx: u64) needs { keyless.Tls, std.os.Libc, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } {
     let c = r.conns[idx]
     if !c.rx_cancelled && !c.rx_ended { e.send("{\"t\":\"end\",\"sid\":${c.rx_sid}}", []) }
     if !c.tx_ended { e.send("{\"t\":\"cancel\",\"sid\":${c.tx_sid}}", []) }
@@ -62,7 +62,7 @@ pub fn Reactor.pg_finish(mut r: Reactor, e: Egress, idx: u64) needs { std.sys.Cl
     r.drive(e, idx)
 }
 
-pub fn Reactor.pg_send(mut r: Reactor, e: Egress, idx: u64, bytes: [u8]) needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } {
+pub fn Reactor.pg_send(mut r: Reactor, e: Egress, idx: u64, bytes: [u8]) needs { keyless.Tls, std.os.Libc, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } {
     let .Some(p) = std.mem.replace(mut r.conns[idx].pg, .None) else { return }
     if p.front != .Live { r.send_tx_credit(e, idx, bytes.len) }
     if !p.client(bytes, mut r.conns[idx].tx_buf, mut r.conns[idx].rx_pending) { return r.fail_conn(e, idx, PG_ERROR) }

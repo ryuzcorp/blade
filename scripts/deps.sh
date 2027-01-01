@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-commit=427981f4d5a53da52eaa1f70b75170bd23c2de46 # v0.0.25
+commit=c28f09053cb2fdabfd3bd6ee6aa8222ad3614309 # v0.0.30
 
 pin="$commit $(cat scripts/deps.sh patches/* | sha256sum)"
 

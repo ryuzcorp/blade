@@ -9,7 +9,7 @@ A Worker can be written in [Blood](https://blood-lang.org) alone, as Cloudflare 
 module that runs on BLADE and on Cloudflare. Routes, requests and responses are those of
 [bxum](https://github.com/ryuzcorp/bxum); bindings and Durable Objects come from the package `worker`.
 
-You need Blood 0.0.25, and `wasm-ld` from LLVM 23 (package `lld`).
+You need Blood 0.0.30, and `wasm-ld` from LLVM 23 (package `lld`).
 
 ## A first app
 

@@ -1,6 +1,6 @@
 Workspace {
     members: ["pkg/*", "examples/blood", "vendor/bsqlite", "vendor/tls", "vendor/tls/io", "vendor/http", "vendor/http/tls"]
-    toolchain: "0.0.25"
+    toolchain: "0.0.30"
     // The root certificates of the system.
-    grants: [Grant { via: ["crypto", "tls"], caps: [.Fs] }]
+    grants: [Grant { via: ["crypto", "tls"], source: .Blood, caps: [.Fs] }]
 }

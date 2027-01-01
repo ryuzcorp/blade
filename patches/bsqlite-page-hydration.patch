@@ -1,11 +1,8 @@
-A writer opened on a partial copy must never see a hole as a page of zeros. The caller
-registers the main file before opening it, and supplies missing pages through `PageProvider`.
-The hook is at the pager's file boundary so it covers the catalog too. Closing such a writer
-leaves the log alone, as if another connection still had it open.
-
+diff --git a/bsqlite/storage/pager.blood b/bsqlite/storage/pager.blood
+index 91decac..b16f11c 100644
 --- a/bsqlite/storage/pager.blood
 +++ b/bsqlite/storage/pager.blood
-@@ -1161,3 +1161,86 @@ priv fn clamp_busy_timeout(ms: i64) -> i64 {
+@@ -1181,3 +1181,86 @@ priv fn clamp_busy_timeout(ms: i64) -> i64 {
      if ms > 2_147_483_647 { return 2_147_483_647 }
      ms
  }

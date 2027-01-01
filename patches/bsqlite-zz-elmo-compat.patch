@@ -1,6 +1,8 @@
+diff --git a/bsqlite/orm_schema_tests.blood b/bsqlite/orm_schema_tests.blood
+index d471169..f201d8c 100644
 --- a/bsqlite/orm_schema_tests.blood
 +++ b/bsqlite/orm_schema_tests.blood
-@@ -676,3 +676,35 @@
+@@ -627,3 +627,35 @@ test "seq_advance_cached preserves negative sqlite_sequence rows without clampin
          assert out == "-3\n-3\n"
      }
  }
@@ -36,9 +38,11 @@
 +        assert ss_t_run(dir, "CREATE TABLE rn_expr(id INTEGER PRIMARY KEY, email TEXT); CREATE UNIQUE INDEX ix_rn_expr ON rn_expr(lower(email)); ALTER TABLE rn_expr RENAME COLUMN email TO email_addr; INSERT INTO rn_expr VALUES(1,'Bob@Ex.com'); INSERT OR IGNORE INTO rn_expr VALUES(2,'bob@ex.com'); SELECT count(*) FROM rn_expr; PRAGMA integrity_check")? == "1\nok\n"
 +    }
 +}
+diff --git a/bsqlite/query.blood b/bsqlite/query.blood
+index 4d905ea..6cb7679 100644
 --- a/bsqlite/query.blood
 +++ b/bsqlite/query.blood
-@@ -422,7 +422,7 @@
+@@ -442,7 +442,7 @@ priv fn dispatch_bound(
      if q.limit == .Some(0) { return Outcome { rows: 0, plan: Plan.LimitZero, peak_rows: 0 } }
      if env.describe_only { return ss_none() }
      let empty_ids: Vec<u64> = []
@@ -47,9 +51,11 @@
          empty_ids.reserve(ids.len)
          for id in ids {
              let er: Relation = relation()
+diff --git a/bsqlite/query/join/scan.blood b/bsqlite/query/join/scan.blood
+index 30122c5..9bce119 100644
 --- a/bsqlite/query/join/scan.blood
 +++ b/bsqlite/query/join/scan.blood
-@@ -527,7 +527,7 @@
+@@ -528,7 +528,7 @@ priv fn join_next_step(mut p: Pager, mut q: Query, t: TableRef, schema: Schema,
                          }
                          acc.tmp.clear()
                          let tvf_budget: u64 = join_probe_cap(env.retained, acc, 0)
@@ -58,10 +64,12 @@
                          acc.tvf_retained += r.retained
                          move r
                      }
+diff --git a/bsqlite/query/relation.blood b/bsqlite/query/relation.blood
+index 34a1d93..9e9122e 100644
 --- a/bsqlite/query/relation.blood
 +++ b/bsqlite/query/relation.blood
-@@ -360,6 +360,47 @@
-     child_query(mut env, sub.sql, sub.base)?
+@@ -426,6 +426,47 @@ priv fn sub_is_single_row(sub: Subquery) -> bool {
+         (sub.row_op != 0 && (sub.row_pair == 2 || (sub.row_pair == 0 && sub.row_count >= 2)))
  }
  
 +priv fn child_outer_may_shadow_parent(parent: Query, child: Query, mut env: Scope, depth: u64) -> bool {
@@ -108,7 +116,7 @@
  /// Uncorrelated SELECTs are independently bound. An unresolved outer name
  /// cannot silently attach to an unrelated local column.
  priv fn outer_shadowed_by_parent(mut p: Pager, q: Query, probe: ExprId, s: Schema, mut env: Scope, depth: u64) -> bool needs { std.sys.Fs } {
-@@ -878,7 +919,7 @@
+@@ -978,7 +1019,7 @@ priv fn prepare_nested_mode(mut p: Pager, mut q: Query, s: Schema, mut env: Scop
              .Ok(sub_out) => {
                  if sub_out.used_outer {
                      if sub_out.used_non_trig_outer &&
@@ -117,7 +125,7 @@
                          restore_spec_pending(mut env, spec_pending.view_of())
                          if allow_per_row {
                              defer_nested_sub(mut env, mut q, i, target, pre_snap, false)?
-@@ -954,7 +995,7 @@
+@@ -1058,7 +1099,7 @@ priv fn prepare_nested_mode(mut p: Pager, mut q: Query, s: Schema, mut env: Scop
                      env.tracking = saved_track
                      let retry_shadowed: bool = try_per_row_desc && match dres {
                          .Ok((sub_out, _, _)) => sub_out.used_outer && sub_out.used_non_trig_outer &&
@@ -126,7 +134,7 @@
                          _ => false,
                      }
                      // Account for the describe retry's statement delta before restoring err_stmts (or deferring).
-@@ -985,7 +1026,7 @@
+@@ -1096,7 +1137,7 @@ priv fn prepare_nested_mode(mut p: Pager, mut q: Query, s: Schema, mut env: Scop
                  if !env.trust_rejected && can_defer_err && !saved_desc && is_deferrable_sub_err(err) && rel.cols.len() > 0 {
                      if defer_used_outer {
                          if defer_min_nt != std.u32.MAX &&
@@ -135,7 +143,7 @@
                              fail Error.Unsupported
                          }
                          record_sub_outer(mut q, i, defer_min_nt, defer_min_d)
-@@ -1085,7 +1126,7 @@
+@@ -1196,7 +1237,7 @@ priv fn table_description(table: Table, rowid: bool) -> Relation {
  
  priv fn source_data(mut p: Pager, s: Schema, mut env: Scope, src: Source, src_idx: u64, depth: u64, items: [PushItem]) -> (u64, bool) needs { std.sys.Fs } fails { Error } {
      if !(src.tvf_kind is .None) {
@@ -144,7 +152,7 @@
      }
      let saved_nvm: bool = env.no_values_merge
      defer { env.no_values_merge = saved_nvm }
-@@ -1277,7 +1318,7 @@
+@@ -1400,7 +1441,7 @@ priv fn tvf_hidden_needs(q: Query, bindings: [CteBinding]) -> (bool, bool) {
  /// unmatched rows even for an empty prefix. Other inputs open lazily.
  /// Returns `false` when Pass 1 or Pass 2 statement-constant guards prove the query emits no
  /// joined rows (leaving shared source tables untouched; the caller substitutes empty scratch tables).
@@ -153,7 +161,7 @@
      if q.arms.len() > 0 || q.sources.len() == 0 { return true }
      let has_any_tvf: bool = for src in q.sources { if !(src.tvf_kind is .None) { break true } } else { false }
      if !has_any_tvf { return true }
-@@ -1329,7 +1370,7 @@
+@@ -1452,7 +1493,7 @@ priv fn eval_eager_tvfs(mut q: Query, t: TableRef, mut env: Scope, ids: [u64]) -
              avals.push(owned_of(v, buf))
          }
          let budget: u64 = if env.retained >= MAX_RETAINED { 0u64 } else { MAX_RETAINED - env.retained }
@@ -162,7 +170,7 @@
          charge(mut env.retained, r.retained)?
          env.tables[ids[i]] = move r
      }
-@@ -1346,7 +1387,7 @@
+@@ -1469,7 +1510,7 @@ priv fn prepare_sources(mut p: Pager, mut q: Query, s: Schema, mut env: Scope, d
              q.sources[i].tvf_need_root = need_r
              q.sources[i].tvf_lateral = false
              q.sources[i].is_main_table = false
@@ -171,29 +179,11 @@
          } else {
              let items = collect_source_pushdown(q, s, mut env, i, depth)
              let (sid, is_main) = source_data(mut p, s, mut env, q.sources[i], i, depth, items.view_of())?
---- a/bsqlite/query/subquery/bind.blood
-+++ b/bsqlite/query/subquery/bind.blood
-@@ -374,7 +374,7 @@
-             let rid_alias: Option<u32> = .None
-             let from_main: bool = false
-             if !(psrc.tvf_kind is .None) {
--                let trel = j_tvf_describe_rel()
-+                let trel = tvf_describe_rel(psrc.tvf_kind)
-                 for c in move trel.cols {
-                     if c.visibility is .Rowid { without_rid = false } else { scols.push(move c) }
-                 }
-@@ -487,7 +487,7 @@
-     for si in 0..q.sources.len() {
-         let psrc = q.sources[si]
-         if !(psrc.tvf_kind is .None) {
--            if j_tvf_has_col(name) { return true }
-+            if tvf_has_col(psrc.tvf_kind, name) { return true }
-             continue
-         }
-         let need_desc: bool = psrc.sql.len > 0 || (!psrc.in_main && lookup_cte(env, psrc.name) is .Some) || s.table_index(psrc.name) is .None
+diff --git a/bsqlite/query/subquery/row_set.blood b/bsqlite/query/subquery/row_set.blood
+index c8491e9..3768a8e 100644
 --- a/bsqlite/query/subquery/row_set.blood
 +++ b/bsqlite/query/subquery/row_set.blood
-@@ -69,7 +69,7 @@
+@@ -69,7 +69,7 @@ priv fn child_has_bad_ref(parent: Query, child: Query, s: Schema, env: Scope) ->
              if i >= child.projected && !node.no_alias && !node.in_main && find_select_alias(child.cols.view_of(), name) is .Some { continue }
              if parent_has_column(parent, name, s, env) || env_outer_has_unqual(env, name) { continue }
              let in_parent_tvf: bool = for ps in parent.sources {
@@ -202,9 +192,11 @@
              } else { false }
              if in_parent_tvf { continue }
              if !node.in_main && (node.hint & EXPR_HINT_QUOTED) == 0 && is_truth_name(name) { continue }
+diff --git a/bsqlite/schema.blood b/bsqlite/schema.blood
+index b18c1ef..86b8023 100644
 --- a/bsqlite/schema.blood
 +++ b/bsqlite/schema.blood
-@@ -577,6 +577,7 @@
+@@ -712,6 +712,7 @@ pub struct IndexKey {
      pub column: u32,
      pub coll: Collation,
      pub desc: bool,
@@ -212,7 +204,7 @@
  }
  
  priv struct IndexLayout {
-@@ -616,7 +617,7 @@
+@@ -751,7 +752,7 @@ priv fn index_key(t: Table, b: [u8], seg: (u64, u64), descending: bool) -> Optio
  // The same rule governs primary deduplication, suffix storage and lookup.
  priv fn key_slot(keys: [IndexKey], key: IndexKey) -> Option<u64> {
      for j in 0..keys.len() {
@@ -221,7 +213,7 @@
      }
      .None
  }
-@@ -636,7 +637,7 @@
+@@ -771,7 +772,7 @@ priv fn clustered_keys(primary: [IndexKey], ix: DbIndex) -> Vec<IndexKey> {
          // built as part of CREATE TABLE instead uses ASC suffixes
          // (SQLite ticket bba7b69f9849b5bf).
          if key_slot(ix.layout.keys, pk) is .None {
@@ -230,9 +222,11 @@
          }
      }
      keys
+diff --git a/bsqlite/schema/alter_rows.blood b/bsqlite/schema/alter_rows.blood
+index b1d2c6b..ab57033 100644
 --- a/bsqlite/schema/alter_rows.blood
 +++ b/bsqlite/schema/alter_rows.blood
-@@ -83,7 +83,11 @@
+@@ -83,7 +83,11 @@ priv fn same_layout(before: Catalog, after: Catalog, table: TableId, mapping: [C
              let x = a.order[j]
              let y = b.order[j]
              if x.field != y.field || x.direction != y.direction || x.coll != y.coll { fail Error.Sql { at: 0 } }
@@ -245,9 +239,11 @@
              if a.slots[x.field] != field { fail Error.Sql { at: 0 } }
          }
      }
+diff --git a/bsqlite/schema/ddl.blood b/bsqlite/schema/ddl.blood
+index 2894e92..3d16251 100644
 --- a/bsqlite/schema/ddl.blood
 +++ b/bsqlite/schema/ddl.blood
-@@ -1019,17 +1019,34 @@
+@@ -1043,17 +1043,34 @@ priv fn write_index(sql: str, table: Table) -> DbIndex fails { Error } {
      for item in items {
          let kd: Ddl = Ddl { b, at: item.0 }
          let t: Token = kd.peek()
@@ -292,7 +288,7 @@
          if kd.is_word("COLLATE") {
              kd.take()
              let n: Token = kd.take_name()?
-@@ -1046,7 +1063,7 @@
+@@ -1070,7 +1087,7 @@ priv fn write_index(sql: str, table: Table) -> DbIndex fails { Error } {
          }
          let rest: Token = kd.peek()
          if rest.kind != TK_END && rest.off < item.1 { fail Error.Unsupported }
@@ -301,9 +297,11 @@
      }
      let rest_end: u64 = close + 1
      let after: Ddl = Ddl { b, at: rest_end }
+diff --git a/bsqlite/schema/ddl_tests.blood b/bsqlite/schema/ddl_tests.blood
+index 88a82e1..42f4c5e 100644
 --- a/bsqlite/schema/ddl_tests.blood
 +++ b/bsqlite/schema/ddl_tests.blood
-@@ -177,7 +177,8 @@
+@@ -177,7 +177,8 @@ test "write_index accepts partial indexes and refuses expression indexes" {
      assert partial.predicate == "a > 0"
      assert partial.sql == "CREATE INDEX i ON t(a) WHERE a > 0"
      assert dt_index_unsupported(d.table, "CREATE INDEX i ON t(a + 1)")
@@ -313,9 +311,11 @@
      assert dt_index_unsupported(d.table, "CREATE INDEX i ON t(a COLLATE FOO)")
  }
  
+diff --git a/bsqlite/schema/introspect.blood b/bsqlite/schema/introspect.blood
+index fc4c613..f56ec66 100644
 --- a/bsqlite/schema/introspect.blood
 +++ b/bsqlite/schema/introspect.blood
-@@ -121,7 +121,7 @@
+@@ -109,7 +109,7 @@ priv fn table_hidden(c: ColSpec) -> i64 {
      0
  }
  
@@ -324,7 +324,7 @@
      if count == 0 { return [] }
      let q: Query = try { parse_select(view.sql)? } catch {
          Error.Io => return [],
-@@ -146,8 +146,8 @@
+@@ -135,8 +135,8 @@ priv fn view_type_overrides(cat: Catalog, view: CommonTable, count: u64) -> Vec<
      if q.arms.len() != 0 || q.sources.len() != 1 { return [] }
      let src = q.sources[0]
      if src.sql.len != 0 || !(src.tvf_kind is .None) { return [] }
@@ -335,7 +335,7 @@
      let out: Vec<str> = Vec.with_capacity(count)
      for col in q.cols {
          if out.len() >= count { break }
-@@ -169,7 +169,7 @@
+@@ -158,7 +158,7 @@ priv fn view_type_overrides(cat: Catalog, view: CommonTable, count: u64) -> Vec<
                      .None => true,
                  }
                  if qok {
@@ -344,7 +344,7 @@
                          decl = tcols[ci].decl.clone()
                      }
                  }
-@@ -180,11 +180,15 @@
+@@ -169,11 +169,15 @@ priv fn view_type_overrides(cat: Catalog, view: CommonTable, count: u64) -> Vec<
      out
  }
  
@@ -363,7 +363,7 @@
      for i in 0..cols.len() {
          let c = cols[i]
          let decl: str = if i < overrides.len() { overrides[i] } else { "" }
-@@ -196,10 +200,10 @@
+@@ -185,10 +189,10 @@ priv fn intro_view_info(mut p: Pager, cat: Catalog, view: CommonTable, xinfo: bo
      }
  }
  
@@ -378,7 +378,7 @@
          let cid = 0u64
          for i in 0..t.cols.len() {
              let c = t.cols[i]
-@@ -227,8 +231,8 @@
+@@ -216,8 +220,8 @@ priv fn intro_table_info(mut p: Pager, cat: Catalog, name: str, xinfo: bool, mut
          }
          return
      }
@@ -389,7 +389,7 @@
          let cid = 0u64
          for cname in ft.cols {
              let vals: Vec<OwnedVal> = [.Int(cid.to_i64()), ss_text(cname), ss_text(""), .Int(0), .Null, .Int(0)]
-@@ -242,8 +246,96 @@
+@@ -231,8 +235,96 @@ priv fn intro_table_info(mut p: Pager, cat: Catalog, name: str, xinfo: bool, mut
          }
          return
      }
@@ -488,88 +488,11 @@
  }
  
  @derive(Copy)
---- a/bsqlite/schema/rename.blood
-+++ b/bsqlite/schema/rename.blood
-@@ -4,6 +4,18 @@
-     let end = find_close_paren(sql, open)
-     if end >= sql.len { fail Error.Corrupt }
-     for seg in split_items(sql, open + 1, end) {
-+        let t0: Token = lex_at(sql, seg.0)
-+        if tok_is(sql, t0, "LOWER") && tok_punct(sql, lex_at(sql, tok_after(t0)), '(') {
-+            let open_t: Token = lex_at(sql, tok_after(t0))
-+            let col_t: Token = lex_at(sql, tok_after(open_t))
-+            let close_t: Token = lex_at(sql, tok_after(col_t))
-+            if index_column_token(sql, col_t) && tok_punct(sql, close_t, ')') && tok_after(close_t) <= seg.1 {
-+                let .Some(ci) = t.col_index(span_text(sql, col_t)) else { fail Error.Corrupt }
-+                let part: RefPart = .Column(ColumnId { raw: ci.to_u32() })
-+                refs.push(BoundUse { table, part, span: token_span(col_t, 0)? })
-+                continue
-+            }
-+        }
-         let key = plain_key(sql, seg, false)?
-         let .Some(ci) = t.col_index(span_text(sql, key.field)) else { fail Error.Corrupt }
-         let part: RefPart = .Column(ColumnId { raw: ci.to_u32() })
-@@ -101,9 +113,25 @@
-     refs
- }
- 
-+priv fn trigger_mentions_name(sql: str, name: str) -> bool {
-+    let at: u64 = 0
-+    while at < sql.len {
-+        let tok: Token = lex_at(sql, at)
-+        if tok.kind == TK_END { return false }
-+        if tok.kind == TK_BAD { return true }
-+        if (tok.kind == TK_IDENT || tok.kind == TK_QUOTED) && name_eq(span_text(sql, tok), name) {
-+            return true
-+        }
-+        let next: u64 = tok_after(tok)
-+        if next <= at { return true }
-+        at = next
-+    }
-+    false
-+}
-+
- /// Write definitions have already passed admission; the additional spans
- /// are only needed by a dependency edit. View uses were bound by describe.
--priv fn resolve_objects(cat: Catalog, rows: [SchemaLine]) -> SqlObjects fails { Error } {
-+priv fn resolve_objects(cat: Catalog, rows: [SchemaLine], target_table: str, target_col: Option<str>) -> SqlObjects fails { Error } {
-     let .Some(input) = cat.objects else { fail Error.Corrupt }
-     if input.order.len() != rows.len { fail Error.Corrupt }
-     if input.state is .Deferred && cat.schema.views.len() > 0 { fail Error.Usage }
-@@ -116,8 +144,15 @@
-             .Table(table) => table_uses(cat.schema, table)?,
-             .Index(index) => index_uses(cat.schema, cat.schema.indexes[index.raw])?,
-             // Trigger bodies need a pager-backed bind pass to track token spans;
--            // fail closed instead of emitting a delta with stale trigger SQL.
--            .Trigger => fail Error.Unsupported,
-+            // allow unrelated triggers to survive, fail closed if a trigger is
-+            // attached to the target table or mentions the renamed object/column.
-+            .Trigger => {
-+                if name_eq(rows[i].owner, target_table) { fail Error.Unsupported }
-+                let .Some(tsql) = rows[i].sql else { fail Error.Unsupported }
-+                if trigger_mentions_name(tsql, target_table) { fail Error.Unsupported }
-+                if target_col is .Some(cn) && trigger_mentions_name(tsql, cn) { fail Error.Unsupported }
-+                continue
-+            }
-             .View | .Virtual => continue,
-         }
-         bind_uses(mut objects, ids.view_of(), entry.id, refs.view_of())?
-@@ -202,7 +237,11 @@
-             fail Error.Sql { at: 0 }
-         }
-     } else if shadows_rowid(t, name) { fail Error.Sql { at: 0 } }
--    let objects = resolve_objects(cat, rows)?
-+    let target_col: Option<str> = match part {
-+        .Column(ci) => .Some(t.cols[ci.raw].name.clone()),
-+        .Object => .None,
-+    }
-+    let objects = resolve_objects(cat, rows, t.name, target_col)?
-     let ids = table_ids(objects)?
-     let target = ids[table.raw]
-     let rule = AlterRule { table, dependencies: true, renamed: true, rejected: objects.state is .InvalidView }
+diff --git a/bsqlite/session.blood b/bsqlite/session.blood
+index c9a2d5f..d03eea2 100644
 --- a/bsqlite/session.blood
 +++ b/bsqlite/session.blood
-@@ -49,7 +49,7 @@
+@@ -49,7 +49,7 @@ priv enum IndexSet { All, Selected([TreeId]) }
  /// compiled set of secondaries an UPDATE can touch (empty for DELETE).
  priv struct Mutation {
      priv target: ChangeTarget, priv policy: Option<ConflictPolicy>, priv alias: Option<str> = .None, priv targets: Vec<Target>,
@@ -578,7 +501,7 @@
      priv deferred: bool = false,
      priv validated: bool = false,
      priv correlated: Vec<bool> = [],
-@@ -233,6 +233,98 @@
+@@ -241,6 +241,98 @@ priv fn is_dml(b: [u8], t: Token) -> bool {
      tok_is(b, t, "INSERT") || tok_is(b, t, "REPLACE") || tok_is(b, t, "UPDATE") || tok_is(b, t, "DELETE")
  }
  
@@ -676,8 +599,8 @@
 +
  /// Preserve statement-relative coordinates in cached compilers. The scanner
  /// never tokenizes a whole streamed VALUES list just to split its tail.
- @derive(Copy)
-@@ -424,7 +516,7 @@
+ priv struct SqlExtent {
+@@ -505,7 +597,7 @@ priv fn dependent_indexes(cat: Catalog, ti: u64, targets: [Target]) -> Vec<TreeI
              match slot {
                  .Rowid => if rowid_changed { hit = true },
                  .NullAlias => if rowid_changed { hit = true },
@@ -686,7 +609,7 @@
              }
          }
          if !hit && spec.partial is .Some(pq) {
-@@ -466,6 +558,124 @@
+@@ -588,6 +680,124 @@ priv fn assignments(
      }
  }
  
@@ -811,7 +734,7 @@
  priv fn compile_change(sql: [u8], cat: Catalog, update: bool, slots: Option<SlotSource>, views: [ViewSource]) -> Program fails { Error } {
      let p = Parser { b: sql, toks: tokenize(sql)?, params: [], pos: 0, slots }
      if update { p.expect("UPDATE")? } else {
-@@ -482,6 +692,11 @@
+@@ -604,6 +814,11 @@ priv fn compile_change(sql: [u8], cat: Catalog, update: bool, slots: Option<Slot
          .Some(p.ident()?)
      } else { .None }
      let table = target_meta(cat, views, dest)?
@@ -823,41 +746,40 @@
      let q: Query = empty_query()
      let targets: Vec<Target> = []
      let mentioned: Vec<str> = []
+diff --git a/bsqlite/session/schema_exec.blood b/bsqlite/session/schema_exec.blood
+index d97ea31..b2d296c 100644
 --- a/bsqlite/session/schema_exec.blood
 +++ b/bsqlite/session/schema_exec.blood
-@@ -6,15 +6,16 @@
+@@ -4,6 +4,14 @@ namespace bsqlite;
+ priv fn schema_edit(cat: Catalog, layout: Epoch, sql: str, trust: SchemaTrust) -> SchemaEdit fails { Error } {
+     let p = Parser { b: sql, toks: tokenize(sql)?, params: [], pos: 0 }
      if p.word("ALTER") {
-         let ad = Ddl { b: sql, at: 0 }
-         let _ = ad.accept("ALTER")
--        let is_add_col = false
-+        let allow_triggers = false
-         if ad.accept("TABLE") {
-             if (try object_name(mut ad)) is .Ok(tt) {
-                 let tn = span_text(sql, tt)
-                 if cat.schema.fts_index(tn) is .Some || fts_is_shadow(cat.schema, tn) { fail Error.Unsupported }
-             }
--            if ad.accept("ADD") && !ad.is_word("CHECK") && !ad.is_word("CONSTRAINT") { is_add_col = true }
-+            if ad.accept("ADD") && !ad.is_word("CHECK") && !ad.is_word("CONSTRAINT") { allow_triggers = true }
-+            else if ad.is_word("RENAME") { allow_triggers = true }
-         }
--        if !is_add_col && cat.objects is .Some(o) && o.triggers.len() != 0 { fail Error.Unsupported }
-+        if !allow_triggers && cat.objects is .Some(o) && o.triggers.len() != 0 { fail Error.Unsupported }
++        let ad = Ddl { b: sql, at: 0 }
++        let _ = ad.accept("ALTER")
++        if ad.accept("TABLE") {
++            if (try object_name(mut ad)) is .Ok(tt) {
++                let tn = span_text(sql, tt)
++                if cat.schema.fts_index(tn) is .Some || fts_is_shadow(cat.schema, tn) { fail Error.Unsupported }
++            }
++        }
          let lines = catalog_lines(cat)?
          let delta = plan_alter(cat, lines.view_of(), sql)?
-         delta.stamp = layout
-@@ -796,6 +797,9 @@
- /// the INSERT compiler so it need not lex the entire VALUES list again.
- priv fn ss_execute(mut s: Session, sql: str, header: bool, mut out: Output, scanned: Option<InsertTail>) -> Outcome needs { std.sys.Fs } fails { Error } {
+         if cat.objects is .Some(o) && o.triggers.len() != 0 {
+@@ -843,6 +851,9 @@ priv fn ss_execute(
+     scanned: Option<InsertTail>, maps: [ShmMap],
+ ) -> Outcome needs { std.sys.Fs } fails { Error } {
      watch_lease(s.pager)?
 +    if rewrite_leading_with_insert(sql) is .Some(rewritten) {
-+        return ss_execute(mut s, rewritten, header, mut out, .None)?
++        return ss_execute(mut s, rewritten, header, mut out, .None, maps)?
 +    }
      let b: [u8] = sql
      let t = lex_at(b, 0)
      if t.kind == TK_END { return ss_state(s.pager) }
+diff --git a/bsqlite/session/statement.blood b/bsqlite/session/statement.blood
+index 954567f..ee29474 100644
 --- a/bsqlite/session/statement.blood
 +++ b/bsqlite/session/statement.blood
-@@ -593,6 +593,9 @@
+@@ -602,6 +602,9 @@ priv fn prepare_sql_checked(mut s: Session, text: str, form: ReadForm) -> Prepar
      let saved_real_clock = s.pager.real_clock
      s.pager.real_clock = false
      defer { s.pager.real_clock = saved_real_clock }
@@ -867,9 +789,11 @@
      let first = lex_at(text, 0)
      if s.pager.fast_paths && form is .Compact && tok_is(text, first, "SELECT") {
          let syn = PointSyntax {}
+diff --git a/bsqlite/session/writer.blood b/bsqlite/session/writer.blood
+index 886729e..6fec7c7 100644
 --- a/bsqlite/session/writer.blood
 +++ b/bsqlite/session/writer.blood
-@@ -815,7 +815,7 @@
+@@ -884,7 +884,7 @@ priv fn ss_row_values(spec: TreeSpec, t: Table, defaults: [OwnedVal], payload: [
              .NullAlias => {
                  if t.rowid_alias is .Some(a) { out[a] = .Int(rowid) }
              }
@@ -878,9 +802,11 @@
          }
      }
  }
+diff --git a/bsqlite/sql.blood b/bsqlite/sql.blood
+index 0b99d15..674d54b 100644
 --- a/bsqlite/sql.blood
 +++ b/bsqlite/sql.blood
-@@ -206,7 +206,7 @@
+@@ -259,7 +259,7 @@ priv enum JoinKind { First, Inner, Left, Right, Full }
  priv enum NullPlacement { Native, First, Last }
  
  @derive(Copy, Eq)
@@ -889,9 +815,11 @@
  
  priv enum IndexHint { Auto, Table, Force(str) }
  
+diff --git a/bsqlite/sql/clauses.blood b/bsqlite/sql/clauses.blood
+index 268ead4..0b4422e 100644
 --- a/bsqlite/sql/clauses.blood
 +++ b/bsqlite/sql/clauses.blood
-@@ -664,6 +664,8 @@
+@@ -679,6 +679,8 @@ priv fn parse_sources(mut p: Parser, mut q: Query) fails { Error } {
                  if in_main { fail Error.Unsupported }
                  if name_eq(name, "json_each") { tvf_kind = .JsonEach }
                  else if name_eq(name, "json_tree") { tvf_kind = .JsonTree }
@@ -900,7 +828,7 @@
                  else { fail Error.Unsupported }
                  let open_at = p.peek().off
                  p.pos += 1
-@@ -675,7 +677,8 @@
+@@ -690,7 +692,8 @@ priv fn parse_sources(mut p: Parser, mut q: Query) fails { Error } {
                      }
                  }
                  p.expect_punct(')')?
@@ -910,9 +838,11 @@
              } else if p.syntax == .Track {
                  let src = q.sources.len().to_u32()
                  remember_token(mut q, p, .Source(src), p.toks[p.pos - 1])?
+diff --git a/bsqlite/storage/admit.blood b/bsqlite/storage/admit.blood
+index 88805e5..51e597b 100644
 --- a/bsqlite/storage/admit.blood
 +++ b/bsqlite/storage/admit.blood
-@@ -3,7 +3,7 @@
+@@ -3,7 +3,7 @@ namespace bsqlite;
  @derive(Copy, Eq)
  priv enum TreeKind { Schema, Rowids(TableId), Clustered(TableId), Secondary(IndexId) }
  @derive(Copy, Eq)
@@ -921,7 +851,7 @@
  @derive(Copy, Eq)
  priv enum Direction { Asc, Desc }
  @derive(Copy)
-@@ -930,7 +930,7 @@
+@@ -937,7 +937,7 @@ priv fn primary_class_columns(spec: TreeSpec, t: Table, rules: Rules, mut out: V
                  }
              }
              .NullAlias => (),
@@ -930,7 +860,7 @@
          }
      }
  }
-@@ -964,7 +964,7 @@
+@@ -972,7 +972,7 @@ priv fn primary_sink(spec: TreeSpec, t: Table, rules: Rules) -> AdmitSink fails
                  sink.alias = .Some(i)
                  if strict { sink.strict.push(.Any) }
              }
@@ -939,7 +869,7 @@
          }
      }
      if spec.kind is .Rowids && !strict && spec.slots.len() <= 16 {
-@@ -1480,6 +1480,7 @@
+@@ -1086,6 +1086,7 @@ priv fn check_writer_rules(cat: Catalog, ti: u64) fails { Error } {
      }
      for slot in cat.trees[rules.primary.raw].slots {
          if slot is .Column(col) && col.raw.to_u64() >= cols { fail Error.Usage }
@@ -947,7 +877,7 @@
      }
  }
  
-@@ -1655,7 +1656,11 @@
+@@ -1136,7 +1137,11 @@ priv fn secondary_spec(t: Table, keys: [IndexKey], unique: UniquePrefix, iid: In
      let order: Vec<SortTerm> = []
      for k in keys {
          order.push(sort_term(k, slots.len()))
@@ -960,9 +890,11 @@
      }
      if !t.without_rowid && keys.len != 0 {
          order.push(SortTerm { field: slots.len().to_u32(), coll: .Binary, direction: .Asc })
+diff --git a/bsqlite/tree.blood b/bsqlite/tree.blood
+index 8b16cea..399c247 100644
 --- a/bsqlite/tree.blood
 +++ b/bsqlite/tree.blood
-@@ -261,14 +261,53 @@
+@@ -249,14 +249,53 @@ priv fn tr_put_body_as(v: OwnedVal, code: u64, mut out: std.bytes.Bytes) {
  priv fn tr_field(vals: [OwnedVal], slots: [Field], i: u64) -> Field fails { Error } {
      if slots.len == 0 { return .Column(ColumnId { raw: i.to_u32() }) }
      let f = slots[i]
@@ -1017,7 +949,7 @@
          .NullAlias => 0
          .Rowid => serial_int(id)
      }
-@@ -295,6 +334,7 @@
+@@ -282,6 +321,7 @@ priv fn tr_emit_record(vals: [OwnedVal], id: i64, slots: [Field], codes: [u64],
          else {
              match slots[i] {
                  .Column(c) => tr_put_body_as(vals[c.raw], codes[i], mut out)
@@ -1025,9 +957,11 @@
                  .NullAlias => ()
                  .Rowid => tr_put_int(mut out, id, tr_int_width(codes[i]))
              }
+diff --git a/bsqlite/write/fast_dml/insert_stage.blood b/bsqlite/write/fast_dml/insert_stage.blood
+index 5bd7c51..490b439 100644
 --- a/bsqlite/write/fast_dml/insert_stage.blood
 +++ b/bsqlite/write/fast_dml/insert_stage.blood
-@@ -871,6 +871,7 @@
+@@ -825,6 +825,7 @@ priv fn fd_slots_fit(slots: [Field], ncols: u64, codes: [u64], rowid_code: u64,
                  .Column(col) => if col.raw.to_u64() < ncols { codes[col.raw] } else { return false },
                  .NullAlias => 0,
                  .Rowid => rowid_code,
@@ -1035,33 +969,43 @@
              }
          }
          let w = if c < 0x80u64 && c != 10u64 && c != 11u64 {
-@@ -979,6 +980,7 @@
+@@ -923,6 +924,7 @@ priv fn fd_slot_code(slots: [Field], codes: [u64], rowid_code: u64, i: u64) -> u
+         .Column(col) => codes[col.raw],
+         .NullAlias => 0,
+         .Rowid => rowid_code,
++        .Lower(_) => 0,
+     }
+ }
+ 
+@@ -961,6 +963,7 @@ priv fn fd_encode_slots(slots: [Field], ncols: u64, args: [FastArg], codes: [u64
                  .Column(col) => if col.raw.to_u64() < ncols { codes[col.raw] } else { return false },
                  .NullAlias => 0,
                  .Rowid => rowid_code,
 +                .Lower(_) => return false,
              }
          }
-         out_codes[i] = c
-@@ -1014,6 +1016,7 @@
-                     .Column(col) => { pos = fd_put_arg_slice(args[col.raw], out_codes[i], defaults, values, fields, owned, mut buf, pos) }
+         if c < 0x80u64 && c != 10u64 && c != 11u64 {
+@@ -1001,6 +1004,7 @@ priv fn fd_encode_slots(slots: [Field], ncols: u64, args: [FastArg], codes: [u64
+                     }
                      .NullAlias => ()
                      .Rowid => { pos = fd_put_int_slice(mut buf, pos, rowid, tr_int_width(rowid_code)) }
 +                    .Lower(_) => { pos = 65u64 }
                  }
                  if pos > 64u64 { break }
              }
-@@ -1036,6 +1039,7 @@
-                 .Column(col) => fa_put(args[col.raw], out_codes[i], defaults, values, fields, owned, mut out),
+@@ -1024,6 +1028,7 @@ priv fn fd_encode_slots(slots: [Field], ncols: u64, args: [FastArg], codes: [u64
+                                        owned, mut out),
                  .NullAlias => (),
                  .Rowid => tr_put_int(mut out, rowid, tr_int_width(rowid_code)),
 +                .Lower(_) => (),
              }
          }
      }
+diff --git a/bsqlite/write/fast_dml/update_checked.blood b/bsqlite/write/fast_dml/update_checked.blood
+index b1ac238..6915155 100644
 --- a/bsqlite/write/fast_dml/update_checked.blood
 +++ b/bsqlite/write/fast_dml/update_checked.blood
-@@ -323,7 +323,7 @@
+@@ -460,7 +460,7 @@ priv fn fd_compile_trig_insert(cat: Catalog, owner_id: TableId, owner: Table, st
              match aslots[i] {
                  .Column(c) => if c.raw.to_u64() != i { return .None },
                  .NullAlias => if at.rowid_alias != .Some(i.to_u32()) { return .None },
@@ -1070,9 +1014,11 @@
              }
          }
      }
+diff --git a/bsqlite/write/mutation/apply.blood b/bsqlite/write/mutation/apply.blood
+index d447e27..1e73fef 100644
 --- a/bsqlite/write/mutation/apply.blood
 +++ b/bsqlite/write/mutation/apply.blood
-@@ -36,7 +36,7 @@
+@@ -36,7 +36,7 @@ priv fn mu_certify_lockstep_fast(mut p: Pager, t: Table, primary: TreeSpec, ix:
                      if col_hits > 1 { return false }
                  }
              }
@@ -1081,7 +1027,7 @@
              .NullAlias => (),
          }
      }
-@@ -415,7 +415,10 @@
+@@ -414,7 +414,10 @@ priv fn mu_unique_hit(mut p: Pager, cat: Catalog, table: TableId, ix: TreeSpec,
      if !partial_match(ix, t, row, mut pbuf)? { return .None }
      let prefix = ix.slots.view_of()[0..n.to_u64()]
      let nullable = for field in prefix {
@@ -1093,9 +1039,11 @@
          if row.vals[col.raw] is .Null { break true }
      } else { false }
      if nullable { return .None }
+diff --git a/bsqlite/write/mutation/exec.blood b/bsqlite/write/mutation/exec.blood
+index 78112b5..aef2925 100644
 --- a/bsqlite/write/mutation/exec.blood
 +++ b/bsqlite/write/mutation/exec.blood
-@@ -22,6 +22,43 @@
+@@ -33,6 +33,43 @@ priv fn mu_modify(mut p: Pager, cat: Catalog, m: Mutation, mut e: ExecScratch, m
      let events = m.policy == .Some(.Replace) || statement_policy(m.policy) || needs_events(cat, state, table)
      let deleting = m.targets.len() == 0
      let indexes: IndexSet = if deleting { .All } else { .Selected(m.indexes.view_of()) }
@@ -1137,9 +1085,9 @@
 +        return
 +    }
      let deferred: bool = m.deferred
-     let cache: Vec<SubCacheEntry> = if deferred {
-         if !m.validated || m.correlated.len() != m.query.subqueries.len() {
-@@ -497,6 +534,7 @@
+     if p.fast_paths && deleting && !events && !deferred && m.returning is .None
+         && m.query.filter is .None && m.query.defer_filter is .None
+@@ -581,6 +618,7 @@ priv fn fast_int_slot_masks(slots: [Field], ncols: u64) -> Option<(u8, u8)> {
              .Column(col) => if col.raw.to_u64() != i { return .None },
              .NullAlias => null_alias_mask |= 1u8 << i.to_u8(),
              .Rowid => rowid_mask |= 1u8 << i.to_u8(),
@@ -1147,34 +1095,11 @@
          }
      }
      .Some((null_alias_mask, rowid_mask))
-@@ -914,7 +952,7 @@
-                 match slots[i] {
-                     .Column(col) => if col.raw.to_u64() == i { c } else { identity = false; break }
-                     .NullAlias => 0
--                    .Rowid => { identity = false; break }
-+                    .Rowid | .Lower(_) => { identity = false; break }
-                 }
-             }
-             out_codes[i] = oc
-@@ -941,6 +979,7 @@
-                 }
-                 .NullAlias => 0
-                 .Rowid => rowid_code
-+                .Lower(_) => return false
-             }
-             out_codes[i] = c
-             serials += varint_len(c)
-@@ -967,6 +1006,7 @@
-                 .Column(col) => fa_put(args[col.raw], out_codes[i], defaults, values, fields, owned, mut s.insert.record.bytes)
-                 .NullAlias => ()
-                 .Rowid => tr_put_int(mut s.insert.record.bytes, id, tr_int_width(rowid_code))
-+                .Lower(_) => ()
-             }
-         }
-     }
+diff --git a/bsqlite/write/mutation_tests.blood b/bsqlite/write/mutation_tests.blood
+index c07b768..1cd0073 100644
 --- a/bsqlite/write/mutation_tests.blood
 +++ b/bsqlite/write/mutation_tests.blood
-@@ -2582,7 +2582,6 @@
+@@ -2463,7 +2463,6 @@ test "mutation UPDATE AS alias scoping, prepared paths, subqueries, RETURNING an
              "UPDATE items AS x SET x.x = 999 WHERE x.id = 1",
              "UPDATE items SET items.x = 999 WHERE id = 1",
              "UPDATE items SET main.items.x = 999 WHERE id = 1",
@@ -1182,9 +1107,11 @@
              "DELETE FROM items AS i WHERE i.id = 1",
              "CREATE TRIGGER tr_bad AFTER INSERT ON items BEGIN UPDATE plain AS p SET b = 1 WHERE p.a = NEW.id; END",
          ] {
+diff --git a/bsqlite/write/trigger/bind.blood b/bsqlite/write/trigger/bind.blood
+index fc5e035..64e2870 100644
 --- a/bsqlite/write/trigger/bind.blood
 +++ b/bsqlite/write/trigger/bind.blood
-@@ -5,7 +5,7 @@
+@@ -5,7 +5,7 @@ namespace bsqlite
  priv struct TriggerStep {
      priv verb: TriggerVerb, priv target: Option<ChangeTarget>, priv mode: Option<ConflictPolicy>, priv targets: Vec<Target>,
      priv mentioned: Vec<str>, priv arena: Query, priv reads: Vec<RegisterRead>, priv fragments: Vec<ReadFragment>,
@@ -1193,7 +1120,7 @@
  }
  priv struct TriggerUnit { priv line: ObjectRef, priv condition: Option<BoundTerms>, priv steps: Vec<TriggerStep>, priv uses_untrusted: bool }
  priv struct TriggerCache {
-@@ -557,8 +557,13 @@
+@@ -659,8 +659,13 @@ priv fn compile_trigger_step(mut p: Pager, cat: Catalog, rule: TriggerRule, mut
      } else if verb == .Raise {
          bind_trigger_terms(mut p, cat, owner, rule.verb, mut q)?
      }
@@ -1208,20 +1135,11 @@
  }
  
  priv fn bind_trigger(mut p: Pager, cat: Catalog, rule: TriggerRule, mut cache: TriggerCache) needs { std.sys.Fs } fails { Error } {
---- a/bsqlite/write/trigger/events.blood
-+++ b/bsqlite/write/trigger/events.blood
-@@ -430,7 +430,7 @@
-         }
-         if frame.stage == .Before || frame.stage == .After {
-             let at: FireAt = if dest is .View { .Instead } else if frame.stage == .Before { .Before } else { .After }
--            let result = run_triggers(mut p, cat, state, facts, mut frame, at, mut stack, mut work)?
-+            let result = run_triggers(mut p, cat, state, mut facts, mut frame, at, mut stack, mut work)?
-             match move result {
-                 .Submit(child, policy) => {
-                     stack.frames.push(move frame)
+diff --git a/bsqlite/write/trigger/parse.blood b/bsqlite/write/trigger/parse.blood
+index d919ee0..69d4c0e 100644
 --- a/bsqlite/write/trigger/parse.blood
 +++ b/bsqlite/write/trigger/parse.blood
-@@ -204,7 +204,7 @@
+@@ -220,7 +220,7 @@ priv struct RaiseGuard { priv condition: ExprId, priv otherwise: Option<ExprId>
  priv struct RaiseSpec { priv kind: RaiseKind, priv message: Option<ExprId>, priv guard: Option<RaiseGuard> }
  priv struct TriggerSyntax {
      priv verb: TriggerVerb, priv table: str = "", priv fields: Vec<str> = [], priv mode: Option<ConflictPolicy> = .None,
@@ -1230,7 +1148,7 @@
  }
  
  priv fn raise_syntax(mut p: Parser) -> TriggerSyntax fails { Error } {
-@@ -281,12 +281,20 @@
+@@ -297,12 +297,20 @@ priv fn trigger_syntax(sql: str, syntax: SyntaxUse) -> TriggerSyntax fails { Err
      if p.punct('.') { fail Error.Sql { at: p.peek().off } }
      let fields: Vec<str> = []
      let q = empty_query()
@@ -1252,7 +1170,7 @@
          if q.arms.len() > 0 || q.ctes.len() > 0 { fail Error.Unsupported }
          for src in q.sources { if src.sql.len > 0 { fail Error.Unsupported } }
      } else {
-@@ -312,7 +320,7 @@
+@@ -331,7 +339,7 @@ priv fn trigger_syntax(sql: str, syntax: SyntaxUse) -> TriggerSyntax fails { Err
      if q.subqueries.len() != 0 {
          trigger_check_subqueries(q.subqueries.view_of(), 0)?
      }
@@ -1261,28 +1179,21 @@
  }
  
  priv fn check_trigger_command(sql: str) fails { Error } {
+diff --git a/bsqlite/write/trigger/run.blood b/bsqlite/write/trigger/run.blood
+index f40488d..b5f47b3 100644
 --- a/bsqlite/write/trigger/run.blood
 +++ b/bsqlite/write/trigger/run.blood
-@@ -528,7 +528,7 @@
- 
- /// Peer order is newest-first. With recursion disabled it is the same
- /// program on the active path which is suppressed, not all nested calls.
--priv fn run_triggers(mut p: Pager, cat: Catalog, state: RuleState, facts: Evidence, mut frame: EventResume,
-+priv fn run_triggers(mut p: Pager, cat: Catalog, state: RuleState, mut facts: Evidence, mut frame: EventResume,
-                 at: FireAt, mut stack: TriggerStack, mut work: StatementWork) -> TriggerStepFlow needs { std.sys.Fs } fails { Error } {
-     if frame.event.silent { return .Complete }
-     let .Some(objects) = cat.objects else { fail Error.Corrupt }
-@@ -589,7 +589,7 @@
+@@ -706,7 +706,7 @@ priv fn run_triggers(mut p: Pager, cat: Catalog, state: RuleState, mut facts: Ev
              finish_trigger_command(mut p, step.verb, mut stack, mut frame, mut work)
              continue
          }
 -        if frame.cursor is .None && step.verb == .Insert && p.fast_paths && !(p.lease.guard is .Absent | .Watch) {
 +        if frame.cursor is .None && step.verb == .Insert && step.upsert is .None && p.fast_paths && !(p.lease.guard is .Absent | .Watch) {
-             let effective_mode = trigger_mode(frame.mode, step.mode)
+             let effective_mode = trigger_mode(.Insert, frame.mode, step.mode)
              if try_direct_trigger_insert(mut p, cat, owner, frame.event, step, id, effective_mode, stack.budget.bytes)? is .Some(event) {
                  frame.single_done = true
-@@ -620,6 +620,31 @@
-         let child = command_row(mut p, cat, state.cache, step, values.view_of(), id, mut cursor)?
+@@ -738,6 +738,31 @@ priv fn run_triggers(mut p: Pager, cat: Catalog, state: RuleState, mut facts: Ev
+             values.view_of(), id, mut cursor, mut stack.budget)?
          if child is .Some(event) {
              frame.cursor = .Some(move cursor)
 +            if step.verb == .Insert && step.upsert is .Some(plan) {
@@ -1296,7 +1207,7 @@
 +                        }
 +                        .Rejected(rej) => {
 +                            p.err_ext = rej
-+                            let flow = reject_effect(mut p, trigger_mode(frame.mode, step.mode))?
++                            let flow = reject_effect(mut p, trigger_mode(event.verb, frame.mode, step.mode))?
 +                            if flow is .Raise(action) { return .Raise(move action) }
 +                            continue
 +                        }
@@ -1310,12 +1221,14 @@
 +                    }
 +                }
 +            }
-             let policy = if step.target is .Some(.Virtual(_)) { step.mode } else { trigger_mode(frame.mode, step.mode) }
-             return .Submit(move event, policy)
-         }
+             let policy = if step.target is .Some(.Virtual) {
+                 step.mode
+             } else {
+diff --git a/bsqlite/write/upsert/apply.blood b/bsqlite/write/upsert/apply.blood
+index cb4e1d5..f984340 100644
 --- a/bsqlite/write/upsert/apply.blood
 +++ b/bsqlite/write/upsert/apply.blood
-@@ -159,7 +159,7 @@
+@@ -159,7 +159,7 @@ priv fn decode_upsert_bytes(primary: TreeSpec, t: Table, id: i64, now_ns: i64,
                  .NullAlias => {
                      if t.rowid_alias is .Some(a) { vals[a] = .Int(id) }
                  }
@@ -1324,7 +1237,7 @@
              }
          }
      } else {
-@@ -269,7 +269,10 @@
+@@ -269,7 +269,10 @@ priv fn upsert_unique_hit(mut p: Pager, cat: Catalog, table: TableId, ix: TreeSp
      }
      let prefix = ix.slots.view_of()[0..n.to_u64()]
      for field in prefix {
@@ -1336,3 +1249,16 @@
          if row.vals[col.raw] is .Null { return .None }
      }
      put_record(row.vals.view_of(), row.id, prefix, mut buf)?
+diff --git a/bsqlite/tree/mutate.blood b/bsqlite/tree/mutate.blood
+index b3e932c..ee05d63 100644
+--- a/bsqlite/tree/mutate.blood
++++ b/bsqlite/tree/mutate.blood
+@@ -94,7 +94,7 @@ priv fn stream_rowid_overflow(mut p: Pager, spec: TreeSpec, row: WriteRow,
+         }
+         let f: Field = if slots.len == 0 { .Column(ColumnId { raw: i.to_u32() }) } else { slots[i] }
+         match f {
+-            .NullAlias => ()
++            .NullAlias | .Lower(_) => ()
+             .Rowid => tr_put_int(mut scratch, row.id, tr_int_width(codes[i]))
+             .Column(c) => match row.vals[c.raw] {
+                 .Null => ()

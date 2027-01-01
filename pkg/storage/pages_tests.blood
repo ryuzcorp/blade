@@ -1,7 +1,7 @@
 namespace storage
 
 test "a cold facet reads a search path and writes only the leaf and header" {
-    provide { std.sys.Clock.Live, std.sys.SystemFs } {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.Random.Live } {
         let path = "/tmp/blade-cold-facet-${std.sys.Clock.now()}.sqlite"
         let s = Store.open(path, .None, false)?
         assert facet_sql(mut s, "CREATE TABLE t(k INTEGER PRIMARY KEY, label TEXT, payload BLOB)").contains("\"d\":true")
@@ -40,7 +40,7 @@ test "a cold facet reads a search path and writes only the leaf and header" {
 }
 
 test "a migrated facet reads a missing overflow tail as zeros and rejects a short page" {
-    provide { std.sys.Clock.Live, std.sys.SystemFs } {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.Random.Live } {
         let path = "/tmp/blade-sparse-facet-${std.sys.Clock.now()}.sqlite"
         let old = bsqlite.Database.open_memory_rw()?
         let made = try {
@@ -89,7 +89,7 @@ priv layer PageProvider.Copy(original: Vec<u8>, asked: std.sync.Shared<std.sync.
 }
 
 test "a partial database asks once per missing page and keeps new writes in the log across close" {
-    provide { std.sys.Clock.Live, std.sys.SystemFs } {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.Random.Live } {
         let path = "/tmp/blade-pages-${std.sys.Clock.now()}.sqlite"
         let s = Store.open(path, .None, true)?
         let made = try {

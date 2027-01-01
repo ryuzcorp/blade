@@ -1,33 +1,21 @@
-SQL that programs use and the package refuses: `json_group_array` and `json_group_object`, `ORDER BY` inside an
-aggregate, subqueries at any depth that use the rows around them, also in triggers and in the arguments of
-aggregates, and derived tables that do. Drizzle writes all of these for `with:`. The recursive arms of
-`WITH RECURSIVE` consume a FIFO or an ORDER BY priority queue. RIGHT and FULL JOIN keep a match per right
-row and feed unmatched rows through the remaining joins. NATURAL resolves its USING list from the input schema.
-
-Expose the pager's standalone SQLite image export for D1 dump() and keep internal metadata
-writes out of the connection's SQL counters.
-
-Three corrections come with it. A correlated subquery finds its rows with an index: an outer column was no key for
-one, so each outer row read the whole table. An aggregate that names only outer columns, which SQL gives to the outer
-query, is refused instead of computed in the wrong one. And a whole number in a `REAL` column of a `UNION` reads as
-`1.0`.
-
-`tests/sql/run.py` compares random queries of this kind with SQLite.
-
+diff --git a/bsqlite/README.md b/bsqlite/README.md
+index 5e18270..b313ac3 100644
 --- a/bsqlite/README.md
 +++ b/bsqlite/README.md
-@@ -45,7 +45,7 @@ Controls: `BEGIN/COMMIT/ROLLBACK`, `SAVEPOINT/RELEASE/ROLLBACK TO` (up to 64 sav
+@@ -56,7 +56,7 @@ Controls: `BEGIN/COMMIT/ROLLBACK`, `SAVEPOINT/RELEASE/ROLLBACK TO` (up to 64 sav
  
  Format follows SQLite 3: 100-byte header (page size 1→65536, format 1–2, `usable >= 480`, schema format 1–4, UTF-8), B-trees with overflow chains, and `sqlite_schema` parsing (`STRICT`, `WITHOUT ROWID`, `INTEGER PRIMARY KEY`, `COLLATE`, `DEFAULT`, generated columns, indexes, views). `-wal` verification streams with a bounded `page -> frame` map; hot rollback journals overlay read-only. Writes require UTF-8, schema format 4 or empty, `usable >= 480`, no auto-vacuum; reserved trailers are preserved; unsupported schema objects (expression indexes, non-FTS5 virtual tables) are refused on write.
  
 -**Supported:** SELECT/VALUES/non-recursive WITH, joins, set ops, subqueries (plus plain per-row correlated SELECT projection subqueries), `BINARY`/`NOCASE`/`RTRIM`, `GLOB`/`NOT GLOB`, grouping/ordering/limits, aggregates with `FILTER` (including `string_agg` without `ORDER BY`), 11 built-in window functions, SQLite scalar/JSON1/date-time functions, built-in unqualified `json_each`/`json_tree` table-valued functions (text/JSON5, including lateral joins; predicates on hidden `json`/`root` columns act as post-filters), `RETURNING`, conflict policies, upserts, foreign keys, `ALTER TABLE`, triggers, views, `VACUUM` / `VACUUM MAIN`. **Unsupported:** `WITH RECURSIVE`, `RIGHT`/`FULL`/`NATURAL` joins, `REGEXP`, `MATCH` outside non-negated FTS5 queries (including `NOT MATCH` and schema expressions), custom collations, virtual tables (except FTS5 — default content-bearing, contentless `content=''` with `contentless_delete=0|1`, and external-content `content='...'` / `content_rowid='...'`, using `[porter] [unicode61 [remove_diacritics 0|1|2]]` with `columnsize=1` and `detail=full`; other options such as `prefix=` fail — and the built-in `json_each`/`json_tree` TVFs), UTF-16, `VACUUM INTO` / `VACUUM <other>`, `ATTACH`/`DETACH`, `ANALYZE`, `EXPLAIN` (including `EXPLAIN QUERY PLAN`), `ORDER BY` inside aggregates, `json_group_array`, `json_group_object`, `json_pretty`, `jsonb_*`, super-journal, general correlated subqueries (beyond plain per-row SELECT projections); TEMP objects and trigger-body restrictions apply.
 +**Supported:** SELECT/VALUES/WITH (including recursive ORDER BY, LIMIT and OFFSET), joins (including RIGHT, FULL and NATURAL), set ops, subqueries (plus plain per-row correlated SELECT projection subqueries), `BINARY`/`NOCASE`/`RTRIM`, `GLOB`/`NOT GLOB`, grouping/ordering/limits, aggregates with `FILTER`, plus `ORDER BY` inside `group_concat`/`string_agg`/`json_group_array`/`json_group_object`, 11 built-in window functions, SQLite scalar/JSON1/date-time functions, built-in unqualified `json_each`/`json_tree` table-valued functions (text/JSON5, including lateral joins; predicates on hidden `json`/`root` columns act as post-filters), `RETURNING`, conflict policies, upserts, foreign keys, `ALTER TABLE`, triggers, views, `VACUUM` / `VACUUM MAIN`. **Unsupported:** `REGEXP`, `MATCH` outside non-negated FTS5 queries (including `NOT MATCH` and schema expressions), custom collations, virtual tables (except FTS5 — default content-bearing, contentless `content=''` with `contentless_delete=0|1`, and external-content `content='...'` / `content_rowid='...'`, using `[porter] [unicode61 [remove_diacritics 0|1|2]]` with `columnsize=1` and `detail=full`; other options such as `prefix=` fail — and the built-in `json_each`/`json_tree` TVFs), UTF-16, `VACUUM INTO` / `VACUUM <other>`, `ATTACH`/`DETACH`, `ANALYZE`, `EXPLAIN` (including `EXPLAIN QUERY PLAN`), `ORDER BY` inside other aggregates and window calls, `json_pretty`, `jsonb_*`, super-journal, general correlated subqueries (beyond plain per-row SELECT projections); TEMP objects and trigger-body restrictions apply.
  
- **Durability:** `PRAGMA foreign_keys` defaults OFF per connection and must be toggled outside transactions (changing it inside one is a no-op); deferred checks run at `COMMIT`, transaction-opening `RELEASE`, or autocommit completion (including `RETURNING` reset/finish), and toggling `defer_foreign_keys` off mid-transaction can forget violations. WAL commits flush every commit by default (and under explicit `FULL`/`EXTRA`). `synchronous=NORMAL` defers the WAL commit flush to checkpoint (**can lose recent commits on power failure**) and in `DELETE` mode omits the pre-arm journal sync and the post-unlink directory sync. `OFF` behaves like `NORMAL` in WAL mode (skips the per-commit drain; checkpoints still drain the log) and performs no syncs in `DELETE` mode. `fullfsync` defaults `OFF` (`fdatasync` on Linux; `F_BARRIERFSYNC` or `fsync` on macOS); when `ON` and a per-commit WAL drain runs (i.e. default/`FULL`/`EXTRA`, not `NORMAL` or `OFF`), it upgrades that drain to `fsync` on Linux or `F_FULLFSYNC` on macOS.
+ **Durability:** `PRAGMA foreign_keys` defaults OFF per connection and must be toggled outside transactions (changing it inside one is a no-op); deferred checks run at `COMMIT`, transaction-opening `RELEASE`, or autocommit completion (including `RETURNING` reset/finish), and toggling `defer_foreign_keys` off mid-transaction can forget violations. WAL commits flush every commit by default on non-macOS platforms (and under explicit `FULL`/`EXTRA`). On macOS, an existing WAL (and a database switched to WAL, immediately when pageless or after its first page access when populated) defaults to `synchronous=1` (`NORMAL`), matching Apple SQLite. `synchronous=NORMAL` defers the WAL commit flush to checkpoint (**can lose recent commits on power failure**) and in `DELETE` mode omits the pre-arm journal sync and the post-unlink directory sync. `OFF` behaves like `NORMAL` in WAL mode (skips the per-commit drain; checkpoints still drain the log before backfilling, completing a non-passive checkpoint, or retiring a backfilled log) and performs no syncs in `DELETE` mode. `fullfsync` defaults `OFF` (`fdatasync` on Linux; `F_BARRIERFSYNC` or `fsync` on macOS); when `ON` and a per-commit WAL drain runs (i.e. non-macOS default, `FULL`, or `EXTRA`, not `NORMAL`, macOS default WAL `synchronous=1`, or `OFF`), it upgrades that drain to `fsync` on Linux or `F_FULLFSYNC` on macOS.
  
+diff --git a/bsqlite/database.blood b/bsqlite/database.blood
+index a6c4a8e..ddce9d7 100644
 --- a/bsqlite/database.blood
 +++ b/bsqlite/database.blood
-@@ -227,6 +227,27 @@ pub fn Database.last_constraint_kind(db: Database) -> Option<ConstraintKind> {
+@@ -223,6 +223,27 @@ pub fn Database.last_constraint_kind(db: Database) -> Option<ConstraintKind> {
      constraint_kind_of_ext(db.session.pager.err_ext)
  }
  
@@ -55,6 +43,8 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
  /// Override the connection's wall clock (UTC nanoseconds). Unset uses the
  /// deterministic fallback exposed by `clock_wall_ns`.
  pub fn Database.set_clock_wall_ns(mut db: Database, wall_ns: i64) {
+diff --git a/bsqlite/error.blood b/bsqlite/error.blood
+index 5b89d26..cc58236 100644
 --- a/bsqlite/error.blood
 +++ b/bsqlite/error.blood
 @@ -12,6 +12,7 @@ pub enum Error {
@@ -65,7 +55,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
      IntegerOverflow,
      ResourceLimit,
      Full,
-@@ -90,6 +91,7 @@ pub fn error_text(e: Error) -> str {
+@@ -91,6 +92,7 @@ pub fn error_text(e: Error) -> str {
          .NotFound => "not found"
          .Usage => "usage error"
          .Ambiguous => "ambiguous column name"
@@ -73,9 +63,11 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
          .IntegerOverflow => "integer overflow"
          .ResourceLimit => "query exceeds resource limit"
          .Full => "database or disk is full"
+diff --git a/bsqlite/ffi/ext.blood b/bsqlite/ffi/ext.blood
+index 9820e9e..373fdd6 100644
 --- a/bsqlite/ffi/ext.blood
 +++ b/bsqlite/ffi/ext.blood
-@@ -557,6 +557,16 @@ pub fn c_bs_bind_parameter_index(stmt: u64, name: [u8], mut index: u32) -> i32 {
+@@ -583,6 +583,16 @@ pub fn c_bs_bind_parameter_index(stmt: u64, name: [u8], mut index: u32) -> i32 {
      abi_bind_parameter_index(stmt, name, mut index)
  }
  
@@ -92,6 +84,8 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
  /// Export the database image for both private volumes and file-backed databases
  /// (normalizing WAL header bytes 18..19 to 1,1 for standalone loading).
  priv fn export_db_image(mut db: Database, mut out: [u8]) -> u64 needs { std.sys.Fs } fails { Error } {
+diff --git a/bsqlite/ffi/registry.blood b/bsqlite/ffi/registry.blood
+index dcde47f..1e48ca4 100644
 --- a/bsqlite/ffi/registry.blood
 +++ b/bsqlite/ffi/registry.blood
 @@ -71,6 +71,7 @@ priv const EXT_CONSTRAINT_DATATYPE: i32 = 3091
@@ -111,6 +105,8 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
          .Busy => ABI_FILE_BUSY,
          .Io => ABI_IO,
          .Corrupt => ABI_CORRUPT,
+diff --git a/bsqlite/functions/json1_tvf_tests.blood b/bsqlite/functions/json1_tvf_tests.blood
+index 1f2ae05..07074c2 100644
 --- a/bsqlite/functions/json1_tvf_tests.blood
 +++ b/bsqlite/functions/json1_tvf_tests.blood
 @@ -236,11 +236,13 @@ test "json_each/json_tree: decorrelated predicates, nested CTEs, and lateral gua
@@ -129,7 +125,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
  
          // subqueries inside TVF arguments are not silently replaced with NULL.
          assert (try db.exec("SELECT EXISTS (SELECT 1 FROM json_each((SELECT '[1]')))")) is .Ok
-@@ -931,7 +933,7 @@ test "json_each/json_tree: EXISTS projection stripping and correlated CTE cachin
+@@ -934,7 +936,7 @@ test "json_each/json_tree: EXISTS projection stripping and correlated CTE cachin
          jtvf_one(mut db, "case_15_cnt", "SELECT (SELECT count(*) FROM json_each(j)) FROM doc", "2")
          jtvf_one(mut db, "case_16_val", "SELECT (SELECT value FROM json_each(j)) FROM doc", "10")
          jtvf_one(mut db, "case_17_x", "SELECT (SELECT x FROM json_each(j)) FROM doc", "7")
@@ -138,6 +134,8 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
  
          // correlated CTE diamonds stay cached inside per-row validation and execution.
          jtvf_one(mut db, "case_18_val", "SELECT (WITH a AS (SELECT 1), b AS MATERIALIZED (SELECT 1 FROM a,a,a,a,a,a,a,a,a,a,a) SELECT o.x FROM b,b,b,b,b,b,b,b,b,b,b) FROM (SELECT 9 AS x) o", "9")
+diff --git a/bsqlite/query.blood b/bsqlite/query.blood
+index ce89d28..4d905ea 100644
 --- a/bsqlite/query.blood
 +++ b/bsqlite/query.blood
 @@ -3,6 +3,7 @@ namespace bsqlite
@@ -148,6 +146,8 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
      pull: Option<ScanSpec> = .None,
      rowids: Vec<i64> = [],
      storage: Vec<ColSpec> = [],
+diff --git a/bsqlite/query/aggregate.blood b/bsqlite/query/aggregate.blood
+index befbe31..e75ce8a 100644
 --- a/bsqlite/query/aggregate.blood
 +++ b/bsqlite/query/aggregate.blood
 @@ -49,6 +49,22 @@ priv struct AggState {
@@ -181,7 +181,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
      priv scratch: std.bytes.Bytes = std.bytes.Bytes.new(),
      priv hash_key: std.crypto.SipKey,
  }
-@@ -402,12 +419,219 @@ priv fn add_concat(spec: AggArg, v: Val, separator: Val, buf: Buf, count: u64, m
+@@ -390,12 +407,219 @@ priv fn add_concat(spec: AggArg, v: Val, separator: Val, buf: Buf, count: u64, m
      concat_value(v, buf, mut aux.texts[ti], mut retained)?
  }
  
@@ -198,7 +198,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
 +            if std.f64.is_nan(f) { scratch.push_str("null") } else { fmt_real_literal(f, mut scratch) }
 +        },
 +        .Text { .. } | .LitText { .. } | .AggText { .. } => j_encode_bounded(val_bytes(v, buf), mut scratch)?,
-+        .JsonText { .. } => {
++        .JsonText { .. } | .LitJsonText { .. } | .AggJsonText { .. } => {
 +            let raw: [u8] = val_bytes(v, buf)
 +            if raw.len > MAX_BUFFERED_RECORD { fail Error.ResourceLimit }
 +            scratch.push_bytes(raw)
@@ -401,7 +401,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
          .Concat => add_concat(spec, v, separator, buf, state.count, mut state, mut aux, mut retained)?,
          .Sum | .Avg | .Total => add_number(mut state, v, buf),
          .Min | .Max => {
-@@ -427,6 +651,7 @@ priv fn add_agg(spec: AggArg, v: Val, separator: Val, buf: Buf, coll: Collation,
+@@ -415,6 +639,7 @@ priv fn add_agg(spec: AggArg, v: Val, separator: Val, buf: Buf, coll: Collation,
  /// `aux` or `tmp`.
  @inline
  priv fn scalar_group_result(a: AggState, func: Aggregate) -> Val fails { Error } {
@@ -409,7 +409,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
      if func is .Count { return Val.Int(a.count.to_i64()) }
      if a.count == 0 { return if func is .Total { Val.Real(0.0) } else { Val.Null } }
      if func is .Sum {
-@@ -440,8 +665,33 @@ priv fn scalar_group_result(a: AggState, func: Aggregate) -> Val fails { Error }
+@@ -428,8 +653,33 @@ priv fn scalar_group_result(a: AggState, func: Aggregate) -> Val fails { Error }
      Val.Real(sum)
  }
  
@@ -444,7 +444,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
      if func is .Min | .Max {
          if a.best_tag == BEST_NONE { return Val.Null }
          if a.best_tag == BEST_INT { return Val.Int(a.isum) }
-@@ -450,7 +700,10 @@ priv fn group_result(a: AggState, func: Aggregate, aux: AggAux, mut tmp: std.byt
+@@ -438,7 +688,10 @@ priv fn group_result(a: AggState, func: Aggregate, aux: AggAux, mut tmp: std.byt
      }
      if func is .Concat {
          if a.count == 0 { return Val.Null }
@@ -456,9 +456,20 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
          return computed(bytes, true, mut tmp)?
      }
      scalar_group_result(a, func)?
+diff --git a/bsqlite/query/aggregate/finish.blood b/bsqlite/query/aggregate/finish.blood
+index c5727a0..8a883ed 100644
 --- a/bsqlite/query/aggregate/finish.blood
 +++ b/bsqlite/query/aggregate/finish.blood
-@@ -183,7 +183,26 @@ priv fn emit_group_aggs(q: Query, row: RowView, gi: u64, grouped: bool, raw_row:
+@@ -117,7 +117,7 @@ priv fn scalar_agg_kind(spec: AggArg) -> Option<ScalarAggKind> {
+         .Some(ae) => match spec.func {
+             .Count => .Some(.CountExpr(ae)),
+             .Sum | .Avg | .Total => .Some(.NumExpr(ae)),
+-            .Min | .Max | .Concat => .None,
++            .Min | .Max | .Concat | .JsonArray | .JsonObject => .None,
+         },
+     }
+ }
+@@ -257,7 +257,26 @@ priv fn emit_group_aggs(q: Query, row: RowView, gi: u64, grouped: bool, raw_row:
          let sep: Val = if spec.separator is .Some(e) { eval_expr(q, row, e, mut tmp)? } else { Val.Null }
          let v: Val = if spec.arg is .Some(e) { eval_expr(q, row, e, mut tmp)? } else { Val.Int(1) }
          let coll: Collation = if spec.arg is .Some(e) { expr_coll(q, e) } else { .Binary }
@@ -486,7 +497,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
              add_agg(spec, v, sep, row.buf(q, tmp), coll, mut buckets.aggs[base + i], mut buckets.aux, mut buckets.retained)?
          } else {
              add_agg(spec, v, sep, row.buf(q, tmp), coll, mut buckets.groups[0].aggs[i], mut buckets.aux, mut buckets.retained)?
-@@ -656,7 +675,7 @@ priv fn finish_groups(q: Query, t: TableRef, mut buckets: Buckets, mut results:
+@@ -730,7 +749,7 @@ priv fn finish_groups(q: Query, t: TableRef, mut buckets: Buckets, mut results:
                      if all_scalar_aggs {
                          scalar_group_result(buckets.aggs[base + a], q.agg_args[a].func)?
                      } else {
@@ -495,7 +506,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
                      }
                  }
                  match ares {
-@@ -692,7 +711,7 @@ priv fn finish_groups(q: Query, t: TableRef, mut buckets: Buckets, mut results:
+@@ -766,7 +785,7 @@ priv fn finish_groups(q: Query, t: TableRef, mut buckets: Buckets, mut results:
                  }
              }
          } else {
@@ -504,6 +515,8 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
          }
          if group_failed { continue }
          if use_fast {
+diff --git a/bsqlite/query/compound.blood b/bsqlite/query/compound.blood
+index c733a94..9c88a91 100644
 --- a/bsqlite/query/compound.blood
 +++ b/bsqlite/query/compound.blood
 @@ -169,6 +169,7 @@ priv fn combine_rows(mut left: Relation, move right: Relation, op: SetOp, merge_
@@ -570,9 +583,11 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
              resolved: .None,
              qual_span, field_span,
          })
+diff --git a/bsqlite/query/ctes.blood b/bsqlite/query/ctes.blood
+index da91bf7..b57ae24 100644
 --- a/bsqlite/query/ctes.blood
 +++ b/bsqlite/query/ctes.blood
-@@ -109,10 +109,13 @@ priv fn eval_derived_with_outer(mut p: Pager, s: Schema, mut env: Scope, move ch
+@@ -124,10 +124,13 @@ priv fn eval_derived_with_outer(mut p: Pager, s: Schema, mut env: Scope, move ch
          c.outer_extra = move ce
          outer_charge = ob
      }
@@ -588,7 +603,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
      let caller = env.visible
      let saved_used: bool = env.used_outer
      let saved_min_nt: u32 = env.min_non_trig_depth
-@@ -123,7 +126,12 @@ priv fn eval_cte_body(mut p: Pager, s: Schema, mut env: Scope, body: CteBody, de
+@@ -142,7 +145,12 @@ priv fn eval_cte_body(mut p: Pager, s: Schema, mut env: Scope, body: CteBody, de
      env.min_outer_depth = std.u32.MAX
      let res = try {
          let child = child_query(mut env, body.sql, body.base)?
@@ -602,7 +617,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
          name_relation(mut rel, body.columns.view_of(), env.hash_key)?
          rel
      }
-@@ -190,7 +198,7 @@ priv fn materialize_cte(mut p: Pager, s: Schema, mut env: Scope, id: CteId, dept
+@@ -224,7 +232,7 @@ priv fn materialize_cte(mut p: Pager, s: Schema, mut env: Scope, id: CteId, dept
      let body = enter_cte(mut env.bindings[id.raw])?
      let saved_nondet: bool = env.used_nondet
      env.used_nondet = false
@@ -611,7 +626,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
      let cte_nondet: bool = env.used_nondet
      // An uncorrelated CTE cached as .Ready freezes its rows across reuses, so
      // only an uncached outer-dependent volatile CTE propagates nondeterminism.
-@@ -245,7 +253,7 @@ priv fn describe_cte(mut p: Pager, s: Schema, mut env: Scope, id: CteId, depth:
+@@ -279,7 +287,7 @@ priv fn describe_cte(mut p: Pager, s: Schema, mut env: Scope, id: CteId, depth:
          return table
      }
      let body = enter_cte(mut env.bindings[id.raw])?
@@ -619,7 +634,9 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
 +    let (res, meta) = eval_cte_body(mut p, s, mut env, id, body, depth)
      match move res {
          .Ok(rel) => {
-             if can_temp {
+             if env.lexical_probe is .Active { env.bindings[id.raw].syntax_checked = true }
+diff --git a/bsqlite/query/fast_scan/agg.blood b/bsqlite/query/fast_scan/agg.blood
+index 4657f5a..b013045 100644
 --- a/bsqlite/query/fast_scan/agg.blood
 +++ b/bsqlite/query/fast_scan/agg.blood
 @@ -181,7 +181,7 @@ priv fn fast_agg_plan(q: Query, t: TableRef) -> Option<FastAggPlan> {
@@ -631,6 +648,8 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
          }
          if op is .Min | .Max { has_minmax = true }
          let term = FastAggTerm { op, col: .Rowid, affinity: .Integer, coll: .Binary }
+diff --git a/bsqlite/query/group_scan.blood b/bsqlite/query/group_scan.blood
+index c15efe8..8607e39 100644
 --- a/bsqlite/query/group_scan.blood
 +++ b/bsqlite/query/group_scan.blood
 @@ -129,6 +129,8 @@ priv fn gs_make_group_col(t: TableRef, ci: u32, coll: Collation, mut need: u64)
@@ -651,18 +670,81 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
          if spec.arg is .Some(e) {
              let .Some(ci) = gs_simple_col(q, t, e) else { return .None }
              let step: GsStep = if spec.distinct { GsStep.General } else { match spec.func {
+diff --git a/bsqlite/query/join/order.blood b/bsqlite/query/join/order.blood
+index eb5f593..d5b85c8 100644
+--- a/bsqlite/query/join/order.blood
++++ b/bsqlite/query/join/order.blood
+@@ -100,7 +100,7 @@ priv fn materialize_src(mut p: Pager, q: Query, t: TableRef, schema: Schema, mut
+ 
+ priv fn plan_fixed(mut p: Pager, q: Query, t: TableRef, schema: Schema, mut env: Scope, ids: [u64], starts: [u64], widths: [u64], scans: [SourceScan], mut ests: Vec<SourceEstimate>, wconj: [Conjunct], all_safe: bool, tail_where: TailWhere, base_plan: Plan, mut retained: u64, mut tuple: Tuple, mut tmp: std.bytes.Bytes) -> (Vec<StepPlan>, Plan, bool) needs { std.sys.Fs } fails { Error } {
+     let n: u64 = ids.len
+-    if ests[0].access is .Empty || (env.tables[ids[0]].outer is .None && env.tables[ids[0]].rows.len() == 0) {
++    if tuple.matched_right.is_empty() && (ests[0].access is .Empty || (env.tables[ids[0]].outer is .None && env.tables[ids[0]].rows.len() == 0)) {
+         return ([], base_plan, true)
+     }
+     let placed: Vec<bool> = Vec.filled(n, false)
+@@ -109,14 +109,15 @@ priv fn plan_fixed(mut p: Pager, q: Query, t: TableRef, schema: Schema, mut env:
+     let outer_est: u64 = limit_cap_est(q, ests[0].est_rows)
+     for i in 0..n {
+         let id: u64 = ids[i]
+-        let is_left: bool = q.sources[i].join is .Left
++        let is_left: bool = q.sources[i].join is .Left | .Full
++        let is_right: bool = q.sources[i].join is .Right | .Full
+         let has_on: bool = q.sources[i].on is .Some
+         let stripped_ws: Vec<u64> = []
+         let packed: bool = false
+         let packed_locals: Vec<u32> = []
+         let step: JoinStep = if i == 0 {
+             JoinStep.Walk(.All)
+-        } else if !(q.sources[i].tvf_kind is .None) {
++        } else if !(q.sources[i].tvf_kind is .None) && (!is_right || q.sources[i].tvf_lateral) {
+             JoinStep.Tvf(q.sources[i].tvf_kind, q.sources[i].tvf_args.clone(), .All)
+         } else {
+             let tidx: Option<u64> = env.tables[id].outer
+@@ -144,7 +145,7 @@ priv fn plan_fixed(mut p: Pager, q: Query, t: TableRef, schema: Schema, mut env:
+                 }
+             }
+             let single_exprs: Vec<ExprId> = []
+-            if all_safe && tidx is .Some {
++            if all_safe && !is_right && tidx is .Some {
+                 // Single-table ON predicates filter only matches for this source,
+                 // safe for both INNER and LEFT JOIN. Single-table WHERE predicates
+                 // are pushed only for INNER JOIN so LEFT JOIN NULL padding stays intact.
+@@ -168,7 +169,7 @@ priv fn plan_fixed(mut p: Pager, q: Query, t: TableRef, schema: Schema, mut env:
+                 } else {
+                     .None
+                 }
+-                let idx_step: Option<(JoinStep, Vec<u64>)> = if tidx is .Some(ti) {
++                let idx_step: Option<(JoinStep, Vec<u64>)> = if !is_right && tidx is .Some(ti) {
+                     try_build_index_step_many(q, schema, ti, hint, step_keys.view_of(), step_on_flags.view_of(), on_mode, outer_est, ests[i].est_rows)?
+                 } else { .None }
+                 if idx_step is .Some((built, stripped)) {
+@@ -201,6 +202,11 @@ priv fn plan_fixed(mut p: Pager, q: Query, t: TableRef, schema: Schema, mut env:
+                 JoinStep.Walk(.All)
+             }
+         }
++        if is_right {
++            let count = env.tables[id].rows.len()
++            charge(mut retained, count)?
++            tuple.matched_right[i] = Vec.filled(count, false)
++        }
+         let post: Vec<ExprId> = []
+         if i + 1 < n || tail_where == .Inline {
+             for ci in 0..wconj.len {
+diff --git a/bsqlite/query/join/plan.blood b/bsqlite/query/join/plan.blood
+index 8d24a75..1e567be 100644
 --- a/bsqlite/query/join/plan.blood
 +++ b/bsqlite/query/join/plan.blood
-@@ -413,7 +413,7 @@ priv fn compile_join_read(p: Pager, schema: Schema, move q: Query) -> CompiledJo
+@@ -531,7 +531,7 @@ priv fn compile_join_read(p: Pager, schema: Schema, move q: Query) -> CompiledJo
          if table.root < 2 || table.root.to_u64() > pages { fail Error.Corrupt }
          q.sources[i].is_main_table = true
          q.sources[i].is_base_table = true
 -        if q.sources[i].join is .Left { has_left = true }
 +        if q.sources[i].join is .Left | .Right | .Full { has_left = true }
          for col in table.cols {
-             if col.dflt is .CurrentDate | .CurrentTime | .CurrentTimestamp { has_clock_default = true }
+             if dflt_is_clock(col.dflt) { has_clock_default = true }
          }
-@@ -878,8 +878,13 @@ priv fn plan_and_run_relations(
+@@ -1054,8 +1054,14 @@ priv fn plan_and_run_once(
      let outer_conj: Vec<ExprId> = []
      let outer_has_param: bool = false
      let has_tvf: bool = for src in q.sources { if !(src.tvf_kind is .None) { break true } } else { false }
@@ -675,10 +757,11 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
 +    }
 +    defer { tuple.matched_right.clear() }
 +    let can_cache_steps: bool = want_cache && n >= 2 && !has_tvf && !has_right
-     let collect_outer_src: Option<u64> = .None
++    let collect_outer_src: Option<u64> = .None
      let filter_done: bool = false
      let join_extra: u64 = 0
-@@ -909,7 +914,9 @@ priv fn plan_and_run_relations(
+     if n == 1 {
+@@ -1081,7 +1087,9 @@ priv fn plan_and_run_once(
              }
          }
          let wconj: Vec<Conjunct> = []
@@ -689,7 +772,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
              let raw: Vec<ExprId> = []
              flatten_and(q, fe, mut raw)
              for ce in raw {
-@@ -920,7 +927,7 @@ priv fn plan_and_run_relations(
+@@ -1092,7 +1100,7 @@ priv fn plan_and_run_once(
              }
          }
          if !all_safe { wconj.clear() }
@@ -698,7 +781,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
          filter_done = tail_where == .Inline
          if !has_left && !has_tvf && all_safe {
              conjuncts.append_move(move wconj)
-@@ -1018,6 +1025,29 @@ priv fn plan_and_run_relations(
+@@ -1161,6 +1169,29 @@ priv fn plan_and_run_once(
      } else {
          join_next(mut p, mut q, t, schema, env, ids, scans, steps.view_of(), 0, mut tuple, mut probes, mut acc, mut out)?
      }
@@ -727,8 +810,8 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
 +    }
      if !can_cache_steps || n < 2 || steps.len() != n { return (plan, .None) }
      let .Some(tidx0) = outer_tidx else { return (plan, .None) }
-     if collect_outer_src != .Some(s0) { return (plan, .None) }
-@@ -1092,7 +1122,7 @@ priv fn scan_relations(mut p: Pager, mut q: Query, t: TableRef, schema: Schema,
+     for s in 0..n {
+@@ -1254,7 +1285,7 @@ priv fn scan_relations(mut p: Pager, mut q: Query, t: TableRef, schema: Schema,
              scans.push(empty_source_scan())
          }
          total_cols += w
@@ -737,9 +820,11 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
          if q.sources[i].on is .Some(e) {
              if q.facts[e.raw].need > total_cols { fail Error.Unsupported }
          }
+diff --git a/bsqlite/query/join/probe.blood b/bsqlite/query/join/probe.blood
+index d0de6e4..59591f4 100644
 --- a/bsqlite/query/join/probe.blood
 +++ b/bsqlite/query/join/probe.blood
-@@ -126,6 +126,8 @@ priv struct Tuple {
+@@ -116,6 +116,8 @@ priv struct Tuple {
      priv max_pg: u64 = 0,
      priv reachable: u64 = 0,
      priv direct_cols: Vec<u32> = [],
@@ -748,7 +833,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
  }
  
  priv fn tuple_view(tuple: Tuple, t: TableRef, empty: [u64]) -> RowView {
-@@ -1075,6 +1077,25 @@ priv fn join_try_loaded(mut p: Pager, mut q: Query, t: TableRef, schema: Schema,
+@@ -1421,6 +1423,25 @@ priv fn join_try_loaded(mut p: Pager, mut q: Query, t: TableRef, schema: Schema,
      accept
  }
  
@@ -772,27 +857,21 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
 +}
 +
  @inline
- priv fn join_try_row(mut p: Pager, mut q: Query, t: TableRef, schema: Schema, env: Scope, ids: [u64], scans: [SourceScan], steps: [StepPlan], k: u64, rel: Relation, at: u64, bytes: u64, res: Residual, mut tuple: Tuple, mut probes: Vec<ProbeState>, mut acc: Acc, mut out: Output) -> bool needs { std.sys.Fs } fails { Error } {
-     join_step(mut tuple)?
-@@ -1085,6 +1106,7 @@ priv fn join_try_row(mut p: Pager, mut q: Query, t: TableRef, schema: Schema, en
-             tuple.values[sp.start + sp.packed_locals[j].to_u64()] = lend_join_val(vals[j], mut tuple.bytes)?
-         }
-         let accept: bool = join_try_loaded(mut p, mut q, t, schema, env, ids, scans, steps, k, res, mut tuple, mut probes, mut acc, mut out)?
-+        if accept && tuple.matched_right.len() > k && !tuple.matched_right[k].is_empty() { tuple.matched_right[k][at] = true }
-         clear_packed_tuple(sp.packed_locals.view_of(), sp.start, bytes, mut tuple)
-         return accept
-     }
-@@ -1092,6 +1114,7 @@ priv fn join_try_row(mut p: Pager, mut q: Query, t: TableRef, schema: Schema, en
-         tuple.values[sp.start + j] = lend_join_val(vals[j], mut tuple.bytes)?
-     }
+ priv fn load_join_step_row(sp: StepPlan, vals: [OwnedVal], mut tuple: Tuple) fails { Error } {
+     if sp.packed {
+@@ -1450,6 +1471,7 @@ priv fn join_try_row(mut p: Pager, mut q: Query, t: TableRef, schema: Schema, en
+     let sp: StepPlan = steps[k]
+     load_join_step_row(sp, rel.rows[at].vals.view_of(), mut tuple)?
      let accept: bool = join_try_loaded(mut p, mut q, t, schema, env, ids, scans, steps, k, res, mut tuple, mut probes, mut acc, mut out)?
 +    if accept && tuple.matched_right.len() > k && !tuple.matched_right[k].is_empty() { tuple.matched_right[k][at] = true }
-     for j in 0..sp.width { tuple.values[sp.start + j] = Val.Null }
-     tuple.bytes.truncate(bytes)
+     clear_join_step_row(sp, bytes, mut tuple)
      accept
+ }
+diff --git a/bsqlite/query/join/scan.blood b/bsqlite/query/join/scan.blood
+index 18e161c..30122c5 100644
 --- a/bsqlite/query/join/scan.blood
 +++ b/bsqlite/query/join/scan.blood
-@@ -554,7 +554,13 @@ priv fn join_next_step(mut p: Pager, mut q: Query, t: TableRef, schema: Schema,
+@@ -555,7 +555,13 @@ priv fn join_next_step(mut p: Pager, mut q: Query, t: TableRef, schema: Schema,
              }
          }
      }
@@ -807,63 +886,9 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
          // Unplaced slots are already Val.Null after initialization and backtrack.
          if eval_filters(q, t, sp.post_filters.view_of(), tuple, mut acc.tmp)? {
              if k + 1 == steps.len {
-@@ -958,7 +964,7 @@ priv fn materialize_src(mut p: Pager, q: Query, t: TableRef, schema: Schema, mut
- 
- priv fn plan_fixed(mut p: Pager, q: Query, t: TableRef, schema: Schema, mut env: Scope, ids: [u64], starts: [u64], widths: [u64], scans: [SourceScan], mut ests: Vec<SourceEstimate>, wconj: [Conjunct], all_safe: bool, tail_where: TailWhere, base_plan: Plan, mut retained: u64, mut tuple: Tuple, mut tmp: std.bytes.Bytes) -> (Vec<StepPlan>, Plan, bool) needs { std.sys.Fs } fails { Error } {
-     let n: u64 = ids.len
--    if ests[0].access is .Empty || (env.tables[ids[0]].outer is .None && env.tables[ids[0]].rows.len() == 0) {
-+    if tuple.matched_right.is_empty() && (ests[0].access is .Empty || (env.tables[ids[0]].outer is .None && env.tables[ids[0]].rows.len() == 0)) {
-         return ([], base_plan, true)
-     }
-     let placed: Vec<bool> = Vec.filled(n, false)
-@@ -967,14 +973,15 @@ priv fn plan_fixed(mut p: Pager, q: Query, t: TableRef, schema: Schema, mut env:
-     let outer_est: u64 = limit_cap_est(q, ests[0].est_rows)
-     for i in 0..n {
-         let id: u64 = ids[i]
--        let is_left: bool = q.sources[i].join is .Left
-+        let is_left: bool = q.sources[i].join is .Left | .Full
-+        let is_right: bool = q.sources[i].join is .Right | .Full
-         let has_on: bool = q.sources[i].on is .Some
-         let stripped_ws: Vec<u64> = []
-         let packed: bool = false
-         let packed_locals: Vec<u32> = []
-         let step: JoinStep = if i == 0 {
-             JoinStep.Walk(.All)
--        } else if !(q.sources[i].tvf_kind is .None) {
-+        } else if !(q.sources[i].tvf_kind is .None) && (!is_right || q.sources[i].tvf_lateral) {
-             JoinStep.Tvf(q.sources[i].tvf_kind, q.sources[i].tvf_args.clone(), .All)
-         } else {
-             let tidx: Option<u64> = env.tables[id].outer
-@@ -1002,7 +1009,7 @@ priv fn plan_fixed(mut p: Pager, q: Query, t: TableRef, schema: Schema, mut env:
-                 }
-             }
-             let single_exprs: Vec<ExprId> = []
--            if all_safe && tidx is .Some {
-+            if all_safe && !is_right && tidx is .Some {
-                 // Single-table ON predicates filter only matches for this source,
-                 // safe for both INNER and LEFT JOIN. Single-table WHERE predicates
-                 // are pushed only for INNER JOIN so LEFT JOIN NULL padding stays intact.
-@@ -1026,7 +1033,7 @@ priv fn plan_fixed(mut p: Pager, q: Query, t: TableRef, schema: Schema, mut env:
-                 } else {
-                     .None
-                 }
--                let idx_step: Option<(JoinStep, Vec<u64>)> = if tidx is .Some(ti) {
-+                let idx_step: Option<(JoinStep, Vec<u64>)> = if !is_right && tidx is .Some(ti) {
-                     try_build_index_step_many(q, schema, ti, hint, step_keys.view_of(), step_on_flags.view_of(), on_mode, outer_est, ests[i].est_rows)?
-                 } else { .None }
-                 if idx_step is .Some((built, stripped)) {
-@@ -1059,6 +1066,11 @@ priv fn plan_fixed(mut p: Pager, q: Query, t: TableRef, schema: Schema, mut env:
-                 JoinStep.Walk(.All)
-             }
-         }
-+        if is_right {
-+            let count = env.tables[id].rows.len()
-+            charge(mut retained, count)?
-+            tuple.matched_right[i] = Vec.filled(count, false)
-+        }
-         let post: Vec<ExprId> = []
-         if i + 1 < n || tail_where == .Inline {
-             for ci in 0..wconj.len {
+diff --git a/bsqlite/query/recursion.blood b/bsqlite/query/recursion.blood
+new file mode 100644
+index 0000000..f81775f
 --- /dev/null
 +++ b/bsqlite/query/recursion.blood
 @@ -0,0 +1,280 @@
@@ -1147,9 +1172,11 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
 +    for row in rows.rows { rows.retained += row.bytes }
 +    rows
 +}
+diff --git a/bsqlite/query/relation.blood b/bsqlite/query/relation.blood
+index 15094ea..34a1d93 100644
 --- a/bsqlite/query/relation.blood
 +++ b/bsqlite/query/relation.blood
-@@ -686,6 +686,7 @@ priv fn prepare_nested_mode(mut p: Pager, mut q: Query, s: Schema, mut env: Scop
+@@ -759,6 +759,7 @@ priv fn prepare_nested_mode(mut p: Pager, mut q: Query, s: Schema, mut env: Scop
          let target: ExprId = q.subqueries[i].target
          let kind: SubqueryKind = q.subqueries[i].kind
          let child: Query = parse_subquery(q.subqueries[i], mut env)?
@@ -1157,7 +1184,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
          let probe: ExprId = q.subqueries[i].probe
          let is_plain_sub: bool = q.subqueries[i].row_count == 0 && q.subqueries[i].row_pair == 0
          let in_empty_in: bool = is_plain_sub && sub_only_in_empty_row_in(q, target)
-@@ -699,13 +700,41 @@ priv fn prepare_nested_mode(mut p: Pager, mut q: Query, s: Schema, mut env: Scop
+@@ -772,6 +773,11 @@ priv fn prepare_nested_mode(mut p: Pager, mut q: Query, s: Schema, mut env: Scop
              q.arms.len() == 0 && q.sources.len() >= 1 && !q.subqueries[i].per_row &&
              q.group_by.len() == 0 && q.having is .None && q.agg_args.len() == 0 && !has_win_syntax(q) &&
              !q.defer_key_err &&
@@ -1169,10 +1196,11 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
              !(kind is .Membership && child.distinct) &&
              !(child.limit == .Some(0) || child.bad_limit_zero || (kind is .Membership && child.bad_limit is .Some))
          let saved_lits_d: u64 = q.lits.len()
-         let saved_sites_d: u64 = q.sites.len()
+@@ -779,7 +785,30 @@ priv fn prepare_nested_mode(mut p: Pager, mut q: Query, s: Schema, mut env: Scop
          let saved_probe_d: ExprNode = q.exprs[probe.raw]
-         let saved_child_d: Option<Query> = if !in_empty_in && references_outer(q, child) { .Some(child.clone()) } else { .None }
--        let lifted: Option<Correlation> = if in_empty_in { .None } else { decorrelate(mut p, mut q, probe, kind, s, mut env, depth, mut child) }
+         let has_rand_bounds: bool = child.bounds.len() > 0 && limit_plan_has_random(child.bounds[0])
+         let saved_child_d: Option<Query> = if !in_empty_in && !has_rand_bounds && references_outer(q, child) { .Some(child.clone()) } else { .None }
+-        let lifted: Option<Correlation> = if in_empty_in || has_rand_bounds { .None } else { decorrelate(mut p, mut q, probe, kind, s, mut env, depth, mut child) }
 +        // A nested subquery naming an outer column cannot ride the single-shot
 +        // decorrelated or lifted rewrites (the child runs once with no parent
 +        // rows); stand down and let the per-row engine carry the whole subtree.
@@ -1185,7 +1213,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
 +        // A decorrelation that succeeds with enclosing scopes set is refused
 +        // below; skip it and let the per-row engine carry the subquery instead.
 +        let scoped: bool = env.outer is .Some && !trig_scoped
-+        let lifted: Option<Correlation> = if in_empty_in || nested_outer || scoped { .None } else { decorrelate(mut p, mut q, probe, kind, s, mut env, depth, mut child) }
++        let lifted: Option<Correlation> = if in_empty_in || has_rand_bounds || nested_outer || scoped { .None } else { decorrelate(mut p, mut q, probe, kind, s, mut env, depth, mut child) }
 +        // A decorrelated lookup cannot carry a nested per-row subquery inside
 +        // it: the lookup runs once while the inner rows still vary. Stand the
 +        // rewrite down (restoring the nulled comparison) and run per row.
@@ -1200,7 +1228,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
          let per_row_proj_ok: bool = false
          let checked_proj: bool = lifted is .Some(c) && can_per_row_base &&
              (child.exprs[c.inner.raw].qualifier is .None ||
-@@ -714,8 +743,8 @@ priv fn prepare_nested_mode(mut p: Pager, mut q: Query, s: Schema, mut env: Scop
+@@ -788,8 +817,8 @@ priv fn prepare_nested_mode(mut p: Pager, mut q: Query, s: Schema, mut env: Scop
          let defer_proj: bool = checked_proj && sub_only_in_projection(mut p, q, target, false, s, mut env, depth)
          let extra_outer: bool = !defer_proj && lifted is .Some &&
              has_unqualified_outer_ref_mode(mut p, q, probe, mut child, s, mut env, depth, .None, true)?
@@ -1211,7 +1239,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
                  if saved_child_d is .Some(orig_child) {
                      q.lits.truncate(saved_lits_d)
                      q.sites.truncate(saved_sites_d)
-@@ -727,12 +756,23 @@ priv fn prepare_nested_mode(mut p: Pager, mut q: Query, s: Schema, mut env: Scop
+@@ -801,13 +830,24 @@ priv fn prepare_nested_mode(mut p: Pager, mut q: Query, s: Schema, mut env: Scop
              } else { fail Error.Unsupported }
          }
          if lifted is .Some && env.outer is .Some { fail Error.Unsupported }
@@ -1233,12 +1261,13 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
          let child_has_tvf: bool = for cs in child.sources { if !(cs.tvf_kind is .None) { break true } } else { false }
          let skip_tvf_lift: bool = can_per_row_shape && child.sources.len() == 1 && !(child.sources[0].tvf_kind is .None)
          let route_truth_per_row: bool = can_per_row_shape && (skip_tvf_lift || child_has_tvf)
--        let outer: bool = lifted is .None && !in_empty_in && !skip_tvf_lift && lift_projection(mut p, mut q, probe, mut child, s, mut env, depth)?
-+        let outer: bool = lifted is .None && !in_empty_in && !skip_tvf_lift && !nested_outer && lift_projection(mut p, mut q, probe, mut child, s, mut env, depth)?
+         let skip_lift: bool = skip_tvf_lift || (can_per_row_shape && has_rand_bounds)
+-        let outer: bool = lifted is .None && !in_empty_in && !skip_lift && lift_projection(mut p, mut q, probe, mut child, s, mut env, depth)?
++        let outer: bool = lifted is .None && !in_empty_in && !skip_lift && !nested_outer && lift_projection(mut p, mut q, probe, mut child, s, mut env, depth)?
          let outer_truth: bool = !in_empty_in && child_has_outer_truth_ref(q, probe, child, s, mut env)?
          if outer_truth && !route_truth_per_row { fail Error.Unsupported }
          let has_outer_ref: bool = lifted is .None && !outer && references_outer(q, child)
-@@ -757,7 +797,7 @@ priv fn prepare_nested_mode(mut p: Pager, mut q: Query, s: Schema, mut env: Scop
+@@ -832,7 +872,7 @@ priv fn prepare_nested_mode(mut p: Pager, mut q: Query, s: Schema, mut env: Scop
              outer_charge = ob
          }
          let allow_per_row: bool = !outer && can_per_row_shape
@@ -1247,7 +1276,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
              defer_nested_sub(mut env, mut q, i, target, pre_snap, false)?
              continue
          }
-@@ -1127,40 +1167,80 @@ priv fn source_data(mut p: Pager, s: Schema, mut env: Scope, src: Source, src_id
+@@ -1250,40 +1290,80 @@ priv fn source_data(mut p: Pager, s: Schema, mut env: Scope, src: Source, src_id
      fail Error.NotFound
  }
  
@@ -1332,7 +1361,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
  priv fn tvf_hidden_needs(q: Query, bindings: [CteBinding]) -> (bool, bool) {
      let need_j = false
      let need_r = false
-@@ -1193,10 +1273,8 @@ priv fn tvf_hidden_needs(q: Query, bindings: [CteBinding]) -> (bool, bool) {
+@@ -1316,10 +1396,8 @@ priv fn tvf_hidden_needs(q: Query, bindings: [CteBinding]) -> (bool, bool) {
      (need_j, need_r)
  }
  
@@ -1345,7 +1374,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
  /// Returns `false` when Pass 1 or Pass 2 statement-constant guards prove the query emits no
  /// joined rows (leaving shared source tables untouched; the caller substitutes empty scratch tables).
  priv fn eval_eager_tvfs(mut q: Query, t: TableRef, mut env: Scope, ids: [u64]) -> bool fails { Error } {
-@@ -1205,12 +1283,15 @@ priv fn eval_eager_tvfs(mut q: Query, t: TableRef, mut env: Scope, ids: [u64]) -
+@@ -1328,12 +1406,15 @@ priv fn eval_eager_tvfs(mut q: Query, t: TableRef, mut env: Scope, ids: [u64]) -
      if !has_any_tvf { return true }
      let empty_tuple = Tuple { values: [], bytes: std.bytes.Bytes.new(), key: std.bytes.Bytes.new(), sql: q.sql }
      let tmp = std.bytes.Bytes.new()
@@ -1362,7 +1391,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
          if q.sources[i].join is .Inner {
              if q.sources[i].on is .Some(oe) && !eval_tvf_const_guards(q, t, oe, empty_tuple, mut tmp)? {
                  return false
-@@ -1224,7 +1305,7 @@ priv fn eval_eager_tvfs(mut q: Query, t: TableRef, mut env: Scope, ids: [u64]) -
+@@ -1347,7 +1428,7 @@ priv fn eval_eager_tvfs(mut q: Query, t: TableRef, mut env: Scope, ids: [u64]) -
      let pass2_skip = false
      let no_pins: PinnedGuardState = new_pinned_guards(q, 0)
      let ri: u64 = q.sources.len()
@@ -1371,7 +1400,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
          ri -= 1
          if q.sources[ri].join is .Inner {
              if q.sources[ri].on is .Some(oe) && !eval_tvf_row_guards(mut q, t, 0, true, oe, empty_tuple, mut pass2_skip, mut no_pins, mut tmp)? {
-@@ -1235,20 +1316,23 @@ priv fn eval_eager_tvfs(mut q: Query, t: TableRef, mut env: Scope, ids: [u64]) -
+@@ -1358,20 +1439,23 @@ priv fn eval_eager_tvfs(mut q: Query, t: TableRef, mut env: Scope, ids: [u64]) -
      if q.filter is .Some(fe) && !eval_tvf_row_guards(mut q, t, 0, true, fe, empty_tuple, mut pass2_skip, mut no_pins, mut tmp)? {
          return false
      }
@@ -1408,9 +1437,11 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
      true
  }
  
+diff --git a/bsqlite/query/subquery.blood b/bsqlite/query/subquery.blood
+index 3937496..77005bd 100644
 --- a/bsqlite/query/subquery.blood
 +++ b/bsqlite/query/subquery.blood
-@@ -273,8 +273,12 @@ priv fn index_set(f: ExprFacts, lookup: SetTest, lits: [u8], mut set: Membership
+@@ -304,8 +304,12 @@ priv fn index_set(f: ExprFacts, lookup: SetTest, lits: [u8], mut set: Membership
      let has_deferred_errs: bool = set.poison_keys.len() > 0 || set.row_errs.len() > 0
      if is_scalar {
          // Grouping by the inner key is legal only when its equality
@@ -1425,7 +1456,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
              fail Error.Unsupported
          }
      } else if lookup.kind is .SelfIn && has_deferred_errs && coll != where_coll {
-@@ -652,23 +656,176 @@ priv fn trigger_outer_covers_parent_refs(parent: Query, child: Query, outer: Out
+@@ -683,23 +687,176 @@ priv fn trigger_outer_covers_parent_refs(parent: Query, child: Query, outer: Out
      true
  }
  
@@ -1607,7 +1638,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
  /// Lift one equi-correlation (qualified outer column, qualified or inner-owned
  /// unqualified inner column) from the inner WHERE. EXISTS becomes a set lookup.
  /// A single aggregate becomes a GROUP BY with the correct empty-set fallback;
-@@ -739,9 +896,51 @@ priv fn decorrelate(
+@@ -770,9 +927,51 @@ priv fn decorrelate(
          TestKind.Exists(false)
      } else if how is .ScalarValue && child.cols.len() == 1 && child.agg_args.len() == 1 &&
          child.limit is .None && child.order.len() == 0 && !child.distinct {
@@ -1660,7 +1691,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
          }
          grouped_agg = true
          TestKind.Scalar(fallback, 0)
-@@ -1253,6 +1452,15 @@ priv fn expr_can_return_subtype(q: Query, e: ExprId, depth: u32) -> bool {
+@@ -1298,6 +1497,15 @@ priv fn expr_can_return_subtype(q: Query, e: ExprId, depth: u32) -> bool {
              else { false },
          .Like(lk) => expr_can_return_subtype(q, lk.operand, next) || expr_can_return_subtype(q, lk.pattern, next) ||
              (lk.escape is .Some(es) && expr_can_return_subtype(q, es, next)),
@@ -1676,7 +1707,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
          .Call(c) => {
              if c.func is .BitNot { return false }
              if c.func is .Json(jf) && json_fn_returns_subtype(jf) { return true }
-@@ -2512,6 +2720,101 @@ priv fn sub_needed_for_proj(mut q: Query, row: RowView, target: ExprId, done: [b
+@@ -2441,6 +2649,102 @@ priv fn sub_needed_for_proj(mut q: Query, row: RowView, target: ExprId, done: [b
      .Need
  }
  
@@ -1745,6 +1776,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
 +    env.min_outer_depth = std.u32.MAX
 +    let kind = q.subqueries[si].kind
 +    let child = parse_subquery(q.subqueries[si], mut env)?
++    eval_scoped_bounds(mut child, q.subqueries[si].values.view_of(), mut env)?
 +    let c_charge: u64 = 0
 +    defer { env.retained -= c_charge }
 +    let (co, ce, cb) = charge_clone_outer_pair(mut env.retained, env.outer, env.outer_extra.view_of(), mode.depth + 1)?
@@ -1778,7 +1810,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
  priv fn reset_per_row_state(
      mut q: Query,
      mut env: Scope,
-@@ -2571,7 +2874,14 @@ priv fn run_correlated_rows(mut p: Pager, mut q: Query, t: TableRef, s: Schema,
+@@ -2500,7 +2804,14 @@ priv fn run_correlated_rows(mut p: Pager, mut q: Query, t: TableRef, s: Schema,
              } else { false }
              if hit { break true }
          } else { false }
@@ -1794,7 +1826,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
              q_scan.limit = q.limit
              q_scan.offset = q.offset
              if q.order.len() == 0 && q.offset == 0 && q.skip_proj > 0 { q_scan.skip_proj = q.skip_proj }
-@@ -2583,7 +2893,9 @@ priv fn run_correlated_rows(mut p: Pager, mut q: Query, t: TableRef, s: Schema,
+@@ -2512,7 +2823,9 @@ priv fn run_correlated_rows(mut p: Pager, mut q: Query, t: TableRef, s: Schema,
              q_scan.order.clear()
              q_scan.limit = .None
              q_scan.offset = 0
@@ -1804,7 +1836,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
          let rid_e = push_node(mut q_scan, if t.root != 0 && !t.without_rowid { ExprKind.Rowid } else { ExprKind.Lit(Val.Int(0)) })
          q_scan.facts.push(ExprFacts {})
          q_scan.cols.push(ProjCol { expr: rid_e, alias: .None, is_star: false })
-@@ -2617,14 +2929,20 @@ priv fn run_correlated_rows(mut p: Pager, mut q: Query, t: TableRef, s: Schema,
+@@ -2546,14 +2859,20 @@ priv fn run_correlated_rows(mut p: Pager, mut q: Query, t: TableRef, s: Schema,
          q_scan.resident = resident_slots(q_scan, t)
          let msink = Output.memory()
          let scan_mode = Run { destination: .Typed, depth: mode.depth + 1, header: false, pull: false, exists_only: false, trusted_indexes: mode.trusted_indexes }
@@ -1828,7 +1860,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
      q.stream = false
      let acc = accumulator_with_key(q, mode.header, env.hash_key)
      let base_lits = q.lits.len()
-@@ -2695,64 +3013,71 @@ priv fn run_correlated_rows(mut p: Pager, mut q: Query, t: TableRef, s: Schema,
+@@ -2624,65 +2943,71 @@ priv fn run_correlated_rows(mut p: Pager, mut q: Query, t: TableRef, s: Schema,
              let saved_row_td: Vec<TempDescEntry> = enter_temp_desc(mut env)
              let done: Vec<bool> = Vec.filled(q.subqueries.len(), false)
              let in_stack: Vec<bool> = Vec.filled(q.subqueries.len(), false)
@@ -1889,6 +1921,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
 -                env.min_outer_depth = std.u32.MAX
 -                let kind = q.subqueries[si].kind
 -                let child = parse_subquery(q.subqueries[si], mut env)?
+-                eval_scoped_bounds(mut child, q.subqueries[si].values.view_of(), mut env)?
 -                let c_charge: u64 = 0
 -                defer { env.retained -= c_charge }
 -                let (co, ce, cb) = charge_clone_outer_pair(mut env.retained, env.outer, env.outer_extra.view_of(), mode.depth + 1)?
@@ -1954,7 +1987,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
                      }
                  }
              }
-@@ -2760,6 +3085,10 @@ priv fn run_correlated_rows(mut p: Pager, mut q: Query, t: TableRef, s: Schema,
+@@ -2690,6 +3015,10 @@ priv fn run_correlated_rows(mut p: Pager, mut q: Query, t: TableRef, s: Schema,
              if sub_res is .Err(se) { fail se }
              if env.statements > max_stmts { max_stmts = env.statements }
              if env.spec_work > max_spec { max_spec = env.spec_work }
@@ -1965,10 +1998,12 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
              for ci in 0..q.cols.len() { let _ = pin_absorbed_consts(mut q, q.cols[ci].expr, mut pinned, 0) }
              for oi in 0..q.order.len() { let _ = pin_absorbed_consts(mut q, q.order[oi].expr, mut pinned, 0) }
              emit(mut p, q, rv, no_tail(), mut acc, mut out)?
+diff --git a/bsqlite/query/subquery/bind.blood b/bsqlite/query/subquery/bind.blood
+index c9b7350..2895d50 100644
 --- a/bsqlite/query/subquery/bind.blood
 +++ b/bsqlite/query/subquery/bind.blood
-@@ -279,6 +279,54 @@ priv fn sub_in_tvf_arg(q: Query, target: ExprId) -> bool {
-     false
+@@ -286,6 +286,54 @@ priv fn sub_in_tvf_arg(q: Query, target: ExprId) -> bool {
+     sub_tvf_arg_source(q, target) is .Some
  }
  
 +/// Whether the subquery feeds an aggregate's per-row inputs (its argument,
@@ -2022,9 +2057,11 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
  priv fn clone_outer_null(o: OuterScope) -> OuterScope {
      OuterScope {
          name: o.name.clone(),
+diff --git a/bsqlite/query/window/eval.blood b/bsqlite/query/window/eval.blood
+index 05b24f6..703cd2b 100644
 --- a/bsqlite/query/window/eval.blood
 +++ b/bsqlite/query/window/eval.blood
-@@ -249,9 +249,9 @@ priv fn row_triggers_sticky_real(
+@@ -250,9 +250,9 @@ priv fn row_triggers_sticky_real(
      st.real
  }
  
@@ -2036,7 +2073,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
      owned_of(v, Buf { row: b"", lits: b"", agg: tmp.view_of() })
  }
  
-@@ -502,7 +502,7 @@ priv fn eval_partition(
+@@ -503,7 +503,7 @@ priv fn eval_partition(
                  for pos in 0..m {
                      win_step_agg(q, t, win, perm[ps + pos].to_u64(), aspec, mut st, mut aux, mut retained, mut aux_ret, mut tmp)?
                  }
@@ -2045,7 +2082,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
                  if aux_ret > 0 {
                      aux = AggAux { hash_key }
                      retained -= aux_ret
-@@ -601,7 +601,7 @@ priv fn eval_partition(
+@@ -602,7 +602,7 @@ priv fn eval_partition(
                      for pos in 0..m {
                          let ri: u64 = perm[ps + pos].to_u64()
                          win_step_agg(q, t, win, ri, aspec, mut st, mut aux, mut retained, mut aux_ret, mut tmp)?
@@ -2054,7 +2091,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
                          store_out(mut out, ri * nw + wi, move res, mut retained)?
                      }
                  } else if grp_starts.len() > 1 {
-@@ -612,7 +612,7 @@ priv fn eval_partition(
+@@ -613,7 +613,7 @@ priv fn eval_partition(
                          for pos in gs..ge {
                              win_step_agg(q, t, win, perm[ps + pos].to_u64(), aspec, mut st, mut aux, mut retained, mut aux_ret, mut tmp)?
                          }
@@ -2063,7 +2100,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
                          for pos in gs..ge {
                              store_out(mut out, perm[ps + pos].to_u64() * nw + wi, res.clone(), mut retained)?
                          }
-@@ -621,7 +621,7 @@ priv fn eval_partition(
+@@ -622,7 +622,7 @@ priv fn eval_partition(
                      for pos in 0..m {
                          win_step_agg(q, t, win, perm[ps + pos].to_u64(), aspec, mut st, mut aux, mut retained, mut aux_ret, mut tmp)?
                      }
@@ -2072,7 +2109,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
                      if aux_ret > 0 {
                          aux = AggAux { hash_key }
                          retained -= aux_ret
-@@ -799,7 +799,7 @@ priv fn eval_partition(
+@@ -800,7 +800,7 @@ priv fn eval_partition(
                              res = pf_last_res.clone()
                          } else {
                              pf_last_res = OwnedVal.Null
@@ -2081,7 +2118,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
                              if !(v is .Text | .Blob) {
                                  pf_last_res = v.clone()
                                  pf_last_hi = hi
-@@ -829,7 +829,7 @@ priv fn eval_partition(
+@@ -830,7 +830,7 @@ priv fn eval_partition(
                                  win_step_agg(q, t, win, perm[ps + j].to_u64(), aspec, mut st, mut aux, mut retained, mut aux_ret, mut tmp)?
                              }
                          }
@@ -2090,22 +2127,22 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
                          if track_sticky_real && st.real { sticky_real = true }
                          if aux_ret > 0 {
                              aux = AggAux { hash_key }
+diff --git a/bsqlite/query_tests.blood b/bsqlite/query_tests.blood
+index 1427daa..242d37c 100644
 --- a/bsqlite/query_tests.blood
 +++ b/bsqlite/query_tests.blood
-@@ -330,11 +330,7 @@ test "correlated scalar projections, self-key IN and schema views execute cleanl
+@@ -323,9 +323,7 @@ test "correlated scalar projections, self-key IN and schema views execute cleanl
          std.sys.Fs.write("/p", fixture(FIXTURE_R9))?
          assert r9_sql("/p", "SELECT x.id, (SELECT y.b FROM d y WHERE y.a = x.a ORDER BY y.id DESC LIMIT 1) FROM d x ORDER BY x.id")? == "1\tw\n2\tw\n3\tz\n4\tw\n"
          assert r9_sql("/p", "SELECT x.id, x.id IN (SELECT y.id FROM d y WHERE y.id = x.id AND y.a = 10), x.id NOT IN (SELECT y.id FROM d y WHERE y.id = x.id AND y.a = 10) FROM d x ORDER BY x.id")? == "1\t1\t0\n2\t1\t0\n3\t0\t1\n4\t1\t0\n"
--        let unsupported: bool = try {
--            let _ = r9_sql("/p", "SELECT x.id FROM d x WHERE EXISTS (SELECT 1 FROM d y WHERE y.id < x.id)")?
--            false
--        } catch { e => e is .Unsupported }
--        assert unsupported
+-        assert (try r9_sql("/p",
+-            "SELECT x.id FROM d x WHERE EXISTS (SELECT 1 FROM d y WHERE y.id < x.id)",
+-        )) is .Err(.Unsupported)
 +        assert r9_sql("/p", "SELECT x.id FROM d x WHERE EXISTS (SELECT 1 FROM d y WHERE y.id < x.id)")? == "2\n3\n4\n"
          let p: Pager = Pager.open("/p")?
          defer Pager.close(move p)
          let s: Schema = load_schema(mut p)?
-@@ -389,6 +385,9 @@ test "correlated self-key membership refuses DISTINCT and EXISTS drops it" {
+@@ -380,6 +378,9 @@ test "correlated self-key membership refuses DISTINCT and EXISTS drops it" {
          assert write_test_script("SELECT a.x IN (SELECT b.y FROM b WHERE a.x = b.y), a.x NOT IN (SELECT b.y FROM b WHERE a.x = b.y) FROM a")? == "1\t0\n"
          // A DISTINCT projection deduplicates under the inner collation after the
          // lift compared under the outer one, so the set can lose a matching row.
@@ -2113,9 +2150,9 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
 +        // collation, so NOCASE-kept 'A' misses BINARY probe 'a'. Refuse until
 +        // the probe carries the child's comparison rule.)
          let _ = write_test_script("DROP TABLE a; DROP TABLE b; CREATE TABLE a(x TEXT COLLATE BINARY); CREATE TABLE b(y TEXT COLLATE NOCASE); INSERT INTO a VALUES('a'); INSERT INTO b VALUES('A'),('a')")?
-         let distinct_membership: bool = try {
-             let _ = write_test_script("SELECT a.x IN (SELECT DISTINCT b.y FROM b WHERE b.y = a.x) FROM a")?
-@@ -3118,34 +3117,34 @@ test "correlated WHERE accepts unqualified inner columns across forms, aliases,
+         assert (try write_test_script(
+             "SELECT a.x IN (SELECT DISTINCT b.y FROM b WHERE b.y = a.x) FROM a",
+@@ -3020,34 +3021,34 @@ test "correlated WHERE accepts unqualified inner columns across forms, aliases,
          assert tp_rows(mut db, "SELECT id FROM mum WHERE EXISTS (SELECT 1 FROM kid WHERE id = mum.id)") == "ERR:Unsupported"
          assert tp_rows(mut db, "SELECT id FROM mum WHERE EXISTS (SELECT 1 FROM kid WHERE mum.id = id)") == "ERR:Unsupported"
          assert tp_rows(mut db, "SELECT id FROM mum WHERE EXISTS (SELECT 1 FROM wr WHERE rowid = mum.id)") == "ERR:Unsupported"
@@ -2169,7 +2206,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
          assert tp_exec_err(mut db, "CREATE TABLE tr_d(x INT); CREATE TRIGGER tr_dec_u AFTER INSERT ON tr_s BEGIN DELETE FROM tr_d WHERE EXISTS (SELECT 1 FROM tr_u AS new WHERE EXISTS (SELECT 1 FROM tr_u AS v WHERE x = new.x)); END;") == "OK"
          assert tp_exec_err(mut db, "INSERT INTO tr_s VALUES (2);") == "ERR:Unsupported"
          assert tp_exec_err(mut db, "DROP TRIGGER tr_dec_u;") == "OK"
-@@ -3156,7 +3155,7 @@ test "correlated WHERE accepts unqualified inner columns across forms, aliases,
+@@ -3058,7 +3059,7 @@ test "correlated WHERE accepts unqualified inner columns across forms, aliases,
          // Reversed main. qualifier, nested CTE shadowing outer CTE, and per-row projection fallback with extra outer ref.
          assert tp_rows(mut db, "SELECT id FROM mum WHERE EXISTS (SELECT 1 FROM kid WHERE main.mum.id = parent) ORDER BY id") == "1"
          assert tp_rows(mut db, "WITH k AS (SELECT 1 AS a, 99 AS secret) SELECT id FROM mum WHERE EXISTS (WITH k AS (SELECT 2 AS a) SELECT 1 FROM k WHERE a = mum.id) ORDER BY id") == "2"
@@ -2178,9 +2215,11 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
          assert tp_rows(mut db, "SELECT (SELECT max(val) FROM kid WHERE parent = mum.id AND mum.only_m = 5) FROM mum ORDER BY id") == "200;NULL;NULL"
          assert tp_rows(mut db, "SELECT (SELECT max(val) FROM kid WHERE parent = mum.id AND only_m = 5) FROM mum ORDER BY id") == "ERR:Unsupported"
          assert tp_rows(mut db, "SELECT (SELECT value FROM json_each(j) WHERE type = d.kind) FROM (SELECT '[42]' AS j, 'integer' AS kind) d") == "42"
+diff --git a/bsqlite/schema.blood b/bsqlite/schema.blood
+index 06648f1..b18c1ef 100644
 --- a/bsqlite/schema.blood
 +++ b/bsqlite/schema.blood
-@@ -49,6 +49,10 @@ pub struct ColSpec {
+@@ -123,6 +123,10 @@ pub struct ColSpec {
      pub has_coll: bool = true,
      pub source: u32 = 0,
      priv visibility: Visibility = .Visible,
@@ -2191,9 +2230,11 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
      pub pk: bool,
      pub integer_pk: bool,
      pub not_null: bool = false,
+diff --git a/bsqlite/schema/introspect.blood b/bsqlite/schema/introspect.blood
+index dfb1c04..6143aab 100644
 --- a/bsqlite/schema/introspect.blood
 +++ b/bsqlite/schema/introspect.blood
-@@ -71,7 +71,7 @@ priv fn table_def_for_with_key(t: Table, hash_key: std.crypto.SipKey) -> Option<
+@@ -58,7 +58,7 @@ priv fn table_def_for_with_key(t: Table, hash_key: std.crypto.SipKey) -> Option<
          Error.Corrupt => .None,
          Error.InvalidHeader => .None,
          Error.Unsupported => .None,
@@ -2202,7 +2243,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
          Error.NotFound => .None,
          Error.Usage => .None,
          Error.Ambiguous => .None,
-@@ -128,7 +128,7 @@ priv fn view_type_overrides(cat: Catalog, view: CommonTable, count: u64) -> Vec<
+@@ -116,7 +116,7 @@ priv fn view_type_overrides(cat: Catalog, view: CommonTable, count: u64) -> Vec<
          Error.Corrupt => return [],
          Error.InvalidHeader => return [],
          Error.Unsupported => return [],
@@ -2211,9 +2252,11 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
          Error.NotFound => return [],
          Error.Usage => return [],
          Error.Ambiguous => return [],
+diff --git a/bsqlite/sql.blood b/bsqlite/sql.blood
+index 150df94..0b99d15 100644
 --- a/bsqlite/sql.blood
 +++ b/bsqlite/sql.blood
-@@ -141,7 +141,16 @@ priv struct LikeArg {
+@@ -194,7 +194,16 @@ priv fn expr_std_children(kind: ExprKind) -> Option<ExprChildren> {
  }
  
  @derive(Copy, Eq, Show)
@@ -2231,7 +2274,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
  
  @derive(Copy, Eq, Show)
  pub struct AggArg {
-@@ -188,10 +197,10 @@ priv enum Scalar {
+@@ -241,10 +250,10 @@ priv enum Scalar {
  }
  
  @derive(Copy)
@@ -2244,7 +2287,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
  
  @derive(Copy, Eq, Show)
  priv enum NullPlacement { Native, First, Last }
-@@ -216,6 +225,7 @@ priv struct Source {
+@@ -269,6 +278,7 @@ priv struct Source {
      priv is_base_table: bool = false,
      priv after_with: bool = false,
      priv cross: bool = false,
@@ -2252,7 +2295,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
      priv name: str,
      priv alias: Option<str>,
      priv sql: str,
-@@ -277,6 +287,7 @@ priv struct ProjCol {
+@@ -331,6 +341,7 @@ priv struct ProjCol {
      priv expr: ExprId,
      priv alias: Option<str>,
      priv is_star: bool,
@@ -2260,7 +2303,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
      priv label: str = "",
  }
  
-@@ -290,6 +301,7 @@ priv struct OrderKey {
+@@ -344,6 +355,7 @@ priv struct OrderKey {
      priv is_ord: bool,
      priv ord: i64,
      priv ord_at: u32,
@@ -2268,7 +2311,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
  }
  
  /// A `GROUP BY` term that was written as a bare integer, parallel to `group_by`.
-@@ -385,6 +397,9 @@ pub struct Query {
+@@ -441,6 +453,9 @@ pub struct Query {
      pub row_order: Option<bool> = .None,
      pub needs_sample: bool = false,
      pub agg_args: Vec<AggArg>,
@@ -2278,7 +2321,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
      priv windows: Vec<WinExpr> = [],
      priv window_defs: Vec<WinDef> = [],
      pub win_parts: Vec<ExprId> = [],
-@@ -730,24 +745,26 @@ priv fn aggregate_of(name: str) -> Option<Aggregate> {
+@@ -783,24 +798,26 @@ priv fn aggregate_of(name: str) -> Option<Aggregate> {
  /// record entries there) and, when `max_terms` is `.Some`, rejecting more
  /// than `limit` terms with `.Sql`. Zero-argument calls pass `.None` because
  /// SQLite discards their `ORDER BY` clause before enforcing `SQLITE_LIMIT_COLUMN`.
@@ -2314,7 +2357,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
  }
  
  priv fn parse_aggregate(mut p: Parser, mut q: Query, func: Aggregate, require_sep: bool) -> ExprId fails { Error } {
-@@ -780,11 +797,10 @@ priv fn parse_aggregate(mut p: Parser, mut q: Query, func: Aggregate, require_se
+@@ -833,11 +850,10 @@ priv fn parse_aggregate(mut p: Parser, mut q: Query, func: Aggregate, require_se
          separator = .Some(parse_expr(mut p, mut q, 0)?)
      }
      if require_sep && separator is .None { fail Error.Sql { at: p.peek().off } }
@@ -2328,7 +2371,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
      }
      p.expect_punct(')')?
      let filter: Option<ExprId> = .None
-@@ -795,19 +811,73 @@ priv fn parse_aggregate(mut p: Parser, mut q: Query, func: Aggregate, require_se
+@@ -848,19 +864,73 @@ priv fn parse_aggregate(mut p: Parser, mut q: Query, func: Aggregate, require_se
          p.expect_punct(')')?
      }
      let over_here: bool = is_over_clause(p)
@@ -2405,9 +2448,11 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
      push_node(mut q, ExprKind.Agg(index))
  }
  
+diff --git a/bsqlite/sql/bind.blood b/bsqlite/sql/bind.blood
+index c626154..cfe8502 100644
 --- a/bsqlite/sql/bind.blood
 +++ b/bsqlite/sql/bind.blood
-@@ -212,6 +212,11 @@ priv fn outer_qual_matches(outer: OuterScope, qualifier: str) -> bool {
+@@ -213,6 +213,11 @@ priv fn outer_qual_matches(outer: OuterScope, qualifier: str) -> bool {
      outer.name is .Some(on) && name_eq(on, qualifier)
  }
  
@@ -2419,7 +2464,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
  priv fn in_scope_str(q: Query, source: u32, qualifier: Option<str>, require_main: bool) -> bool {
      if require_main && (source.to_u64() >= q.sources.len() || !q.sources[source].is_main_table) { return false }
      let .Some(qual) = qualifier else { return true }
-@@ -247,7 +252,9 @@ priv fn resolve_column_mode(q: Query, t: TableRef, name: str, qualifier: Option<
+@@ -248,7 +253,9 @@ priv fn resolve_column_mode(q: Query, t: TableRef, name: str, qualifier: Option<
          if c.visibility is .Merged | .MergedHidden && (qualifier is .None || found is .Some) { continue }
          if !name_eq(c.name, name) { continue }
          if found is .Some { fail Error.Ambiguous }
@@ -2430,7 +2475,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
      }
      if found is .Some { return found }
      if magic {
-@@ -375,6 +382,14 @@ priv fn expand_stars(mut q: Query, t: TableRef) -> Vec<(u32, u32)> fails { Error
+@@ -376,6 +383,14 @@ priv fn expand_stars(mut q: Query, t: TableRef) -> Vec<(u32, u32)> fails { Error
              let c: ColSpec = t.cols[i]
              if !in_scope(q, c.source, qualifier, false) || (c.visibility is .Rowid | .Hidden | .MergedHidden | .Internal) { continue }
              if c.visibility is .Merged && qualifier is .None { continue }
@@ -2445,7 +2490,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
              let target: u32 = if remap.len() > 0 { remap[i] } else { i.to_u32() }
              if target == std.u32.MAX { fail Error.Ambiguous }
              if target != i.to_u32() && c.name != t.cols[target].name { labels.push((expanded.len().to_u32(), i.to_u32())) }
-@@ -685,6 +700,20 @@ priv fn bind_names(mut q: Query, t: TableRef) fails { Error } {
+@@ -688,6 +703,20 @@ priv fn bind_names(mut q: Query, t: TableRef) fails { Error } {
      }
  }
  
@@ -2466,7 +2511,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
  /// Validates a bound TVF argument (rejecting self/later columns, windows, and
  /// aggregates) and returns true when it references an earlier local source.
  priv fn bind_check_tvf_arg(q: Query, e: ExprId, max_col: u64, depth: u32) -> bool fails { Error } {
-@@ -762,6 +791,11 @@ priv enum ExprScanMode {
+@@ -735,6 +764,11 @@ priv enum ExprScanMode {
      EpCollInclAgg,
      Reaches(ExprId),
      UnqualAlias(u64),
@@ -2478,7 +2523,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
  }
  
  priv fn expr_matches_mode(q: Query, e: ExprId, depth: u32, mode: ExprScanMode) -> bool {
-@@ -778,8 +812,17 @@ priv fn expr_matches_mode(q: Query, e: ExprId, depth: u32, mode: ExprScanMode) -
+@@ -751,8 +785,17 @@ priv fn expr_matches_mode(q: Query, e: ExprId, depth: u32, mode: ExprScanMode) -
          }
          return false
      }
@@ -2497,7 +2542,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
      let next = depth + 1
      match q.exprs[e.raw].kind {
          .Agg(i) => {
-@@ -921,7 +964,8 @@ priv fn expr_scope_ref(q: Query, e: ExprId, depth: u32) -> ScopeRef fails { Erro
+@@ -894,7 +937,8 @@ priv fn expr_scope_ref(q: Query, e: ExprId, depth: u32) -> ScopeRef fails { Erro
          .Outer
      } else if sub_idx is .Some(si) {
          let sub = q.subqueries[si]
@@ -2507,7 +2552,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
          let s = sub.scope_ref
          if node.kind is .Lit {
              s = merge_scope_ref(s, expr_scope_ref(q, sub.probe, next)?)
-@@ -1120,7 +1164,18 @@ priv fn expression_facts(q: Query, t: TableRef, node: ExprNode) -> ExprFacts fai
+@@ -1069,7 +1113,18 @@ priv fn expression_facts(q: Query, t: TableRef, node: ExprNode) -> ExprFacts fai
              }
          }
          .Call(x) => {
@@ -2527,7 +2572,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
              if x.func is .Cast(aff) {
                  f.aff = aff
                  f.declared = q.facts[q.args[x.first].raw].declared
-@@ -1237,6 +1292,7 @@ priv fn bind_query(mut q: Query, t: TableRef) fails { Error } {
+@@ -1189,6 +1244,7 @@ priv fn bind_query(mut q: Query, t: TableRef) fails { Error } {
          }
      }
      bind_names(mut q, t)?
@@ -2535,7 +2580,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
      fts_reject_unlowered(q)?
      bind_defaults(mut q, t)?
      for i in 0..q.exprs.len() {
-@@ -1348,6 +1404,7 @@ priv fn bind_query(mut q: Query, t: TableRef) fails { Error } {
+@@ -1300,6 +1356,7 @@ priv fn bind_query(mut q: Query, t: TableRef) fails { Error } {
          let e: ExprId = q.cols[i].expr
          let kind: ExprKind = q.exprs[e.raw].kind
          if !q.stream || !(kind is .Col) { record_need(mut q, e, q.has_agg) }
@@ -2543,9 +2588,11 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
          if q.derived && i < derived_names.len() && derived_names[i] is .Some(span) &&
              (kind is .Col(_) || kind is .Rowid || q.exprs[e.raw].from_outer) {
              let written: str = span_str(q.lits.view_of(), span)
+diff --git a/bsqlite/sql/clauses.blood b/bsqlite/sql/clauses.blood
+index 9399896..268ead4 100644
 --- a/bsqlite/sql/clauses.blood
 +++ b/bsqlite/sql/clauses.blood
-@@ -274,9 +274,9 @@ priv fn parse_order(mut p: Parser, mut q: Query) fails { Error } {
+@@ -276,9 +276,9 @@ priv fn parse_order(mut p: Parser, mut q: Query) fails { Error } {
          let start: u64 = p.pos
          let e: ExprId = parse_expr(mut p, mut q, 0)?
          let od: Ordinal = ordinal_of(p, q, start, e)
@@ -2558,7 +2605,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
          let desc: bool = false
          if p.word("DESC") { p.pos += 1; desc = true }
          else if p.word("ASC") { p.pos += 1 }
-@@ -284,7 +284,7 @@ priv fn parse_order(mut p: Parser, mut q: Query) fails { Error } {
+@@ -286,7 +286,7 @@ priv fn parse_order(mut p: Parser, mut q: Query) fails { Error } {
          if p.consume("NULLS") {
              if p.consume("LAST") { nulls = .Last } else { p.expect("FIRST")?; nulls = .First }
          }
@@ -2567,7 +2614,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
          if p.punct(',') { p.pos += 1 } else { break }
      }
  }
-@@ -569,7 +569,8 @@ priv fn ident_list(mut p: Parser) -> Vec<str> fails { Error } {
+@@ -586,7 +586,8 @@ priv fn ident_list(mut p: Parser) -> Vec<str> fails { Error } {
  }
  
  priv fn parse_ctes(mut p: Parser, mut q: Query) fails { Error } {
@@ -2577,7 +2624,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
      loop {
          let name: str = p.ident()?
          for c in q.ctes { if name_eq(c.name, name) { fail Error.Sql { at: p.peek().off } } }
-@@ -605,7 +606,7 @@ priv fn join_modifier_bit(b: [u8], t: Token) -> u8 {
+@@ -622,7 +623,7 @@ priv fn join_modifier_bit(b: [u8], t: Token) -> u8 {
      0
  }
  
@@ -2586,7 +2633,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
      let first_at: u64 = p.peek().off
      let bits: u8 = 0
      let count: u8 = 0
-@@ -624,14 +625,16 @@ priv fn parse_join_kind(mut p: Parser) -> Option<(JoinKind, bool)> fails { Error
+@@ -641,14 +642,16 @@ priv fn parse_join_kind(mut p: Parser) -> Option<(JoinKind, bool)> fails { Error
      if (is_inner && (is_outer_side || has_outer)) || (has_outer && !is_outer_side) {
          fail Error.Sql { at: first_at }
      }
@@ -2606,7 +2653,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
      loop {
          if q.sources.len() >= 16 { fail Error.Unsupported }
          let name: str = ""
-@@ -690,14 +693,16 @@ priv fn parse_sources(mut p: Parser, mut q: Query) fails { Error } {
+@@ -705,14 +708,16 @@ priv fn parse_sources(mut p: Parser, mut q: Query) fails { Error } {
          let on: Option<ExprId> = .None
          let using_cols: Vec<str> = []
          if !(join is .First) {
@@ -2626,7 +2673,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
      }
  }
  
-@@ -706,7 +711,7 @@ priv fn empty_query() -> Query {
+@@ -721,7 +726,7 @@ priv fn empty_query() -> Query {
      Query {
          exprs: [], args: [], facts: [], lits: [], cols: [], sources: [], ctes: [], arms: [], subqueries: [], sets: [], value_rows: [],
          filter: .None, group_by: [], group_ord: [], having: .None, order: [],
@@ -2635,6 +2682,8 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
          has_agg: false, stream: false, defaults: [],
      }
  }
+diff --git a/bsqlite/sql/expr.blood b/bsqlite/sql/expr.blood
+index d6ed15d..2b8dbc7 100644
 --- a/bsqlite/sql/expr.blood
 +++ b/bsqlite/sql/expr.blood
 @@ -143,12 +143,8 @@ priv fn parse_call(mut p: Parser, mut q: Query, name: str) -> ExprId fails { Err
@@ -2652,9 +2701,11 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
      if aggregate_of(name) is .Some(func) { return parse_aggregate(mut p, mut q, func, false)? }
      if win_fn_of(name) is .Some(wf) { return parse_builtin_window(mut p, mut q, wf, at)? }
      if name_eq(name, "cast") {
+diff --git a/bsqlite/storage/pager.blood b/bsqlite/storage/pager.blood
+index 7cb5aad..bde869f 100644
 --- a/bsqlite/storage/pager.blood
 +++ b/bsqlite/storage/pager.blood
-@@ -296,6 +296,7 @@ pub struct Pager {
+@@ -301,6 +301,7 @@ pub struct Pager {
      pub err_primary: i32 = 0,
      /// Optional SQLite extended error code recorded right before failing (e.g. UNIQUE = 2067).
      pub err_ext: i32 = 0,
@@ -2662,6 +2713,8 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
      /// PRAGMA busy_timeout in milliseconds (0..2^31-1).
      pub busy_timeout_ms: i64 = 0,
      /// The last published WAL index header this connection's snapshot follows.
+diff --git a/bsqlite/tcl_parity_d_tests.blood b/bsqlite/tcl_parity_d_tests.blood
+index 9898ba9..26aa746 100644
 --- a/bsqlite/tcl_parity_d_tests.blood
 +++ b/bsqlite/tcl_parity_d_tests.blood
 @@ -25,7 +25,7 @@ priv fn tpd_params(mut db: Database, sql: str, params: [OwnedVal]) -> str needs
@@ -2742,9 +2795,11 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
          assert tp_exec_err(mut db, "DELETE FROM fg_t WHERE EXISTS(SELECT 1 AS x, 0 AS \"true\" WHERE (SELECT x FROM fg_u AS fg_t WHERE true OR fg_t.a));") == "ERR:Unsupported"
          assert tp_exec_err(mut db, "DELETE FROM fg_t WHERE EXISTS(SELECT 0 AS \"true\" WHERE (SELECT fg_t.a OR true FROM fg_u AS fg_t));") == "ERR:Unsupported"
          assert tp_exec_err(mut db, "DELETE FROM fg_t WHERE EXISTS(SELECT 1 AS x, 0 AS \"true\" WHERE (SELECT fg_t.a FROM fg_u AS fg_t WHERE true));") == "ERR:Unsupported"
+diff --git a/bsqlite/tcl_parity_tests.blood b/bsqlite/tcl_parity_tests.blood
+index cfff511..d17bab6 100644
 --- a/bsqlite/tcl_parity_tests.blood
 +++ b/bsqlite/tcl_parity_tests.blood
-@@ -111,12 +111,12 @@ test "tcl_parity: aggregate in ORDER BY and HAVING on non-aggregate SELECT" {
+@@ -112,12 +112,12 @@ test "tcl_parity: aggregate in ORDER BY and HAVING on non-aggregate SELECT" {
                  "SELECT f1 FROM test1 HAVING count(*) > 0 ORDER BY min(f1)",
                  "SELECT 1 HAVING count(*) > 0",
                  "SELECT 1 FROM (SELECT 1) HAVING count(*) > 0",
@@ -2758,7 +2813,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
              assert tp_exec_err(mut db, "INSERT INTO test1(f1) SELECT f1 FROM test1 ORDER BY min(f1)") == "ERR:Unsupported"
              assert tp_rows(mut db, "SELECT f1 FROM test1 ORDER BY f1") == "11;33"
  
-@@ -223,7 +223,7 @@ test "tcl_parity: compound ORDER BY qualified, main-qualified, alias, and right-
+@@ -224,7 +224,7 @@ test "tcl_parity: compound ORDER BY qualified, main-qualified, alias, and right-
              assert tp_rows(mut db, "SELECT b FROM t1 UNION SELECT c FROM t1 ORDER BY other.t1.b") == "ERR:NotFound"
              assert tp_rows(mut db, "SELECT b+1 FROM t1 UNION SELECT c FROM t1 ORDER BY t1.b") == "ERR:NotFound"
              assert tp_rows(mut db, "SELECT b+1 FROM t1 UNION SELECT 10 ORDER BY \"b+1\"") == "ERR:NotFound"
@@ -2767,7 +2822,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
  
              // Stars, rowid/IPK equivalence, UNION ALL / INTERSECT / EXCEPT, VALUES, and COLLATE.
              assert tp_rows(mut db, "SELECT * FROM t1 UNION SELECT * FROM t2 ORDER BY t1.b") == "2,1,20;3,2,30;1,3,10"
-@@ -512,8 +512,8 @@ test "tcl_parity: JOIN modifier bitmask and bare OUTER alias rejection" {
+@@ -513,8 +513,8 @@ test "tcl_parity: JOIN modifier bitmask and bare OUTER alias rejection" {
          // Also works inside CREATE VIEW (StoredRead).
          let _ = db.exec("CREATE VIEW vj AS SELECT t1.a, t2.c FROM t1 OUTER LEFT JOIN t2 ON t1.b=t2.b")?
          assert tp_rows(mut db, "SELECT * FROM vj ORDER BY a") == "1,9;3,NULL"
@@ -2778,7 +2833,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
              "SELECT * FROM t1 OUTER LEFT NATURAL JOIN t2",
              "SELECT * FROM t1 LEFT NATURAL OUTER JOIN t2",
              "SELECT * FROM t1 OUTER NATURAL LEFT JOIN t2",
-@@ -525,7 +525,7 @@ test "tcl_parity: JOIN modifier bitmask and bare OUTER alias rejection" {
+@@ -526,7 +526,7 @@ test "tcl_parity: JOIN modifier bitmask and bare OUTER alias rejection" {
              "SELECT * FROM t1 LEFT RIGHT JOIN t2 ON t1.b=t2.b",
              "SELECT * FROM t1 FULL LEFT JOIN t2 ON t1.b=t2.b",
          ] {
@@ -2787,7 +2842,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
          }
          // Invalid JOIN combinations and bare OUTER aliases report Sql.
          for bad in [
-@@ -682,14 +682,26 @@ test "tcl_parity: honest Unsupported for WITH DML, LIMIT subquery, and aggregate
+@@ -683,14 +683,26 @@ test "tcl_parity: honest Unsupported for WITH DML, LIMIT subquery, and aggregate
          assert tp_prep_err(mut db, "SELECT a FROM t ORDER BY a LIMIT count(*) + (SELECT 1)") == "ERR:Sql"
          assert tp_prep_err(mut db, "SELECT a FROM t ORDER BY a LIMIT (SELECT 1) + count(*)") == "ERR:Sql"
  
@@ -2816,7 +2871,7 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
              "SELECT count(ORDER BY a) FROM t",
              "SELECT count(ALL ORDER BY a) FROM t",
              "SELECT count(ALL a ORDER BY a) FROM t",
-@@ -745,3 +757,64 @@ test "tcl_parity: honest Unsupported for WITH DML, LIMIT subquery, and aggregate
+@@ -746,3 +758,64 @@ test "tcl_parity: honest Unsupported for WITH DML, LIMIT subquery, and aggregate
          }
      }
  }
@@ -2881,9 +2936,11 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
 +        }
 +    }
 +}
+diff --git a/bsqlite/write/fast_dml_tests.blood b/bsqlite/write/fast_dml_tests.blood
+index f513a7e..5e3623a 100644
 --- a/bsqlite/write/fast_dml_tests.blood
 +++ b/bsqlite/write/fast_dml_tests.blood
-@@ -2098,7 +2098,7 @@ priv fn fd_bs_err_tag(e: Error) -> u8 {
+@@ -2145,7 +2145,7 @@ priv fn fd_bs_err_tag(e: Error) -> u8 {
          .Corrupt => 12,
          .InvalidHeader => 13,
          .Unsupported => 14,
@@ -2892,9 +2949,11 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
          .NotFound => 16,
          .Usage => 17,
          .Ambiguous => 18,
+diff --git a/bsqlite/write/mutation.blood b/bsqlite/write/mutation.blood
+index 86507d5..52cf692 100644
 --- a/bsqlite/write/mutation.blood
 +++ b/bsqlite/write/mutation.blood
-@@ -1143,7 +1143,10 @@ priv fn mu_same(primary: TreeSpec, a: Key, b: Key, mut d: Decode) -> bool fails
+@@ -1152,7 +1152,10 @@ priv fn mu_same(primary: TreeSpec, a: Key, b: Key, mut d: Decode) -> bool fails
  priv fn mu_conflict(mut p: Pager, ext: i32, primary: TreeSpec, key: Key, old: Option<Key>, mode: Conflict, mut victims: Vec<SavedKey>, mut d: Decode) -> Decision fails { Error } {
      if old is .Some(own) && mu_same(primary, key, own, mut d)? { return .Apply }
      if mode == .Ignore { p.err_ext = ext; return .Skip }
@@ -2906,9 +2965,11 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
      for v in victims {
          let saved: Key = match v { .Rowid(n) => .Rowid(n), .Record(b, n) => .Record(b.view_of(), n) }
          if mu_same(primary, key, saved, mut d)? { return .Apply }
+diff --git a/bsqlite/write/mutation_tests.blood b/bsqlite/write/mutation_tests.blood
+index 8aa99ee..c07b768 100644
 --- a/bsqlite/write/mutation_tests.blood
 +++ b/bsqlite/write/mutation_tests.blood
-@@ -2626,9 +2626,9 @@ test "mutation UPDATE AS alias scoping, prepared paths, subqueries, RETURNING an
+@@ -2507,9 +2507,9 @@ test "mutation UPDATE AS alias scoping, prepared paths, subqueries, RETURNING an
          // Nested derived-table subquery correlating with outer alias + empty table valid correlated subquery.
          let _ = db.exec("UPDATE items AS i SET y = 700 WHERE EXISTS (SELECT 1 FROM (SELECT k FROM other WHERE v = 333) AS s WHERE s.k = i.id)")?
          assert connection_int(mut db, "SELECT y FROM items WHERE id = 3")? == 700i64
@@ -2921,9 +2982,11 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
          let _ = db.exec("UPDATE empty_t AS e SET x = 1 WHERE EXISTS (SELECT 1 FROM other o WHERE o.k = e.id)")?
  
          // Prepared UPDATE paths: FastUpdate, FastUpdateScan, FastUpdateChecked, deferred subquery with params, and unaliased UPDATE.
+diff --git a/bsqlite/write/trigger/parse.blood b/bsqlite/write/trigger/parse.blood
+index 12064f4..d919ee0 100644
 --- a/bsqlite/write/trigger/parse.blood
 +++ b/bsqlite/write/trigger/parse.blood
-@@ -305,8 +305,11 @@ priv fn trigger_syntax(sql: str, syntax: SyntaxUse) -> TriggerSyntax fails { Err
+@@ -324,8 +324,11 @@ priv fn trigger_syntax(sql: str, syntax: SyntaxUse) -> TriggerSyntax fails { Err
          if p.consume("WHERE") { q.filter = .Some(parse_expr(mut p, mut q, 0)?) }
          end_statement(p)?
      }
@@ -2932,7 +2995,42 @@ query, is refused instead of computed in the wrong one. And a whole number in a 
 +    // trigger_validate_target_subqueries at bind); anything it cannot carry
 +    // still fails closed downstream.
      if q.subqueries.len() != 0 {
--        if verb != .Delete { fail Error.Unsupported }
+-        if !(verb is .Delete | .Update | .Insert) { fail Error.Unsupported }
          trigger_check_subqueries(q.subqueries.view_of(), 0)?
      }
      TriggerSyntax { verb, table, fields, mode, arena: move q }
+diff --git a/bsqlite/query/subquery/probe.blood b/bsqlite/query/subquery/probe.blood
+index 0438f88..8fdd8c8 100644
+--- a/bsqlite/query/subquery/probe.blood
++++ b/bsqlite/query/subquery/probe.blood
+@@ -104,7 +104,7 @@ priv fn apply_probe_using(
+         if dup { continue }
+         let found = false
+         for ls in left {
+-            match try { using_column(ls.cols.view_of(), uc, 0, ls.cols.len())? } {
++            match try { using_column(ls.cols.view_of(), uc, 0, ls.cols.len(), true)? } {
+                 .Ok => {
+                     if found { fail Error.Ambiguous }
+                     found = true
+@@ -114,7 +114,7 @@ priv fn apply_probe_using(
+             }
+         }
+         if !found { fail Error.NotFound }
+-        let ri = using_column(right.view_of(), uc, 0, right.len())?
++        let ri = using_column(right.view_of(), uc, 0, right.len(), true)?
+         let hidden = right[ri].visibility is .Hidden | .MergedHidden
+         right[ri].visibility = if hidden { .MergedHidden } else { .Merged }
+     }
+diff --git a/bsqlite/schema/views.blood b/bsqlite/schema/views.blood
+index 6271e0e..87e85d0 100644
+--- a/bsqlite/schema/views.blood
++++ b/bsqlite/schema/views.blood
+@@ -52,7 +52,7 @@ priv fn walk_query_tree(
+                     if q.arms.len() > 0 && q.sources.len() == 1 && src.name.len() == 0 { continue }
+                     record_read_source(mut out, src.name)?
+                 }
+-                .JsonEach | .JsonTree => (),
++                .JsonEach | .JsonTree | .PragmaTableInfo | .PragmaTableXInfo => (),
+             }
+         }
+     }

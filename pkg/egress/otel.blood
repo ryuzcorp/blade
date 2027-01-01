@@ -45,7 +45,7 @@ pub fn Egress.enqueue_otel(e: Egress, f: wire.Frame, id: u64) needs { std.sys.Ne
     e.send("{\"t\":\"res\",\"id\":${id}}", [])
 }
 
-pub fn Egress.export_otel(e: Egress) needs { http.Tls, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+pub fn Egress.export_otel(e: Egress) needs { keyless.Tls, http.Tls, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
     loop {
         if (try e.otel_ready.recv()).is_err() { return }
         loop {

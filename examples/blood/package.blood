@@ -5,7 +5,7 @@ Package {
     caps: [.Fs, .Net, .Scheduler]
     deps: [
         Dep { name: "worker", caps: [.Fs, .Net, .Scheduler], allow_ffi: true }
-        Dep { name: "bxum", source: .Git { url: "https://github.com/ryuzcorp/bxum.git", tag: "v0.7.0", path: "pkg/bxum" }, caps: [.Fs, .Net, .Scheduler] }
+        Dep { name: "bxum", source: .Git { url: "https://github.com/ryuzcorp/bxum.git", tag: "v0.8.3", path: "pkg/bxum" }, caps: [.Fs, .Net, .Scheduler] }
     ]
     ffi: Ffi { symbols: ["worker"] }
 }

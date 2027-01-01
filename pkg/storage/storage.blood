@@ -74,12 +74,12 @@ priv fn cell_int(rows: bsqlite.RowSet, column: u64) -> Option<i64> {
 }
 
 /// Opens (or creates) the object's file. `replicated` ones are captured with `Store.capture`.
-pub fn Store.open(path: str, name: Option<str>, replicated: bool) -> Store needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+pub fn Store.open(path: str, name: Option<str>, replicated: bool) -> Store needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { bsqlite.Error } {
     open_store(path, name, replicated, false)?
 }
 
 /// The caller has registered the main file with `PagedFs` before even the catalog is read.
-pub fn Store.open_partial(path: str, name: Option<str>) -> Store needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+pub fn Store.open_partial(path: str, name: Option<str>) -> Store needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { bsqlite.Error } {
     open_store(path, name, true, true)?
 }
 
@@ -117,7 +117,7 @@ pub fn place(path: str, blank: [u8], tmp: str) needs { std.sys.Fs } fails { std.
     std.sys.Fs.rename(tmp, path)?
 }
 
-priv fn open_store(path: str, name: Option<str>, replicated: bool, partial: bool) -> Store needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+priv fn open_store(path: str, name: Option<str>, replicated: bool, partial: bool) -> Store needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { bsqlite.Error } {
     let dir = std.path.parent(path) ?? "."
     // Of a process that ended between a commit and its flush. Whoever reads that must not know more than the disk.
     let unflushed = !replicated && log_size(path) > 0
@@ -127,6 +127,7 @@ priv fn open_store(path: str, name: Option<str>, replicated: bool, partial: bool
     let restored = false
     let before = 0u64
     let ready: Result<(bool, Option<i64>, bool), bsqlite.Error> = try {
+        db.seed_random()?
         // One MiB. By default it is 16, with tables for that many pages from the start, for each object. First, because
         // the first statement that reads makes them.
         let _ = db.exec("PRAGMA cache_size=256")?

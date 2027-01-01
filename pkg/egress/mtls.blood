@@ -13,7 +13,7 @@ priv fn read_exact(fd: std.os.Fd, n: u64) -> Option<std.bytes.Bytes> needs { std
     .Some(bytes)
 }
 
-priv fn credentials(args: [str]) -> Option<(Map<str, keyless.ClientIdentity>, Map<str, Database>)> needs { std.sys.Net } {
+priv fn credentials(args: [str]) -> Option<(Map<str, keyless.ClientIdentity>, Map<str, Database>)> needs { std.os.Libc, std.sys.Net } {
     let out = Map.new<str, keyless.ClientIdentity>()
     let databases = Map.new<str, Database>()
     let raw = for arg in args {

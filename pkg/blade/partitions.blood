@@ -2,7 +2,7 @@
 /// as well as direct opens by the cell and fleet.
 namespace blade
 
-priv fn partition_fd(path: str, flags: i32, mode: u32, make_dirs: bool) -> std.os.Fd needs { handover.Partitions } fails { std.sys.IoError } {
+priv fn partition_fd(path: str, flags: i32, mode: u32, make_dirs: bool) -> std.os.Fd needs { std.os.Libc, handover.Partitions } fails { std.sys.IoError } {
     provide { std.mem.Arena } {
         let name = std.ffi.CStr.from_str(path[6..path.len()]) ?? fail std.sys.io_of(std.os.EINVAL, path)
         let raw = try { handover.Partitions.open(name, flags, mode, if make_dirs { 1 } else { 0 })? } catch {

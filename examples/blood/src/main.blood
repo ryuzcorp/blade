@@ -100,7 +100,7 @@ fn routes(mut r: bxum.Router) needs { worker.Host, std.sys.Clock, std.sys.Net, s
 }
 
 @export("worker")
-pub fn main() needs { worker.Host } {
+pub fn main() needs { worker.Host, std.os.Libc } {
     provide { worker.Live } {
         worker.run { mut w =>
             w.fetch { req => serve_bxum(req, { mut r => routes(mut r) }) }

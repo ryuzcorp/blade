@@ -1,105 +1,145 @@
+diff --git a/http/tls/native_tls/provider.blood b/http/tls/native_tls/provider.blood
+index f0780db..8b7b35c 100644
 --- a/http/tls/native_tls/provider.blood
 +++ b/http/tls/native_tls/provider.blood
-@@ -18,6 +18,7 @@
+@@ -8,6 +8,7 @@ namespace http.tls;
  priv fn prepare_conn(
-     fd_raw_or_token: u64,
+     move fd: std.os.Fd,
      config: http.TlsConnectConfig,
 +    identity: Option<tls.ClientIdentity>,
- ) -> NativeConn from {}
-     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots }
-     fails { http.ClientError } {
-@@ -106,7 +107,7 @@
-         roots,
-         alpn: alpn_list,
+ ) -> Result<NativeConn, http.TlsConnectError> from {}
+     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls } {
+     if config.server_name.len() == 0u64 {
+@@ -85,15 +86,28 @@ priv fn prepare_conn(
      }
--    let hs: tls.TlsHandshake = tls.TlsHandshake.client(move tls_cfg, seed, std.sys.Clock.wall())
-+    let hs: tls.TlsHandshake = tls.TlsHandshake.authenticated(move tls_cfg, seed, std.sys.Clock.wall(), identity)
+     alpn_list.push("http/1.1")
+     let shared_roots = std.sync.Shared.new<tls.TrustStore>(move roots)
+-    let hs_res: Result<tls.Conn, tls.Error> = try tls.Tls.open_client(
+-        parsed_name,
+-        shared_roots,
+-        alpn_list.view_of(),
+-        [],
+-        [],
+-        seed,
+-        std.sys.Clock.wall(),
+-    )
++    let hs_res: Result<tls.Conn, tls.Error> = if identity.is_some() {
++        try tls.Tls.open_client_authenticated(
++            parsed_name,
++            shared_roots,
++            alpn_list.view_of(),
++            [],
++            [],
++            seed,
++            std.sys.Clock.wall(),
++            identity,
++        )
++    } else {
++        try tls.Tls.open_client(
++            parsed_name,
++            shared_roots,
++            alpn_list.view_of(),
++            [],
++            [],
++            seed,
++            std.sys.Clock.wall(),
++        )
++    }
+     std.sync.Shared.release<tls.TrustStore>(move shared_roots)
      zero_seed(mut seed)
-     NativeConn.Handshaking {
-         hs,
-@@ -151,13 +152,14 @@
+     let hs: tls.Conn = match move hs_res {
+@@ -159,6 +173,7 @@ priv fn native_connect(
      store: std.sync.Shared<std.sync.Mutex<NativeTlsState>>,
-     fd_raw_or_token: u64,
+     move fd: std.os.Fd,
      config: http.TlsConnectConfig,
 +    identity: Option<tls.ClientIdentity>,
- ) -> http.TlsOpened
-     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots }
-     fails { http.ClientError } {
+ ) -> Result<http.TlsOpened, http.TlsConnectError> from {}
+     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls } {
      if std.tasks.scope_cancelled() {
-         fail make_cancelled_error(config.server_name)
+@@ -167,7 +182,7 @@ priv fn native_connect(
+             error: make_cancelled_error(config.server_name),
+         })
      }
--    let conn: NativeConn = prepare_conn(fd_raw_or_token, config)?
-+    let conn: NativeConn = prepare_conn(fd_raw_or_token, config, identity)?
-     let (back, outcome, deadline_ns): (NativeConn, HsOutcome, u64) = match move conn {
-         NativeConn.Handshaking { hs, wire, server_name, poll, events, deadline_ns } => {
-             let (next_conn, res): (NativeConn, HsOutcome) = step_handshaking_until(
-@@ -211,13 +213,14 @@
+-    let conn: NativeConn = match prepare_conn(move fd, config) {
++    let conn: NativeConn = match prepare_conn(move fd, config, identity) {
+         .Ok(value) => value,
+         .Err(err) => return .Err(move err),
+     }
+@@ -231,6 +246,7 @@ priv fn native_connect_start(
      store: std.sync.Shared<std.sync.Mutex<NativeTlsState>>,
-     fd_raw_or_token: u64,
+     move fd: std.os.Fd,
      config: http.TlsConnectConfig,
 +    identity: Option<tls.ClientIdentity>,
- ) -> http.TlsStream from {}
-     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots }
-     fails { http.ClientError } {
+ ) -> Result<http.TlsStream, http.TlsConnectError> from {}
+     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls } {
      if std.tasks.scope_cancelled() {
-         fail make_cancelled_error(config.server_name)
+@@ -239,7 +255,7 @@ priv fn native_connect_start(
+             error: make_cancelled_error(config.server_name),
+         })
      }
--    let conn: NativeConn = prepare_conn(fd_raw_or_token, config)?
-+    let conn: NativeConn = prepare_conn(fd_raw_or_token, config, identity)?
-     box_and_alloc_conn(store, move conn, config.server_name)?
- }
-
-@@ -578,17 +581,17 @@
+-    let conn: NativeConn = match prepare_conn(move fd, config) {
++    let conn: NativeConn = match prepare_conn(move fd, config, identity) {
+         .Ok(value) => value,
+         .Err(err) => return .Err(move err),
+     }
+@@ -603,7 +619,7 @@ priv fn native_shutdown(
  /// underlying descriptor via `tls.io.Stream.shutdown_write`). As a defensive backstop on scope
  /// exit, a layer `defer` drains any leftover idle `Open` or `Closing` slots without touching
  /// actively `Leased` slots.
--pub layer Live: http.Tls needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
-+pub layer Live(identity: Option<tls.ClientIdentity>): http.Tls needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+-pub layer Live: http.Tls needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls } {
++pub layer Live(identity: Option<tls.ClientIdentity>): http.Tls needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls } {
      let store: std.sync.Shared<std.sync.Mutex<NativeTlsState>> =
          std.sync.Shared.new_mutex<NativeTlsState>(native_tls_state_new())
      defer native_shutdown(store)
-
-     fn connect(fd_raw_or_token: u64, config: http.TlsConnectConfig) -> http.TlsOpened fails { http.ClientError } {
--        native_connect(store, fd_raw_or_token, config)?
-+        native_connect(store, fd_raw_or_token, config, identity)?
+@@ -612,14 +628,14 @@ pub layer Live: http.Tls needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.s
+         move fd: std.os.Fd,
+         config: http.TlsConnectConfig,
+     ) -> Result<http.TlsOpened, http.TlsConnectError> {
+-        native_connect(store, move fd, config)
++        native_connect(store, move fd, config, identity)
      }
-
-     fn connect_start(fd_raw_or_token: u64, config: http.TlsConnectConfig) -> http.TlsStream fails { http.ClientError } {
--        native_connect_start(store, fd_raw_or_token, config)?
-+        native_connect_start(store, fd_raw_or_token, config, identity)?
+ 
+     fn connect_start(
+         move fd: std.os.Fd,
+         config: http.TlsConnectConfig,
+     ) -> Result<http.TlsStream, http.TlsConnectError> {
+-        native_connect_start(store, move fd, config)
++        native_connect_start(store, move fd, config, identity)
      }
-
+ 
      fn handshake_within(s: http.TlsStream, timeout_ns: Option<u64>) -> Option<http.TlsAlpn> fails { http.ClientError } {
+diff --git a/http/tls/native_tls_live_tests.blood b/http/tls/native_tls_live_tests.blood
+index 60ba514..8cb5a93 100644
 --- a/http/tls/native_tls_live_tests.blood
 +++ b/http/tls/native_tls_live_tests.blood
-@@ -776,7 +776,7 @@
-                 live_run_server(server_raw, LiveServerAlpn.Both, LiveServerMode.FullRoundTrip, 11u8)
+@@ -786,7 +786,7 @@ test "native tls live loopback handshake peer_info buffered reads write cap empt
+             let srv_task: std.tasks.Task<str, std.tasks.NoError> = fork {
+                 live_run_server(srv_ch, LiveServerAlpn.Both, LiveServerMode.FullRoundTrip, 11u8)
              }
-             server_owned = false
 -            let cerr: str = provide { http.tls.Live } {
 +            let cerr: str = provide { http.tls.Live(.None) } {
                  let cfg: http.TlsConnectConfig = http.TlsConnectConfig {
                      server_name: "example.test",
                      alpn_h2: true,
-@@ -842,7 +842,7 @@
-                 live_run_server(s1_raw, LiveServerAlpn.Both, LiveServerMode.SendAndClose, 21u8)
+@@ -847,7 +847,7 @@ test "native tls live loopback server close_notify alpn variants and connect_sta
+             let srv_task: std.tasks.Task<str, std.tasks.NoError> = fork {
+                 live_run_server(s1_ch, LiveServerAlpn.Both, LiveServerMode.SendAndClose, 21u8)
              }
-             s1_owned = false
 -            let cerr: str = provide { http.tls.Live } {
 +            let cerr: str = provide { http.tls.Live(.None) } {
                  let cfg: http.TlsConnectConfig = http.TlsConnectConfig {
                      server_name: "example.test",
                      alpn_h2: false,
-@@ -913,7 +913,7 @@
-                 live_run_server(s2_raw, LiveServerAlpn.None, LiveServerMode.AlpnNoneClose, 22u8)
+@@ -911,7 +911,7 @@ test "native tls live loopback server close_notify alpn variants and connect_sta
+             let srv_task: std.tasks.Task<str, std.tasks.NoError> = fork {
+                 live_run_server(s2_ch, LiveServerAlpn.None, LiveServerMode.AlpnNoneClose, 22u8)
              }
-             s2_owned = false
 -            let cerr: str = provide { http.tls.Live } {
 +            let cerr: str = provide { http.tls.Live(.None) } {
                  let cfg: http.TlsConnectConfig = http.TlsConnectConfig {
                      server_name: "example.test",
                      alpn_h2: true,
-@@ -1035,14 +1035,14 @@
+@@ -1027,14 +1027,14 @@ test "native tls live loopback rejects untrusted cert and wrong hostname without
          provide { LiveRealPollSys, LivePollCountMem } {
              provide { LiveCountingPoll } {
                  // 1. Untrusted certificate root fails with UnknownCa and preserves caller fd.
@@ -109,23 +149,23 @@
                  }
                  assert u_ce == ""
                  assert u_se == ""
-
+ 
                  // 2. Wrong hostname fails with HostnameMismatch and preserves caller fd.
 -                provide { std.sys.TlsRoots.Test, http.tls.Live } {
 +                provide { std.sys.TlsRoots.Test, http.tls.Live(.None) } {
                      std.sys.TlsRoots.Test.set_der([test_root_der()])
                      let (h_ce, h_se): (str, str) =
                          live_check_connect_rejected("wrong.test", http.TlsErrorKind.HostnameMismatch, 32u8)
-@@ -1063,7 +1063,7 @@
-                             live_run_server(s_raw, LiveServerAlpn.Both, LiveServerMode.ExpectHandshakeFail, 33u8)
+@@ -1052,7 +1052,7 @@ test "native tls live loopback rejects untrusted cert and wrong hostname without
+                                 s_ch, LiveServerAlpn.Both, LiveServerMode.ExpectHandshakeFail, 33u8,
+                             )
                          }
-                         s_owned = false
 -                        let cerr: str = provide { http.tls.Live } {
 +                        let cerr: str = provide { http.tls.Live(.None) } {
                              let cfg: http.TlsConnectConfig = http.TlsConnectConfig {
                                  server_name: "wrong.test",
                                  alpn_h2: false,
-@@ -1230,7 +1230,7 @@
+@@ -1225,7 +1225,7 @@ test "native tls live loopback cancels stalled handshake read and write without
          std.tasks.Tasks = std.tasks.PoolTasks,
      } {
          provide { LiveRealPollSys, LivePollCountMem } {
@@ -134,8 +174,8 @@
                  std.sys.TlsRoots.Test.set_der([test_root_der()])
                  let long_ns: u64 = 60_000_000_000u64
                  let wake_budget_ns: u64 = 500_000_000u64
-@@ -1638,7 +1638,7 @@
-                         live_accept_and_wait_eof(listener_raw, deadline_ns)
+@@ -1641,7 +1641,7 @@ test "native tls live http stream cancels promptly without busy spin" {
+                         live_accept_and_wait_eof(listener_ch, deadline_ns)
                      }
                      let cerr: str = provide { LiveRealPollSys } {
 -                        provide { LiveCountingPoll, http.tls.Live } {
@@ -143,18 +183,20 @@
                              live_run_http_open_client(port, zero_to, unrelated, wake_budget_ns, max_waits)
                          }
                      }
-@@ -1671,7 +1671,7 @@
-                         live_server_hold_until_flag(s_raw, hs_done, done, seed_byte)
+@@ -1674,7 +1674,7 @@ test "native tls live http stream cancels promptly without busy spin" {
+                         live_server_hold_until_flag(s_ch, hs_done, done, seed_byte)
                      }
                      let cerr: str = provide { LiveRealPollSys } {
 -                        provide { LiveCountingPoll, http.tls.Live } {
 +                        provide { LiveCountingPoll, http.tls.Live(.None) } {
                              live_run_http_open_tls_client(
-                                 c_raw, hs_done, timeout, unrelated, saturate_write, wake_budget_ns, max_waits,
-                             )
+                                 move c, hs_done, timeout, unrelated, saturate_write,
+                                 wake_budget_ns, max_waits,
+diff --git a/http/tls/native_tls_tests.blood b/http/tls/native_tls_tests.blood
+index 653e01e..6678f3c 100644
 --- a/http/tls/native_tls_tests.blood
 +++ b/http/tls/native_tls_tests.blood
-@@ -382,7 +382,7 @@
+@@ -415,7 +415,7 @@ test "native tls rejects forged foreign and zero issuer streams cleanly" {
              std.sys.Random.Fixed,
              std.sys.TlsRoots.Empty,
          } {
@@ -163,52 +205,52 @@
                  let foreign: http.TlsStream = http.TlsStream.mint(http.TlsIssuer.next(), 0u32, 1u32)
                  assert expect_read_rejected(foreign, 64u64, http.TlsErrorKind.Protocol)
                  assert expect_read_rejected(foreign, 0u64, http.TlsErrorKind.Protocol)
-@@ -396,7 +396,7 @@
+@@ -429,7 +429,7 @@ test "native tls rejects forged foreign and zero issuer streams cleanly" {
                  assert expect_write_rejected(zero, payload, http.TlsErrorKind.Protocol)
                  http.Tls.close(move zero)
-
+ 
 -                provide { http.tls.Live } {
 +                provide { http.tls.Live(.None) } {
                      let nested_foreign: http.TlsStream = http.TlsStream.mint(http.TlsIssuer.next(), 99u32, 7u32)
                      assert expect_read_rejected(nested_foreign, 8u64, http.TlsErrorKind.Protocol)
                      assert expect_write_rejected(nested_foreign, payload, http.TlsErrorKind.Protocol)
-@@ -420,7 +420,7 @@
+@@ -454,7 +454,7 @@ test "native tls connect_start returns caller fd on invalid server name without
              std.sys.Random.Fixed,
              std.sys.TlsRoots.Empty,
          } {
 -            provide { http.tls.Live } {
 +            provide { http.tls.Live(.None) } {
-                 assert expect_connect_err(overflow, "example.com", true, http.TlsErrorKind.Handshake)
-                 assert expect_connect_err(std.u64.MAX, "example.com", false, http.TlsErrorKind.Handshake)
-             }
-@@ -440,7 +440,7 @@
+                 let cfg = http.TlsConnectConfig { server_name: "", alpn_h2: true }
+                 match http.Tls.connect_start(nt_vfd(5u32), cfg) {
+                     .Ok(stream) => {
+@@ -486,7 +486,7 @@ test "native tls connect rejects empty and malformed server names without closin
              std.sys.Random.Fixed,
              std.sys.TlsRoots.Empty,
          } {
 -            provide { http.tls.Live } {
 +            provide { http.tls.Live(.None) } {
-                 assert expect_connect_err(7u64, "", false, http.TlsErrorKind.Handshake)
-                 assert expect_connect_err(7u64, "", true, http.TlsErrorKind.Handshake)
-                 assert expect_connect_err(7u64, "[::1", false, http.TlsErrorKind.Handshake)
-@@ -462,7 +462,7 @@
+                 assert expect_connect_err(7u32, "", false, http.TlsErrorKind.Handshake)
+                 assert expect_connect_err(7u32, "", true, http.TlsErrorKind.Handshake)
+                 assert expect_connect_err(7u32, "[::1", false, http.TlsErrorKind.Handshake)
+@@ -510,7 +510,7 @@ test "native tls connect propagates trust root load error and retains caller fd"
              std.sys.Clock.Fixed,
              std.sys.Random.Fixed,
          } {
 -            provide { http.tls.Live } {
 +            provide { http.tls.Live(.None) } {
-                 assert expect_connect_err(11u64, "example.com", true, http.TlsErrorKind.UnknownCa)
+                 assert expect_connect_err(11u32, "example.com", true, http.TlsErrorKind.UnknownCa)
              }
              assert StubNetCtrl.close_count() == 0u64
-@@ -480,7 +480,7 @@
+@@ -530,7 +530,7 @@ test "native tls connect retains caller fd on nonblocking eof reset and timeout
              std.sys.Random.Fixed,
              std.sys.TlsRoots.Empty,
          } {
 -            provide { http.tls.Live } {
 +            provide { http.tls.Live(.None) } {
                  StubNetCtrl.set_nb_fail(true)
-                 assert expect_connect_err(12u64, "example.com", false, http.TlsErrorKind.Handshake)
+                 assert expect_connect_err(12u32, "example.com", false, http.TlsErrorKind.Handshake)
                  assert StubNetCtrl.close_count() == 0u64
-@@ -1359,7 +1359,7 @@
+@@ -1415,7 +1415,7 @@ test "native tls honors connect timeout_ms retries eintr and leaves leased slot
              std.sys.Random.Fixed,
              std.sys.TlsRoots.Empty,
          } {
@@ -217,7 +259,7 @@
                  StubNetCtrl.set_nb_fail(false)
                  StubNetCtrl.set_recv_mode(RECV_EAGAIN)
                  EintrPollCtrl.reset(1u64, 0u64)
-@@ -1620,7 +1620,7 @@
+@@ -1683,7 +1683,7 @@ test "native tls connect_start and handshake_within preserve handshake and suppo
              std.sys.Random.Fixed,
              std.sys.TlsRoots.Empty,
          } {
@@ -226,7 +268,7 @@
                  StubNetCtrl.set_nb_fail(false)
                  StubNetCtrl.set_recv_mode(RECV_EAGAIN)
                  EintrPollCtrl.reset(0u64, 0u64)
-@@ -1700,7 +1700,7 @@
+@@ -1763,7 +1763,7 @@ test "native tls connect_start and handshake_within preserve handshake and suppo
                  std.sys.TlsRoots.Empty,
                  http.LiteralLookup,
              } {
@@ -235,8 +277,8 @@
                      CancelHsCtrl.setup(2u64)
                      std.sys.Clock.Test.reset()
                      std.sys.Clock.Test.set_step(std.time.nanos(10_000_000u64))
-@@ -1742,7 +1742,7 @@
- test "native tls connect_start enforces cfg.timeout_ms across handshake_within" {
+@@ -1807,7 +1807,7 @@ test "native tls connect_start enforces cfg.timeout_ms across handshake_within"
+     provide { tls.Unaudited } {
      provide { StubNetCtrlMem, EintrPollCtrlMem, std.sys.Clock.Test } {
          provide { StubNet, EintrPoll, std.sys.Random.Fixed, std.sys.TlsRoots.Empty } {
 -            provide { http.tls.Live } {
@@ -244,7 +286,7 @@
                  StubNetCtrl.set_nb_fail(false)
                  StubNetCtrl.set_recv_mode(RECV_EAGAIN)
                  EintrPollCtrl.reset(0u64, 0u64)
-@@ -1771,7 +1771,7 @@
+@@ -1838,7 +1838,7 @@ test "native tls handshake_within rejects expired handshakes with zero I/O, allo
      // 1. Expired before handshake_within: fails timed out with zero send/recv even when peer is at EOF.
      provide { StubNetCtrlMem, EintrPollCtrlMem, std.sys.Clock.Test } {
          provide { StubNet, EintrPoll, std.sys.Random.Fixed, std.sys.TlsRoots.Empty } {
@@ -253,7 +295,7 @@
                  StubNetCtrl.set_nb_fail(false)
                  StubNetCtrl.set_recv_mode(RECV_EOF)
                  EintrPollCtrl.reset(0u64, 0u64)
-@@ -1806,7 +1806,7 @@
+@@ -1873,7 +1873,7 @@ test "native tls handshake_within rejects expired handshakes with zero I/O, allo
      // 2. timeout_ns = Some(0) before overall deadline still performs one non-blocking step and returns Pending.
      provide { StubNetCtrlMem, EintrPollCtrlMem, std.sys.Clock.Test } {
          provide { StubNet, EintrPoll, std.sys.Random.Fixed, std.sys.TlsRoots.Empty } {
@@ -262,7 +304,7 @@
                  StubNetCtrl.set_nb_fail(false)
                  StubNetCtrl.set_recv_mode(RECV_EAGAIN)
                  EintrPollCtrl.reset(0u64, 0u64)
-@@ -1831,7 +1831,7 @@
+@@ -1898,7 +1898,7 @@ test "native tls handshake_within rejects expired handshakes with zero I/O, allo
      // 3. CLIENT_FETCH_NO_TIMEOUT_MS (used when ClientTimeout connect_ms == 0 && total_ms == 0) does not time out at 30 s.
      provide { StubNetCtrlMem, EintrPollCtrlMem, std.sys.Clock.Test } {
          provide { StubNet, EintrPoll, std.sys.Random.Fixed, std.sys.TlsRoots.Empty } {
@@ -271,16 +313,16 @@
                  StubNetCtrl.set_nb_fail(false)
                  StubNetCtrl.set_recv_mode(RECV_EAGAIN)
                  EintrPollCtrl.reset(0u64, 0u64)
-@@ -2063,22 +2063,22 @@
+@@ -2165,22 +2165,22 @@ test "native tls layer defer drains leftover open and idle closing slots without
              std.sys.Clock.Test.reset()
              let cfg: http.TlsConnectConfig = http.TlsConnectConfig { server_name: "example.com", alpn_h2: false }
-
+ 
 -            // 1. Stream moved out of `provide { http.tls.Live }` is drained once on exit; closing it
 +            // 1. Stream moved out of `provide { http.tls.Live(.None) }` is drained once on exit; closing it
              //    against a fresh `http.tls.Live` is ignored as a foreign issuer without double-close.
 -            let escaped: http.TlsStream = provide { http.tls.Live } {
 +            let escaped: http.TlsStream = provide { http.tls.Live(.None) } {
-                 let s: http.TlsStream = http.Tls.connect_start(81u64, cfg)?
+                 let s: http.TlsStream = nt_connect_start(81u32, cfg)?
                  assert StubNetCtrl.close_count() == 0u64 && EintrPollCtrl.closes() == 0u64
                  move s
              }
@@ -290,72 +332,76 @@
                  http.Tls.close(move escaped)
              }
              assert StubNetCtrl.close_count() == 1u64 && EintrPollCtrl.closes() == 1u64
-
+ 
              // 2. Failing exit drains an unpacked leftover stream once.
              let failed: bool = try {
 -                provide { http.tls.Live } {
 +                provide { http.tls.Live(.None) } {
-                     let s: http.TlsStream = http.Tls.connect_start(82u64, cfg)?
+                     let s: http.TlsStream = nt_connect_start(82u32, cfg)?
                      let _ = http.TlsStream.unpack(http.TlsIssuer.next(), move s)
                      fail NotFound {}
-@@ -2091,7 +2091,7 @@
+@@ -2193,7 +2193,7 @@ test "native tls layer defer drains leftover open and idle closing slots without
              assert failed && StubNetCtrl.close_count() == 2u64 && EintrPollCtrl.closes() == 2u64
-
+ 
              // 3. Explicit close before exit is not double-closed by the layer defer.
 -            provide { http.tls.Live } {
 +            provide { http.tls.Live(.None) } {
-                 let s: http.TlsStream = http.Tls.connect_start(83u64, cfg)?
+                 let s: http.TlsStream = nt_connect_start(83u32, cfg)?
                  http.Tls.close(move s)
                  assert StubNetCtrl.close_count() == 3u64 && EintrPollCtrl.closes() == 3u64
-@@ -2105,17 +2105,17 @@
+@@ -2207,21 +2207,21 @@ test "native tls layer defer drains leftover open and idle closing slots without
              defer std.sync.Shared.release_mutex<NativeTlsState>(move store)
              let st_cap: http.TlsMintCap = native_tls_cap(store)
-
--            let ca: NativeConn = prepare_conn(84u64, cfg)?
-+            let ca: NativeConn = prepare_conn(84u64, cfg, .None)?
-             let (ia, sla, ga): (u64, u32, u32) = test_unpack_owned(st_cap, box_and_alloc_conn(store, move ca, "example.com")?)
+ 
+-            let ca: NativeConn = nt_unwrap_ok(prepare_conn(nt_vfd(84u32), cfg))?
++            let ca: NativeConn = nt_unwrap_ok(prepare_conn(nt_vfd(84u32), cfg, .None))?
+             let ta: http.TlsStream =
+                 nt_unwrap_ok(box_and_alloc_conn(store, move ca, "example.com"))?
+             let (ia, sla, ga): (u64, u32, u32) = test_unpack_owned(st_cap, move ta)
              let box_a: u64 = acquired_box(acquire_slot(store, ia, sla, ga))
              assert !release_slot(store, ia, sla, ga)
-
--            let cb: NativeConn = prepare_conn(85u64, cfg)?
-+            let cb: NativeConn = prepare_conn(85u64, cfg, .None)?
-             let (ib, slb, gb): (u64, u32, u32) = test_unpack_owned(st_cap, box_and_alloc_conn(store, move cb, "example.com")?)
+ 
+-            let cb: NativeConn = nt_unwrap_ok(prepare_conn(nt_vfd(85u32), cfg))?
++            let cb: NativeConn = nt_unwrap_ok(prepare_conn(nt_vfd(85u32), cfg, .None))?
+             let tb: http.TlsStream =
+                 nt_unwrap_ok(box_and_alloc_conn(store, move cb, "example.com"))?
+             let (ib, slb, gb): (u64, u32, u32) = test_unpack_owned(st_cap, move tb)
              let box_b: u64 = acquired_box(acquire_slot(store, ib, slb, gb))
              assert close_slot(store, ib, slb, gb) is SlotClose.Deferred
-
--            let cc: NativeConn = prepare_conn(86u64, cfg)?
-+            let cc: NativeConn = prepare_conn(86u64, cfg, .None)?
-             let (ic, slc, gc): (u64, u32, u32) = test_unpack_owned(st_cap, box_and_alloc_conn(store, move cc, "example.com")?)
-             let box_c: u64 = acquired_box(acquire_slot(store, ic, slc, gc))
-             let (lease_c, conn_c): (std.hot.BoxLease<NativeConn>, NativeConn) =
-@@ -2128,7 +2128,7 @@
+ 
+-            let cc: NativeConn = nt_unwrap_ok(prepare_conn(nt_vfd(86u32), cfg))?
++            let cc: NativeConn = nt_unwrap_ok(prepare_conn(nt_vfd(86u32), cfg, .None))?
+             let tc: http.TlsStream =
+                 nt_unwrap_ok(box_and_alloc_conn(store, move cc, "example.com"))?
+             let (ic, slc, gc): (u64, u32, u32) = test_unpack_owned(st_cap, move tc)
+@@ -2236,7 +2236,7 @@ test "native tls layer defer drains leftover open and idle closing slots without
                  }
              assert close_slot(store, ic, slc, gc) is SlotClose.Deferred
-
--            let cd: NativeConn = match (try prepare_conn(87u64, cfg)) {
-+            let cd: NativeConn = match (try prepare_conn(87u64, cfg, .None)) {
+ 
+-            let cd: NativeConn = match prepare_conn(nt_vfd(87u32), cfg) {
++            let cd: NativeConn = match prepare_conn(nt_vfd(87u32), cfg, .None) {
                  .Ok(c) => c,
-                 .Err(err) => {
-                     std.hot.box_restore<NativeConn>(move lease_c, move conn_c)
-@@ -2488,7 +2488,7 @@
+                 .Err(http.TlsConnectError { fd, error }) => {
+                     let _ = std.os.into_raw(move fd)
+@@ -2602,7 +2602,7 @@ test "native tls client server handshake peer_info buffered tail write cap empty
              std.sys.Poll.Test,
              std.sys.Random.Fixed,
          } {
 -            provide { http.tls.Live } {
 +            provide { http.tls.Live(.None) } {
-                 let srv: tls.TlsServer = test_make_server(["h2"])?
-                 defer srv.close()
-
-@@ -2953,7 +2953,7 @@
+                 let srv: tls.Server = test_make_server(["h2"])?
+                 defer tls.Tls.close_server(move srv)
+ 
+@@ -3076,7 +3076,7 @@ test "native tls handshake read write and connect abort on scope cancellation wi
                  ScopeCancelPoll,
                  std.sys.Random.Fixed,
              } {
 -                provide { http.tls.Live } {
 +                provide { http.tls.Live(.None) } {
-                     let srv: tls.TlsServer = test_make_server(["http/1.1"])?
-                     defer srv.close()
+                     let srv: tls.Server = test_make_server(["http/1.1"])?
+                     defer tls.Tls.close_server(move srv)
                      let cfg: http.TlsConnectConfig = http.TlsConnectConfig {
-@@ -3202,7 +3202,7 @@
+@@ -3334,7 +3334,7 @@ test "native tls handshake read write and connect abort on scope cancellation wi
                  std.sys.Random.Fixed,
                  std.sys.TlsRoots.Empty,
              } {
@@ -364,12 +410,56 @@
                      let cfg: http.TlsConnectConfig = http.TlsConnectConfig {
                          server_name: "example.com",
                          alpn_h2: false,
+diff --git a/tls/handshake.blood b/tls/handshake.blood
+index 66eb70c..b1f5b78 100644
+--- a/tls/handshake.blood
++++ b/tls/handshake.blood
+@@ -60,8 +60,8 @@ priv struct Flight {
+     priv inbox: std.bytes.Bytes
+     /// Index into `cfg.alpn` for the ALPN protocol EncryptedExtensions chose.
+     priv alpn: Option<u64>
+-    /// Whether the server sent a CertificateRequest (§4.3.2), answered with an empty Certificate
+-    /// (§4.4.2): this client has no certificate, and handshake requests carry an empty context.
++    /// Only a requested and configured identity participates in client authentication.
++    priv requested: ServerSchemes = ServerSchemes {}
+     priv cert_request: bool
+     priv ccs_sent: bool
+     priv idle: u8
+@@ -833,7 +833,9 @@ priv fn hs_share_config(cfg: ClientHandshakeConfig) -> ClientHandshakeConfig {
+ }
+ 
+ priv fn hs_release_config(move cfg: ClientHandshakeConfig) {
+-    let ClientHandshakeConfig { roots, .. } = cfg
++    let ClientHandshakeConfig { roots, identity, signing_seed, .. } = cfg
++    if move identity is .Some(id) { id.wipe() }
++    zeroize_bytes(mut signing_seed)
+     std.sync.Shared.release<TrustStore>(move roots)
+ }
+ 
+@@ -888,6 +890,15 @@ pub fn Client.close(move c: Client) {
+     hs_release_config(move cfg)
+ }
+ 
++pub fn TlsHandshake.authenticated(move cfg: ClientConfig, seed: [u8; 32], now: std.time.Timestamp, identity: Option<ClientIdentity>) -> TlsHandshake {
++    let plan = hs_config(move cfg)
++    if identity.is_some() {
++        plan.identity = identity.clone()
++        plan.signing_seed = seed_bytes(seed, "client certificate verify")
++    }
++    hs_with_config(move plan, seed, now)
++}
++
+ /// Starts one client handshake, consuming `cfg` without cloning its trust store. Use `Client`
+ /// to start multiple handshakes with the same configuration.
+ pub fn TlsHandshake.client(move cfg: ClientConfig, seed: [u8; 32], now: std.time.Timestamp) -> TlsHandshake {
+diff --git a/tls/handshake/client.blood b/tls/handshake/client.blood
+index d8af48d..abaa1cd 100644
 --- a/tls/handshake/client.blood
 +++ b/tls/handshake/client.blood
-@@ -59,23 +59,43 @@
+@@ -59,23 +59,43 @@ priv fn hs_answer_sealed(mut write: HalfConn, error: Error, mut tx: std.bytes.By
      if error.alert() is Option.Some(alert) { hs_seal_alert(mut write, HS_ALERT_FATAL, alert, mut tx) }
  }
-
+ 
 +/// Encode the chain and the proof over ClientHello through client Certificate.
 +priv fn hs_client_proof(fl: Flight) -> std.bytes.Bytes fails { BadSignature } {
 +    let proof = std.bytes.Bytes.new()
@@ -416,7 +506,7 @@
      }
      let msg: [u8; 52] = [0; 52]
      let len = hs_finished(flight.transcript, flight.client_secret, mut msg)
-@@ -109,7 +129,15 @@
+@@ -109,7 +129,15 @@ priv fn hs_await_flight(move flight: Flight, move wait: HsWait, mut rx: std.byte
              HsFlightTook.Verified { len, peer } => {
                  at += len
                  hs_end_wait(move w)
@@ -433,9 +523,11 @@
                  hs_disarm_flight(move fl)
                  break out
              }
+diff --git a/tls/handshake/wire.blood b/tls/handshake/wire.blood
+index ac3fea1..68c7f2f 100644
 --- a/tls/handshake/wire.blood
 +++ b/tls/handshake/wire.blood
-@@ -477,7 +477,12 @@
+@@ -485,7 +485,12 @@ priv fn hs_on_certificate_request(mut fl: Flight, msg: [u8]) fails { RuleBroken
          match hs_ext(ty) {
              .Some(HsExt.SignatureAlgorithms) => {
                  signed = true
@@ -449,50 +541,12 @@
              }
              .Some(_) => fail RuleBroken { rule: Rule.UnsupportedExtension }
              .None => { () }
---- a/tls/handshake.blood
-+++ b/tls/handshake.blood
-@@ -60,8 +60,8 @@
-     priv inbox: std.bytes.Bytes
-     /// Index into `cfg.alpn` for the ALPN protocol EncryptedExtensions chose.
-     priv alpn: Option<u64>
--    /// Whether the server sent a CertificateRequest (§4.3.2), answered with an empty Certificate
--    /// (§4.4.2): this client has no certificate, and handshake requests carry an empty context.
-+    /// Only a requested and configured identity participates in client authentication.
-+    priv requested: ServerSchemes = ServerSchemes {}
-     priv cert_request: bool
-     priv ccs_sent: bool
-     priv idle: u8
-@@ -808,7 +808,9 @@
- }
-
- priv fn hs_release_config(move cfg: ClientHandshakeConfig) {
--    let ClientHandshakeConfig { roots, .. } = cfg
-+    let ClientHandshakeConfig { roots, identity, signing_seed, .. } = cfg
-+    if move identity is .Some(id) { id.wipe() }
-+    zeroize_bytes(mut signing_seed)
-     std.sync.Shared.release<TrustStore>(move roots)
- }
-
-@@ -847,6 +849,15 @@
-     hs_release_config(move cfg)
- }
-
-+pub fn TlsHandshake.authenticated(move cfg: ClientConfig, seed: [u8; 32], now: std.time.Timestamp, identity: Option<ClientIdentity>) -> TlsHandshake {
-+    let plan = hs_config(move cfg)
-+    if identity.is_some() {
-+        plan.identity = identity.clone()
-+        plan.signing_seed = seed_bytes(seed, "client certificate verify")
-+    }
-+    hs_with_config(move plan, seed, now)
-+}
-+
- /// Starts one client handshake, consuming `cfg` without cloning its trust store. Use `Client`
- /// to start multiple handshakes with the same configuration.
- pub fn TlsHandshake.client(move cfg: ClientConfig, seed: [u8; 32], now: std.time.Timestamp) -> TlsHandshake {
+diff --git a/tls/server_config.blood b/tls/server_config.blood
+index d4df1c6..8fa5478 100644
 --- a/tls/server_config.blood
 +++ b/tls/server_config.blood
-@@ -401,7 +401,9 @@
-
+@@ -401,7 +401,9 @@ priv fn cfg_cert(der: [u8], depth: u8) -> Cert fails { ServerConfigError } {
+ 
  /// Validate a leaf-first flight and keep the public key for the identity check. Static server
  /// configuration has no clock or trust store. A peer still checks time, trust and names.
 -priv fn cfg_chain_key(chain: Vec<Vec<u8>>) -> PublicKey fails { ServerConfigError } {
@@ -502,27 +556,27 @@
      if chain.len() == 0 { fail ServerConfigError.EmptyChain }
      cfg_depth(chain.len())?
      let total: u64 = 8 // handshake header, empty certificate_request_context and list header
-@@ -413,7 +415,7 @@
+@@ -413,7 +415,7 @@ priv fn cfg_chain_key(chain: Vec<Vec<u8>>) -> PublicKey fails { ServerConfigErro
      }
-
+ 
      let child = cfg_cert(chain[0].view_of(), 0)?
 -    if x509_leaf_policy(child) is .Some(fault) { fail ServerConfigError.BadChain { fault, depth: 0 } }
 +    if x509_usage(child, client) is .Some(fault) { fail ServerConfigError.BadChain { fault, depth: 0 } }
      let key = child.key
      let counted: u8 = 0
      for i in 1..chain.len() {
-@@ -424,7 +426,7 @@
+@@ -424,7 +426,7 @@ priv fn cfg_chain_key(chain: Vec<Vec<u8>>) -> PublicKey fails { ServerConfigErro
          if !span_bytes(src, child.issuer).eq(span_bytes(der, issuer.subject)) {
              fail ServerConfigError.BadChain { fault: CertError.UnknownIssuer, depth }
          }
 -        if x509_issuer_policy(issuer, counted) is .Some(fault) {
-+        if x509_issuer_usage(issuer, counted, client) is .Some(fault) {
++        if x509_issuer_policy(issuer, counted, if client { .ClientAuth } else { .ServerAuth }) is .Some(fault) {
              fail ServerConfigError.BadChain { fault, depth: i.to_u8() }
          }
          try {
-@@ -444,8 +446,23 @@
+@@ -444,8 +446,23 @@ pub fn cfg_validate_chain(chain: Vec<Vec<u8>>) fails { ServerConfigError } {
  }
-
+ 
  pub fn ServerIdentity.from_pem(chain_pem: [u8], key_pem: [u8], move names: Vec<str>) -> ServerIdentity fails { ServerConfigError } {
 +    cfg_identity(chain_pem, key_pem, names, false)?
 +}
@@ -545,9 +599,78 @@
      let key = ServerKey.from_pem(key_pem)?
      if !key.matches(public, chain[0].view_of()) {
          key.wipe()
+diff --git a/tls/service.blood b/tls/service.blood
+index 3d1f9dd..33f69cc 100644
+--- a/tls/service.blood
++++ b/tls/service.blood
+@@ -153,6 +153,18 @@ pub shareable service Tls {
+         now: std.time.Timestamp,
+     ) -> Conn fails { Error }
+ 
++    /// Starts a client TLS handshake with an optional client identity for mutual TLS.
++    fn open_client_authenticated(
++        server_name: ServerName,
++        roots: std.sync.Shared<TrustStore>,
++        alpn: [str],
++        sig_schemes: [SigScheme],
++        groups: [Group],
++        seed: [u8; 32],
++        now: std.time.Timestamp,
++        identity: Option<ClientIdentity>,
++    ) -> Conn fails { Error }
++
+     /// Validates `config` and registers a reusable, listener-owned server context, returning a
+     /// linear `Server` handle.
+     ///
+@@ -269,6 +281,19 @@ pub layer Disabled: Tls {
+         fail Error.Disabled
+     }
+ 
++    fn open_client_authenticated(
++        _server_name: ServerName,
++        _roots: std.sync.Shared<TrustStore>,
++        _alpn: [str],
++        _sig_schemes: [SigScheme],
++        _groups: [Group],
++        _seed: [u8; 32],
++        _now: std.time.Timestamp,
++        _identity: Option<ClientIdentity>,
++    ) -> Conn fails { Error } {
++        fail Error.Disabled
++    }
++
+     fn open_server(move config: ServerConfig) -> Server fails { Error, ServerConfigError } {
+         config.wipe()
+         fail Error.Disabled
+diff --git a/tls/service_tests.blood b/tls/service_tests.blood
+index 221ff2c..0aefbc5 100644
+--- a/tls/service_tests.blood
++++ b/tls/service_tests.blood
+@@ -357,6 +357,19 @@ priv layer PassthroughTls: Tls {
+         Conn.mint(issuer, 7, 3)
+     }
+ 
++    fn open_client_authenticated(
++        _server_name: ServerName,
++        _roots: std.sync.Shared<TrustStore>,
++        _alpn: [str],
++        _sig_schemes: [SigScheme],
++        _groups: [Group],
++        _seed: [u8; 32],
++        _now: std.time.Timestamp,
++        _identity: Option<ClientIdentity>,
++    ) -> Conn fails { Error } {
++        Conn.mint(issuer, 7, 3)
++    }
++
+     fn open_server(move config: ServerConfig) -> Server fails { Error, ServerConfigError } {
+         config.wipe()
+         Server.mint(issuer, 1, 1)
+diff --git a/tls/types.blood b/tls/types.blood
+index a8a5d55..ad17bd7 100644
 --- a/tls/types.blood
 +++ b/tls/types.blood
-@@ -957,6 +957,8 @@
+@@ -997,6 +997,8 @@ pub struct ClientConfig {
  /// The per-handshake client configuration. Roots are shared; the other fields are cloned when a
  /// reusable `Client` starts a handshake.
  priv struct ClientHandshakeConfig {
@@ -556,44 +679,84 @@
      priv server_name: ServerName
      priv roots: std.sync.Shared<TrustStore>
      priv alpn: Vec<str>
+diff --git a/tls/unaudited.blood b/tls/unaudited.blood
+index 4510a76..a6d0b4e 100644
+--- a/tls/unaudited.blood
++++ b/tls/unaudited.blood
+@@ -443,6 +443,32 @@ priv fn unaudited_open_client(
+     unaudited_insert_handshake(store, .Handshaking { hs })?
+ }
+ 
++priv fn unaudited_open_client_authenticated(
++    store: UnauditedStore,
++    server_name: ServerName,
++    roots: std.sync.Shared<TrustStore>,
++    alpn: [str],
++    sig_schemes: [SigScheme],
++    groups: [Group],
++    seed: [u8; 32],
++    now: std.time.Timestamp,
++    identity: Option<ClientIdentity>,
++) -> Conn fails { Error } {
++    let config = ClientHandshakeConfig {
++        server_name: server_name.clone(),
++        roots: std.sync.Shared.share<TrustStore>(roots),
++        alpn: std.slice.to_vec(alpn),
++        sig_schemes: std.slice.to_vec(sig_schemes),
++        groups: std.slice.to_vec(groups),
++    }
++    if identity.is_some() {
++        config.identity = identity.clone()
++        config.signing_seed = seed_bytes(seed, "client certificate verify")
++    }
++    let hs = hs_with_config(move config, seed, now)
++    unaudited_insert_handshake(store, .Handshaking { hs })?
++}
++
+ priv fn unaudited_open_server(
+     store: UnauditedStore,
+     move config: ServerConfig,
+@@ -754,6 +780,19 @@ pub layer Unaudited: Tls {
+         unaudited_open_client(store, server_name, roots, alpn, sig_schemes, groups, seed, now)?
+     }
+ 
++    fn open_client_authenticated(
++        server_name: ServerName,
++        roots: std.sync.Shared<TrustStore>,
++        alpn: [str],
++        sig_schemes: [SigScheme],
++        groups: [Group],
++        seed: [u8; 32],
++        now: std.time.Timestamp,
++        identity: Option<ClientIdentity>,
++    ) -> Conn fails { Error } {
++        unaudited_open_client_authenticated(store, server_name, roots, alpn, sig_schemes, groups, seed, now, identity)?
++    }
++
+     fn open_server(move config: ServerConfig) -> Server fails { Error, ServerConfigError } {
+         unaudited_open_server(store, move config)?
+     }
+diff --git a/tls/x509/verify.blood b/tls/x509/verify.blood
+index caa9496..fc9a1c2 100644
 --- a/tls/x509/verify.blood
 +++ b/tls/x509/verify.blood
-@@ -499,7 +499,9 @@
- }
-
+@@ -504,6 +504,10 @@ priv fn x509_leaf_fault(leaf: Cert, when: i64) -> Option<CertError> {
+ 
  /// Usage policy shared with static server configuration, which has no validation clock.
--priv fn x509_leaf_policy(leaf: Cert) -> Option<CertError> {
-+priv fn x509_leaf_policy(leaf: Cert) -> Option<CertError> { x509_usage(leaf, false) }
+ priv fn x509_leaf_policy(leaf: Cert) -> Option<CertError> {
++    x509_usage(leaf, false)
++}
 +
 +priv fn x509_usage(leaf: Cert, client: bool) -> Option<CertError> {
      if leaf.ca { return .Some(CertError.CaAsLeaf) }
      // §4.2.1.10 confines nameConstraints to CA certificates.
      if leaf.name_constraints is Option.Some { return .Some(CertError.NameConstraints) }
-@@ -508,7 +510,8 @@
+@@ -512,7 +516,7 @@ priv fn x509_leaf_policy(leaf: Cert) -> Option<CertError> {
          if usage.key_cert_sign || !usage.digital_signature { return .Some(.KeyUsage) }
      }
      if leaf.eku is .Some(eku) {
 -        if !eku.server_auth || eku.any_eku || leaf.eku_critical { return .Some(CertError.ExtendedKeyUsage) }
-+        if client { if !eku.client_auth { return .Some(CertError.ExtendedKeyUsage) } }
-+        else if !eku.server_auth || eku.any_eku || leaf.eku_critical { return .Some(CertError.ExtendedKeyUsage) }
++        if (client && !eku.client_auth) || (!client && !eku.server_auth) || eku.any_eku || leaf.eku_critical { return .Some(CertError.ExtendedKeyUsage) }
      }
      .None
  }
-@@ -554,13 +557,15 @@
-     x509_issuer_policy(cert, counted)
- }
-
--priv fn x509_issuer_policy(cert: Cert, counted: u8) -> Option<CertError> {
-+priv fn x509_issuer_policy(cert: Cert, counted: u8) -> Option<CertError> { x509_issuer_usage(cert, counted, false) }
-+
-+priv fn x509_issuer_usage(cert: Cert, counted: u8, client: bool) -> Option<CertError> {
-     if !cert.ca { return .Some(CertError.NotCa) }
-     if cert.key_usage is .Some(usage) {
-         if !usage.key_cert_sign { return .Some(CertError.KeyUsage) }
-     }
-     if cert.eku is .Some(eku) {
--        if !eku.server_auth { return .Some(CertError.ExtendedKeyUsage) }
-+        if (client && !eku.client_auth) || (!client && !eku.server_auth) { return .Some(CertError.ExtendedKeyUsage) }
-     }
-     if cert.path_len is .Some(len) {
-         if len < counted { return .Some(CertError.PathLenExceeded) }

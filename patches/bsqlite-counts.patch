@@ -1,9 +1,8 @@
-A connection that creates a table or an index counts nothing. The package keeps 32 KiB of counters for each INTEGER column
-from then on, to find out sooner that no row has a value; a connection that opens the same file later does without.
-
+diff --git a/bsqlite/session/schema_exec.blood b/bsqlite/session/schema_exec.blood
+index 273deb9..d97ea31 100644
 --- a/bsqlite/session/schema_exec.blood
 +++ b/bsqlite/session/schema_exec.blood
-@@ -631,13 +631,9 @@ priv fn run_schema_edit(mut s: Session, edit: SchemaEdit) needs { std.sys.Fs } f
+@@ -676,12 +676,9 @@ priv fn run_schema_edit(mut s: Session, edit: SchemaEdit) needs { std.sys.Fs } f
      stamp_sql_clock(mut s.pager)
      if edit is .Delta(delta) { execute_delta(mut s, delta.clone())?; return }
      if !s.pager.trusted_schema && edit is .CreateTable { untrusted_check: true, .. } { fail .Sql { at: 0 } }
@@ -11,28 +10,27 @@ from then on, to find out sooner that no row has a value; a connection that open
      let boundary = begin_statement(mut s)?
      let floor = s.pager.work.spool_top
      let changed = try {
--        // IF NOT EXISTS no-ops arrive as SchemaEdit.NoChange (keep == false); apply_schema_edit
--        // consumes s.catalog for incremental updates, so snapshot before it runs.
+-        // apply_schema_edit consumes s.catalog for incremental updates, so snapshot first.
 -        let before: Option<Catalog> = if keep { s.catalog.clone() } else { .None }
          if edit is .Drop(names, _) {
              delete_drop_stats(mut s, names.view_of())?
          }
-@@ -650,17 +646,7 @@ priv fn run_schema_edit(mut s: Session, edit: SchemaEdit) needs { std.sys.Fs } f
-                 .NeedsReload => ss_writer_catalog_with_key(mut s.pager, s.hash_key)?,
-                 .Unchanged => fail Error.Corrupt,
-             }
--            if keep {
--                match move before {
--                    .Some(old) => {
--                        let kept = preserve_classes_with_key(
--                            mut s.pager, old, next, mut s.facts, s.hash_key,
--                        )?
--                        s.facts.current = move kept
--                    }
--                    .None => s.facts.current = .Unavailable,
--                }
--            } else { s.facts.current = .Unavailable }
-+            s.facts.current = .Unavailable
-             s.catalog = .Some(move next)
-             check_session(mut s, .Statement)?
+@@ -692,17 +689,7 @@ priv fn run_schema_edit(mut s: Session, edit: SchemaEdit) needs { std.sys.Fs } f
+             .Ready(cat) => cat,
+             .NeedsReload => ss_writer_catalog_with_key(mut s.pager, s.hash_key)?,
          }
+-        if keep {
+-            match move before {
+-                .Some(old) => {
+-                    let kept = preserve_classes_with_key(
+-                        mut s.pager, old, next, mut s.facts, s.hash_key,
+-                    )?
+-                    s.facts.current = move kept
+-                }
+-                .None => s.facts.current = .Unavailable,
+-            }
+-        } else { s.facts.current = .Unavailable }
++        s.facts.current = .Unavailable
+         s.catalog = .Some(move next)
+         check_session(mut s, .Statement)?
+     }

@@ -9,6 +9,7 @@ Package {
         Dep { name: "ltx", caps: [] }
         Dep { name: "bucket", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "http", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "keyless", caps: [.Fs] }
     ]
     caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
 }

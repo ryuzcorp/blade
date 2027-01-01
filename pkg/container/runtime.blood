@@ -356,7 +356,7 @@ priv fn Manager.handle_frame(mut m: Manager, link: std.os.Fd, f: wire.Frame) nee
 }
 
 /// Entry point of the `blade container` jailed process.
-pub fn run(link_fd: i32, cfg: RuntimeConfig) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio } {
+pub fn run(link_fd: i32, cfg: RuntimeConfig) -> u8 needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio } {
     let link = std.os.from_raw(link_fd)
     defer std.sys.Net.close_quiet(move link)
     let manager = Manager.new(cfg)

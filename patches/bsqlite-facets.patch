@@ -1,9 +1,21 @@
-A private child reads its pages by primary key in the root transaction. Keep page one
-and the pages of unpublished commits in memory, and let the pool cache the rest.
-
+diff --git a/bsqlite/ffi/ext.blood b/bsqlite/ffi/ext.blood
+index f857f5b..9820e9e 100644
+--- a/bsqlite/ffi/ext.blood
++++ b/bsqlite/ffi/ext.blood
+@@ -588,7 +588,7 @@ pub fn c_bs_bind_parameter_index(stmt: u64, name: [u8], mut index: u32) -> i32 {
+ priv fn export_db_image(mut db: Database, mut out: [u8]) -> u64 needs { std.sys.Fs } fails { Error } {
+     let in_tx = in_transaction(db.session.pager)
+     let is_priv = db.session.pager.lease.scope is .PrivateVolume
+-    if is_priv && !in_tx {
++    if is_priv && !in_tx && db.session.pager.memory.child.is_empty() {
+         return export_volume(mut db, mut out)?
+     }
+     db_idle(db)?
+diff --git a/bsqlite/memory.blood b/bsqlite/memory.blood
+index d17775c..56e09e1 100644
 --- a/bsqlite/memory.blood
 +++ b/bsqlite/memory.blood
-@@ -4,14 +4,80 @@
+@@ -4,14 +4,80 @@ namespace bsqlite
  /// opened image, laid out as its main file would be. Nothing else can name,
  /// lock, read or recover it, so a commit copies pages straight in: no
  /// journal, checksum, sync or read-back.
@@ -48,8 +60,7 @@ and the pages of unpublished commits in memory, and let the pool cache the rest.
 +    }
 +    dst.resize(dst.len() + CHILD_PAGE, 0)
 +}
-
--pub fn MemoryBase.len(m: MemoryBase) -> u64 { m.bytes.len() }
++
 +priv fn MemoryBase.resize(mut m: MemoryBase, total: u64) {
 +    if m.child.is_empty() { m.bytes.resize(total, 0); return }
 +    m.bytes.resize(std.num.min(total, CHILD_PAGE), 0)
@@ -60,7 +71,8 @@ and the pages of unpublished commits in memory, and let the pool cache the rest.
 +    }
 +    m.child[0].size = total
 +}
-+
+ 
+-pub fn MemoryBase.len(m: MemoryBase) -> u64 { m.bytes.len() }
 +priv fn MemoryBase.write(mut m: MemoryBase, at: u64, page: [u8]) {
 +    if m.child.is_empty() || at == 0 { m.bytes.copy_from_slice(at, page, 0, page.len) }
 +    if !m.child.is_empty() { m.child[0].dirty.insert(at / CHILD_PAGE + 1, page.to_vec()) }
@@ -69,7 +81,7 @@ and the pages of unpublished commits in memory, and let the pool cache the rest.
 +pub fn MemoryBase.len(m: MemoryBase) -> u64 {
 +    if m.child.is_empty() { m.bytes.len() } else { m.child[0].size }
 +}
-
+ 
  /// Replace `dst` with the `len` bytes at `at`, as a file read would.
 -fn MemoryBase.read(m: MemoryBase, at: u64, len: u64, mut dst: std.bytes.Bytes) fails { Error } {
 -    if at > m.bytes.len() || len > m.bytes.len() - at { fail Error.Truncated }
@@ -87,11 +99,11 @@ and the pages of unpublished commits in memory, and let the pool cache the rest.
 +    }
      dst.push_bytes(m.bytes.view_range(at, at + len))
  }
-
-@@ -70,6 +136,59 @@
-     Database.open_memory_rw_with_key(default_hash_key())?
+ 
+@@ -181,6 +247,59 @@ pub fn Database.export_bytes(mut db: Database) -> Vec<u8> needs { std.sys.Fs } f
+     out
  }
-
+ 
 +/// Open a volume written by this engine. Check its header and catalog,
 +/// as for a trusted writer, without traversing its trees and freelist.
 +pub fn Database.open_child(mut db: Database, table: str, path: str, pages: u64) -> Database needs { std.sys.Fs } fails { Error } {
@@ -148,7 +160,7 @@ and the pages of unpublished commits in memory, and let the pool cache the rest.
  /// Patch only the 12 header bytes that change on a counter/extent-only commit:
  /// change_counter (24..28 BE), page_count (28..32 BE), and version-valid-for
  /// (92..96 BE), matching `encode_head` when `h.rest.count is .Valid`.
-@@ -95,12 +214,12 @@
+@@ -206,12 +325,12 @@ priv fn flush_memory_frame(mut p: Pager, slot: FrameId) fails { Error } {
      if e.raw != p.snap.main_epoch.raw || f0.tag.page.raw == 0 || f0.tag.page.raw.to_u64() > pages {
          fail Error.Corrupt
      }
@@ -163,7 +175,7 @@ and the pages of unpublished commits in memory, and let the pool cache the rest.
      let f = f0
      f.memory_dirty = false
      p.pool.frames[idx] = .Some(f)
-@@ -114,7 +233,7 @@
+@@ -225,7 +344,7 @@ priv fn flush_memory_slow(mut p: Pager) fails { Error } {
      let g = p.pool.geometry
      let pages = extent_pages(p.snap.head)
      let total = pages * g.size
@@ -172,7 +184,7 @@ and the pages of unpublished commits in memory, and let the pool cache the rest.
      let epoch = p.snap.main_epoch
      for i in 0..p.pool.frames.len() {
          let .Some(f0) = p.pool.frames[i] else { continue }
-@@ -127,7 +246,7 @@
+@@ -238,7 +357,7 @@ priv fn flush_memory_slow(mut p: Pager) fails { Error } {
          if at > total || g.size > total - at { fail Error.Corrupt }
          let page = slot_bytes(p.pool, FrameId { raw: i.to_u32() })
          if page.len != g.size { fail Error.Corrupt }
@@ -181,7 +193,7 @@ and the pages of unpublished commits in memory, and let the pool cache the rest.
          let f = f0
          f.memory_dirty = false
          p.pool.frames[i] = .Some(f)
-@@ -151,7 +270,7 @@
+@@ -262,7 +381,7 @@ priv fn install_memory(mut p: Pager, batch: Sealed) needs { std.sys.Fs } fails {
      check_batch(p, batch)?
      let g = p.pool.geometry
      let total = extent_pages(batch.to) * g.size
@@ -190,7 +202,7 @@ and the pages of unpublished commits in memory, and let the pool cache the rest.
      let d = p.edits.heads
      let it = scan_dir(d)
      let seen = 0u64
-@@ -164,12 +283,12 @@
+@@ -275,12 +394,12 @@ priv fn install_memory(mut p: Pager, batch: Sealed) needs { std.sys.Fs } fails {
          if resident(p.pool, private_tag(id, v)) is .Some(t) {
              let page = slot_bytes(p.pool, t.slot)
              if page.len != g.size { fail Error.Corrupt }
@@ -205,16 +217,18 @@ and the pages of unpublished commits in memory, and let the pool cache the rest.
          }
          seen += 1
      }
-@@ -179,5 +298,6 @@
+@@ -290,5 +409,6 @@ priv fn install_memory(mut p: Pager, batch: Sealed) needs { std.sys.Fs } fails {
              fail Error.Corrupt
          }
          patch_header_12(mut p.memory.bytes, batch.to)
 +        if !p.memory.child.is_empty() { p.memory.child[0].dirty.insert(1, p.memory.bytes.view_of().to_vec()) }
      }
  }
+diff --git a/bsqlite/storage/pager.blood b/bsqlite/storage/pager.blood
+index 68baab5..91decac 100644
 --- a/bsqlite/storage/pager.blood
 +++ b/bsqlite/storage/pager.blood
-@@ -273,7 +273,7 @@
+@@ -278,7 +278,7 @@ pub struct Pager {
      priv schema_epoch: Epoch,
      priv io: IoBuffers,
      /// A private volume's committed bytes; empty for a named database.
@@ -223,7 +237,7 @@ and the pages of unpublished commits in memory, and let the pool cache the rest.
      pub sql: SqlState = SqlState {},
      pub live_sql: Option<SqlState> = .None,
      pub attempt: DmlAttempt = DmlAttempt {},
-@@ -926,7 +926,7 @@
+@@ -958,7 +958,7 @@ priv fn opening_pager(path: str, access: Access, scratch: str) -> Pager fails {
              shm: std.bytes.Bytes.new(), proof_run: .None,
          },
          hash_key: default_hash_key(),
@@ -231,10 +245,12 @@ and the pages of unpublished commits in memory, and let the pool cache the rest.
 +        requests: 0, bytes_read: 0, memory: MemoryBase {}, parent: [],
      }
  }
-
+ 
+diff --git a/bsqlite/storage/pool/pages.blood b/bsqlite/storage/pool/pages.blood
+index e1a778c..3485814 100644
 --- a/bsqlite/storage/pool/pages.blood
 +++ b/bsqlite/storage/pool/pages.blood
-@@ -195,7 +195,7 @@
+@@ -232,7 +232,7 @@ priv fn read_run(mut p: Pager, tag: Tag, at: VisibilityAt, ahead: Lookahead) ->
      if stored.file is .None && p.pool.memory_dirty_count != 0 { flush_memory(mut p)? }
      let stamp = tick(mut p.clock)?
      if len > std.u64.MAX - p.bytes_read { fail Error.ResourceLimit }
@@ -243,9 +259,9 @@ and the pages of unpublished commits in memory, and let the pool cache the rest.
      finish_fill_read(mut p, read, len)?
      ProofRun { first, offset: stored.offset, stride: stride.to_u32(), count: count.to_u32(), stamp }
  }
-@@ -223,17 +223,17 @@
+@@ -260,17 +260,17 @@ priv fn stored_at(p: Pager, tag: Tag) -> Stored fails { Error } {
  }
-
+ 
  /// Replace `dst` with `len` stored bytes.
 -priv fn read_stored(memory: MemoryBase, at: Stored, len: u64, mut dst: std.bytes.Bytes) needs { std.sys.Fs } fails { Error } {
 +priv fn read_stored(mut memory: MemoryBase, mut parent: Vec<Pager>, at: Stored, len: u64, mut dst: std.bytes.Bytes) needs { std.sys.Fs } fails { Error } {
@@ -255,7 +271,7 @@ and the pages of unpublished commits in memory, and let the pool cache the rest.
 +        .None => memory.read(mut parent, at.offset, len, mut dst)?,
      }
  }
-
+ 
  priv fn fill_single_into(mut p: Pager, slot: FrameId, tag: Tag, at: Stored, hint: ReadHint) -> Ticket needs { std.sys.Fs } fails { Error } {
      if at.file is .None && p.pool.memory_dirty_count != 0 { flush_memory(mut p)? }
      let size = p.pool.geometry.size
@@ -264,14 +280,3 @@ and the pages of unpublished commits in memory, and let the pool cache the rest.
      if read is .Err { p.pool.slabs[slot.raw].resize(size, 0) }
      finish_fill_read(mut p, read, size)?
      if !(hint is .Branch) { p.pool.prior = .Last(tag.page) }
---- a/bsqlite/ffi/ext.blood
-+++ b/bsqlite/ffi/ext.blood
-@@ -562,7 +562,7 @@
- priv fn export_db_image(mut db: Database, mut out: [u8]) -> u64 needs { std.sys.Fs } fails { Error } {
-     let in_tx = in_transaction(db.session.pager)
-     let is_priv = db.session.pager.lease.scope is .PrivateVolume
--    if is_priv && !in_tx {
-+    if is_priv && !in_tx && db.session.pager.memory.child.is_empty() {
-         return export_volume(mut db, mut out)?
-     }
-     db_idle(db)?

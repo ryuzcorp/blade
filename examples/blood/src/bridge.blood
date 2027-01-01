@@ -72,7 +72,7 @@ fn worker_headers_of(h: bxum.HeaderMap) -> worker.Headers {
     out
 }
 
-fn wire_of(stream: worker.Object) -> bxum.Wire {
+fn wire_of(stream: worker.Object) -> bxum.Wire needs { std.os.Libc } {
     bxum.Wire.of_socket(std.os.from_raw(stream.raw_fd()), std.bytes.Bytes.new())
 }
 
@@ -95,7 +95,7 @@ fn worker_response_of(move res: bxum.Response) -> worker.Response {
     out
 }
 
-fn serve_bxum(req: worker.IncomingRequest, app: (mut bxum.Router) -> ()) -> worker.Response needs { worker.Host, std.sys.Net, std.sys.Poll } {
+fn serve_bxum(req: worker.IncomingRequest, app: (mut bxum.Router) -> ()) -> worker.Response needs { worker.Host, std.os.Libc, std.sys.Net, std.sys.Poll } {
     let table = match try bxum.RouteTable.build(app) {
         .Ok(t) => t,
         .Err(e) => return worker.Response.with_error(worker.Error { name: "Error", message: "The routes are wrong: ${e}" }),

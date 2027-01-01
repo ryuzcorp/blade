@@ -1,9 +1,8 @@
-Expose the live page set and install a rebuilt image through the pager, as VACUUM does.
-
+diff --git a/bsqlite/memory.blood b/bsqlite/memory.blood
+index 3aad22b..d6ed175 100644
 --- a/bsqlite/memory.blood
 +++ b/bsqlite/memory.blood
-@@ -207,4 +207,89 @@
-         patch_header_12(mut p.memory.bytes, batch.to)
+@@ -412,3 +412,88 @@ priv fn install_memory(mut p: Pager, batch: Sealed) needs { std.sys.Fs } fails {
          if !p.memory.child.is_empty() { p.memory.child[0].dirty.insert(1, p.memory.bytes.view_of().to_vec()) }
      }
  }

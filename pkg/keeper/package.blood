@@ -4,7 +4,7 @@ Package {
     name: "keeper"
     version: "0.1.0-beta.15"
     deps: [
-        Dep { name: "bsqlite", caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "bsqlite", caps: [.Clock, .Fs, .Random, .Stdio] }
         Dep { name: "keyless", caps: [.Fs] }
         Dep { name: "config", caps: [.Fs] }
         Dep { name: "oidc", caps: [.Clock, .Fs, .Random] }

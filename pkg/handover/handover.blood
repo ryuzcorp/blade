@@ -39,7 +39,7 @@ pub extern service Descriptors {
 }
 
 /// Like Net.accept_nonblocking, with the numeric address of the TCP peer.
-pub fn accept_client(listener: std.os.Fd) -> (std.os.Fd, str) needs { Descriptors } fails { std.os.Errno } {
+pub fn accept_client(listener: std.os.Fd) -> (std.os.Fd, str) needs { Descriptors, std.os.Libc } fails { std.os.Errno } {
     let ip: [u8; 46] = [0; 46]
     let raw = Descriptors.blade_accept_client(listener.borrow().raw_fd(), mut ip)?
     let end: u64 = 0
@@ -75,7 +75,7 @@ pub fn give(link: std.os.Fd, what: u8, fd: std.os.Fd) needs { Descriptors } fail
 
 /// What was given over `link`, after the byte that says what it is. Fails with `EAGAIN` if there is
 /// nothing yet, and with `EPIPE` once there never will be.
-pub fn take(link: std.os.Fd) -> (u8, std.os.Fd) needs { Descriptors } fails { std.os.Errno } {
+pub fn take(link: std.os.Fd) -> (u8, std.os.Fd) needs { Descriptors, std.os.Libc } fails { std.os.Errno } {
     let got = Descriptors.blade_take(link.borrow().raw_fd())?
     ((got & 255).to_u8(), std.os.from_raw((got >> 8).to_i32()))
 }

@@ -98,14 +98,20 @@ priv fn tls_error_text(err: keyless.Error) -> str {
     }
 }
 
-priv fn make_tls_handshake(server_host: str, move roots: keyless.TrustStore, move fd: std.os.Fd, timeout_ms: u64, identity: Option<keyless.ClientIdentity>) -> Result<keyless.io.Handshake, (std.os.Fd, str)> needs { std.sys.Clock, std.sys.Net, std.sys.Random } {
+priv fn make_tls_handshake(server_host: str, move roots: keyless.TrustStore, move fd: std.os.Fd, timeout_ms: u64, identity: Option<keyless.ClientIdentity>) -> Result<keyless.io.Handshake, (std.os.Fd, str)> needs { keyless.Tls, std.os.Libc, std.sys.Clock, std.sys.Net, std.sys.Random } {
     let parsed_name = match (try keyless.ServerName.parse(server_host)) {
         .Ok(n) => n,
         .Err(_) => return .Err((move fd, "invalid TLS server hostname")),
     }
     let .Some(seed) = draw_seed() else { return .Err((move fd, "random source unavailable")) }
     let cfg = keyless.ClientConfig { server_name: parsed_name, roots, alpn: [], sig_schemes: [] }
-    let hs = keyless.io.Handshake.authenticated(move cfg, move fd, seed, std.sys.Clock.wall(), now_ms(), timeout_ms, identity)
+    let hs = match try keyless.io.Handshake.authenticated(move cfg, move fd, seed, std.sys.Clock.wall(), now_ms(), timeout_ms, identity) {
+        .Ok(h) => h,
+        .Err(_) => {
+            clear_seed(mut seed)
+            return .Err((std.os.from_raw(-1), "TLS handshake failed"))
+        },
+    }
     clear_seed(mut seed)
     .Ok(hs)
 }
@@ -221,7 +227,7 @@ priv fn TcpState.watch(st: TcpState, mut poller: std.sys.Poller, how: Watch, tok
     }
 }
 
-priv fn close_state(move st: TcpState) needs { std.sys.Net } {
+priv fn close_state(move st: TcpState) needs { keyless.Tls, std.sys.Net } {
     match move st {
         .WaitingDns | .Closed => (),
         .Connecting { fd, .. } => std.sys.Net.close_quiet(move fd),
@@ -266,7 +272,7 @@ pub fn Reactor.unroute(mut r: Reactor, e: Egress, idx: u64) {
     e.release_tcp_sids(c.tx_sid, c.rx_sid)
 }
 
-pub fn Reactor.remove_conn(mut r: Reactor, e: Egress, idx: u64) needs { std.sys.Net, std.sys.Poll } {
+pub fn Reactor.remove_conn(mut r: Reactor, e: Egress, idx: u64) needs { keyless.Tls, std.sys.Net, std.sys.Poll } {
     if idx >= r.conns.len() { return }
     let token = r.conns[idx].token
     r.unroute(e, idx)
@@ -296,7 +302,7 @@ pub fn Reactor.remove_conn(mut r: Reactor, e: Egress, idx: u64) needs { std.sys.
     }
 }
 
-pub fn Reactor.fail_conn(mut r: Reactor, e: Egress, idx: u64, why: str) needs { std.sys.Net, std.sys.Poll } {
+pub fn Reactor.fail_conn(mut r: Reactor, e: Egress, idx: u64, why: str) needs { keyless.Tls, std.sys.Net, std.sys.Poll } {
     if r.conns[idx].ws is .Some(_) {
         r.ws_end(e, idx, 1006, "")
         return r.remove_conn(e, idx)
@@ -406,7 +412,7 @@ pub fn Reactor.send_tx_credit(mut r: Reactor, e: Egress, idx: u64, bytes: u64) n
     e.send("{\"t\":\"credit\",\"sid\":${tx_sid},\"bytes\":${bytes}}", [])
 }
 
-priv fn Reactor.maybe_finish_conn(mut r: Reactor, e: Egress, idx: u64) -> bool needs { std.sys.Clock, std.sys.Net, std.sys.Poll } {
+priv fn Reactor.maybe_finish_conn(mut r: Reactor, e: Egress, idx: u64) -> bool needs { keyless.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll } {
     let c = r.conns[idx]
     if c.database && c.peer_eof { r.remove_conn(e, idx); return true }
     let tx_done = (c.tx_ended && c.tx_pending() == 0 && c.post_tx.is_empty()) || c.tx_cancelled
@@ -431,7 +437,7 @@ priv fn connect_deadline(now: u64, connect_by_ms: u64, remaining: u64) -> Option
 }
 
 /// Attempts dialing `addrs[start..]` until one connects immediately or goes `InProgress`.
-priv fn Reactor.dial_next(mut r: Reactor, e: Egress, idx: u64, addrs: Vec<std.sys.SocketAddr>, start: u64, connect_by_ms: u64) needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } {
+priv fn Reactor.dial_next(mut r: Reactor, e: Egress, idx: u64, addrs: Vec<std.sys.SocketAddr>, start: u64, connect_by_ms: u64) needs { keyless.Tls, std.os.Libc, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } {
     let i = start
     while i < addrs.len() {
         let .Some(deadline_ms) = connect_deadline(now_ms(), connect_by_ms, addrs.len() - i) else {
@@ -457,7 +463,7 @@ priv fn Reactor.dial_next(mut r: Reactor, e: Egress, idx: u64, addrs: Vec<std.sy
     r.fail_conn(e, idx, CONNECT_REFUSED)
 }
 
-priv fn Reactor.on_tcp_connected(mut r: Reactor, e: Egress, idx: u64, move fd: std.os.Fd, remote: str) needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } {
+priv fn Reactor.on_tcp_connected(mut r: Reactor, e: Egress, idx: u64, move fd: std.os.Fd, remote: str) needs { keyless.Tls, std.os.Libc, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } {
     if r.conns[idx].rx_cancelled && !r.conns[idx].allow_half_open {
         std.sys.Net.close_quiet(move fd)
         r.fail_conn(e, idx, "socket closed")
@@ -484,7 +490,7 @@ priv fn Reactor.on_tcp_connected(mut r: Reactor, e: Egress, idx: u64, move fd: s
     r.drive_plain(e, idx)
 }
 
-priv fn Reactor.drive_handshake(mut r: Reactor, e: Egress, idx: u64) needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } {
+priv fn Reactor.drive_handshake(mut r: Reactor, e: Egress, idx: u64) needs { keyless.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } {
     if !(r.conns[idx].state is .Handshaking { .. }) { return }
     r.deregister_current(idx)
     let st = std.mem.replace(mut r.conns[idx].state, .Closed)
@@ -530,7 +536,7 @@ priv fn Reactor.drive_handshake(mut r: Reactor, e: Egress, idx: u64) needs { std
     }
 }
 
-priv fn Reactor.begin_starttls(mut r: Reactor, e: Egress, idx: u64) needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } {
+priv fn Reactor.begin_starttls(mut r: Reactor, e: Egress, idx: u64) needs { keyless.Tls, std.os.Libc, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } {
     let .Some(server_name) = r.conns[idx].starttls_name.clone() else { return }
     if !(r.conns[idx].state is .Plain { .. }) { return }
     // No more is read than can be passed on at once, so what someone in between sent early is still in
@@ -555,7 +561,7 @@ priv fn Reactor.begin_starttls(mut r: Reactor, e: Egress, idx: u64) needs { std.
     }
 }
 
-priv fn Reactor.drive_plain(mut r: Reactor, e: Egress, idx: u64) needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } {
+priv fn Reactor.drive_plain(mut r: Reactor, e: Egress, idx: u64) needs { keyless.Tls, std.os.Libc, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } {
     // 1. Write buffered client->server bytes.
     while r.conns[idx].tx_pending() > 0 {
         let sent = match r.conns[idx].state {
@@ -619,7 +625,7 @@ priv fn Reactor.drive_plain(mut r: Reactor, e: Egress, idx: u64) needs { std.sys
     r.sync_interest(idx)
 }
 
-priv fn Reactor.drive_tls(mut r: Reactor, e: Egress, idx: u64) needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } {
+priv fn Reactor.drive_tls(mut r: Reactor, e: Egress, idx: u64) needs { keyless.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } {
     if !(r.conns[idx].state is .Tls { .. }) { return }
     r.deregister_current(idx)
     let st = std.mem.replace(mut r.conns[idx].state, .Closed)
@@ -730,7 +736,7 @@ priv fn Reactor.drive_tls(mut r: Reactor, e: Egress, idx: u64) needs { std.sys.C
     r.sync_interest(idx)
 }
 
-priv fn Reactor.drive_closing(mut r: Reactor, e: Egress, idx: u64) needs { std.sys.Net, std.sys.Poll } {
+priv fn Reactor.drive_closing(mut r: Reactor, e: Egress, idx: u64) needs { keyless.Tls, std.sys.Net, std.sys.Poll } {
     if !(r.conns[idx].state is .TlsClosing { .. }) { return }
     r.deregister_current(idx)
     let st = std.mem.replace(mut r.conns[idx].state, .Closed)
@@ -756,7 +762,7 @@ priv fn Reactor.drive_closing(mut r: Reactor, e: Egress, idx: u64) needs { std.s
 }
 
 /// Goes on with a connection that is open.
-pub fn Reactor.drive(mut r: Reactor, e: Egress, idx: u64) needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } {
+pub fn Reactor.drive(mut r: Reactor, e: Egress, idx: u64) needs { keyless.Tls, std.os.Libc, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } {
     match r.conns[idx].state {
         .Plain { .. } => r.drive_plain(e, idx),
         .Tls { .. } => r.drive_tls(e, idx),
@@ -764,7 +770,7 @@ pub fn Reactor.drive(mut r: Reactor, e: Egress, idx: u64) needs { std.sys.Clock,
     }
 }
 
-priv fn Reactor.close(move r: Reactor) needs { std.sys.Net, std.sys.Poll } {
+priv fn Reactor.close(move r: Reactor) needs { keyless.Tls, std.sys.Net, std.sys.Poll } {
     let Reactor { poller, conns, .. } = move r
     Vec.drain_with<TcpConn>(move conns) { move c =>
         let TcpConn { state, .. } = move c
@@ -773,7 +779,7 @@ priv fn Reactor.close(move r: Reactor) needs { std.sys.Net, std.sys.Poll } {
     let _ = try std.sys.Poll.close(mut poller)
 }
 
-priv fn Reactor.handle_cmd(mut r: Reactor, e: Egress, move cmd: TcpCmd) needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } {
+priv fn Reactor.handle_cmd(mut r: Reactor, e: Egress, move cmd: TcpCmd) needs { keyless.Tls, std.os.Libc, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } {
     match move cmd {
         .Open { req, ws, offers, hello } => {
             let pg: Option<Pg> = .None
@@ -878,7 +884,7 @@ priv fn Reactor.handle_cmd(mut r: Reactor, e: Egress, move cmd: TcpCmd) needs { 
     }
 }
 
-priv fn Reactor.handle_event(mut r: Reactor, e: Egress, token: u64) needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } {
+priv fn Reactor.handle_event(mut r: Reactor, e: Egress, token: u64) needs { keyless.Tls, std.os.Libc, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } {
     let .Some(idx) = r.find_by_token(token) else { return }
     let kind: u64 = match r.conns[idx].state {
         .Connecting { .. } => 1,
@@ -922,7 +928,7 @@ priv fn Reactor.has_deadlines(r: Reactor) -> bool {
     false
 }
 
-priv fn Reactor.check_deadlines(mut r: Reactor, e: Egress) needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } {
+priv fn Reactor.check_deadlines(mut r: Reactor, e: Egress) needs { keyless.Tls, std.os.Libc, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } {
     let now = now_ms()
     // From the end, as the last one takes the place of one that goes.
     let i = r.conns.len()
@@ -939,7 +945,7 @@ priv fn Reactor.check_deadlines(mut r: Reactor, e: Egress) needs { std.sys.Clock
     }
 }
 
-pub fn Egress.run_tcp_reactor(e: Egress, move poller: std.sys.Poller, move roots: keyless.TrustStore) needs { http.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } {
+pub fn Egress.run_tcp_reactor(e: Egress, move poller: std.sys.Poller, move roots: keyless.TrustStore) needs { keyless.Tls, http.Tls, std.os.Libc, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } {
     let r = Reactor {
         poller: move poller, conns: Vec.new_linear<TcpConn>(), by_token: Map.new<u64, u64>(),
         by_id: Map.new<u64, u64>(), by_tx: Map.new<u64, u64>(), by_rx: Map.new<u64, u64>(),

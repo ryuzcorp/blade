@@ -4,9 +4,9 @@ Lock {
       name: "bless"
       url: "https://github.com/ryuzcorp/bless.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.1.0-beta.8"
-      commit: "8b02d6ed6e07d6123ffa57f1ffe55e1688119848"
-      hash: "blake3:6ad446d9c8e72026bc15ccffc6ab99f526d3dc1b3bd28ff9ac27b52975ef9a8f"
+      ref: "refs/tags/v0.1.0-beta.9"
+      commit: "790515f751f2ab361abdca4642624bf27df7f5af"
+      hash: "blake3:9fc6e73bb102accaa0b6921be902f6bb61dc9f106d5cc9cce0a7b386f40fbd52"
       path: "pkg/bless"
       deps: ["regex", "wasm"]
       caps: [.Clock]
@@ -15,7 +15,7 @@ Lock {
       name: "brotli"
       url: "https://github.com/ryuzcorp/bless.git"
       version: "0.1.0"
-      commit: "8b02d6ed6e07d6123ffa57f1ffe55e1688119848"
+      commit: "790515f751f2ab361abdca4642624bf27df7f5af"
       hash: "blake3:1f176b5017450fd0b44398cb446bc0a488c916c62bd7d216bb976b282c193db4"
       path: "pkg/brotli"
       deps: ["codecs"]
@@ -23,10 +23,10 @@ Lock {
     LockedDep {
       name: "bxum"
       url: "https://github.com/ryuzcorp/bxum.git"
-      version: "0.7.0"
-      ref: "refs/tags/v0.7.0"
-      commit: "8a949dfa3b53789d475d22d23772c3fee20b2c27"
-      hash: "blake3:50857f1f8873542a1d485346ff19fa835b4c6fd39e552e572c439d0563e47f78"
+      version: "0.8.3"
+      ref: "refs/tags/v0.8.3"
+      commit: "7c28446659806e3354be0ac747532f79551792fe"
+      hash: "blake3:13ffeac463d4436923f721c22dc5b8aebfe0dea3d8dde1bc56c8af43c1a185e4"
       path: "pkg/bxum"
       caps: [.Fs, .Net, .Scheduler]
     }
@@ -34,7 +34,7 @@ Lock {
       name: "codecs"
       url: "https://github.com/ryuzcorp/bless.git"
       version: "0.1.0"
-      commit: "8b02d6ed6e07d6123ffa57f1ffe55e1688119848"
+      commit: "790515f751f2ab361abdca4642624bf27df7f5af"
       hash: "blake3:936d9f2673e144af860712f30355d4837dd09afdf3ab4cc928a664119c6fcc10"
       path: "pkg/codecs"
     }
@@ -42,8 +42,8 @@ Lock {
       name: "compress"
       url: "https://github.com/ryuzcorp/bless.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.1.0-beta.8"
-      commit: "8b02d6ed6e07d6123ffa57f1ffe55e1688119848"
+      ref: "refs/tags/v0.1.0-beta.9"
+      commit: "790515f751f2ab361abdca4642624bf27df7f5af"
       hash: "blake3:db10d597fcd2772c8985ff2b9e3d975842936c10173f9fb6f371ce483439ea1a"
       path: "pkg/compress"
       deps: ["brotli", "codecs"]
@@ -52,8 +52,8 @@ Lock {
       name: "crypto"
       url: "https://github.com/ryuzcorp/bless.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.1.0-beta.8"
-      commit: "8b02d6ed6e07d6123ffa57f1ffe55e1688119848"
+      ref: "refs/tags/v0.1.0-beta.9"
+      commit: "790515f751f2ab361abdca4642624bf27df7f5af"
       hash: "blake3:1eb913e12eac11cb1cf6861dee6819f8334ccf0b8e5c7faa78a04cada504db76"
       path: "pkg/crypto"
       deps: ["p521", "rsa", "tls"]
@@ -63,17 +63,17 @@ Lock {
       name: "html"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.0.25"
-      commit: "427981f4d5a53da52eaa1f70b75170bd23c2de46"
-      hash: "blake3:e81883eccacc6e33d32738ae484c0ca77c5849687976d7fe8bc678f8ce5fa0f7"
+      ref: "refs/tags/v0.0.30"
+      commit: "c28f09053cb2fdabfd3bd6ee6aa8222ad3614309"
+      hash: "blake3:c923c8d8fe4500e20c7ab678733633a1784e84b34169d542c1b66d4313fafcbf"
       path: "pkg/html"
     }
     LockedDep {
       name: "intl"
       url: "https://github.com/ryuzcorp/bless.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.1.0-beta.8"
-      commit: "8b02d6ed6e07d6123ffa57f1ffe55e1688119848"
+      ref: "refs/tags/v0.1.0-beta.9"
+      commit: "790515f751f2ab361abdca4642624bf27df7f5af"
       hash: "blake3:e61ddc285d5e6ac0ad5d06c32213b038e73a6a07769719c3670fff592ee9174b"
       path: "pkg/intl"
     }
@@ -81,16 +81,16 @@ Lock {
       name: "lz4"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.0.25"
-      commit: "427981f4d5a53da52eaa1f70b75170bd23c2de46"
-      hash: "blake3:79cb88ada72e2ffde86299d31e0032bc46e311606896ccd0c2c3219f1994b419"
+      ref: "refs/tags/v0.0.30"
+      commit: "c28f09053cb2fdabfd3bd6ee6aa8222ad3614309"
+      hash: "blake3:3406febd2e46c00e23262c0be085db9e1a48bc3a1a610015146f28533c96f380"
       path: "pkg/lz4"
     }
     LockedDep {
       name: "p521"
       url: "https://github.com/ryuzcorp/bless.git"
       version: "0.1.0"
-      commit: "8b02d6ed6e07d6123ffa57f1ffe55e1688119848"
+      commit: "790515f751f2ab361abdca4642624bf27df7f5af"
       hash: "blake3:348e840f391ecd78a22074f36ea3474ad12e0548a28097ad47a00d2c72710e3b"
       path: "pkg/p521"
     }
@@ -98,7 +98,7 @@ Lock {
       name: "regex"
       url: "https://github.com/ryuzcorp/bless.git"
       version: "0.1.0"
-      commit: "8b02d6ed6e07d6123ffa57f1ffe55e1688119848"
+      commit: "790515f751f2ab361abdca4642624bf27df7f5af"
       hash: "blake3:35a3f2a5ed5e7c1a16c0b4e108dbfe4e15425a0357eed3ccc77c93872b7c6225"
       path: "pkg/regex"
     }
@@ -106,7 +106,7 @@ Lock {
       name: "rsa"
       url: "https://github.com/ryuzcorp/bless.git"
       version: "0.1.0"
-      commit: "8b02d6ed6e07d6123ffa57f1ffe55e1688119848"
+      commit: "790515f751f2ab361abdca4642624bf27df7f5af"
       hash: "blake3:80500d5065004839d3bafaf34b24a69623e1390ec39a25ad02c1f941996aacae"
       path: "pkg/rsa"
     }
@@ -114,9 +114,9 @@ Lock {
       name: "schedule"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.0.25"
-      commit: "427981f4d5a53da52eaa1f70b75170bd23c2de46"
-      hash: "blake3:71475867d16c16313a0f1c44bb218c9dc122c06cdbe75127ba80346b8b6c7c6b"
+      ref: "refs/tags/v0.0.30"
+      commit: "c28f09053cb2fdabfd3bd6ee6aa8222ad3614309"
+      hash: "blake3:31fc3f5d5375206b5f348e54aa52891b1c5b9d6995e16429f0b773590a720351"
       path: "pkg/schedule"
       caps: [.Clock]
     }
@@ -124,9 +124,9 @@ Lock {
       name: "tls"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.0.25"
-      commit: "427981f4d5a53da52eaa1f70b75170bd23c2de46"
-      hash: "blake3:d93e44a6d2fa149207fed7d2b40b3f12e86bec681b75b3934ff607aa8d1a4136"
+      ref: "refs/tags/v0.0.30"
+      commit: "c28f09053cb2fdabfd3bd6ee6aa8222ad3614309"
+      hash: "blake3:c13f4fcedee3fb697a130c0b7a02a5f3550895fb3d218006c265e3d5d39fece2"
       path: "pkg/tls"
       caps: [.Fs]
     }
@@ -134,9 +134,9 @@ Lock {
       name: "verify"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.0.25"
-      commit: "427981f4d5a53da52eaa1f70b75170bd23c2de46"
-      hash: "blake3:aba798d9b2015ce8b0b00bd7c4b261c4eb4dce4e5ebe5681493b44d6226e4b0a"
+      ref: "refs/tags/v0.0.30"
+      commit: "c28f09053cb2fdabfd3bd6ee6aa8222ad3614309"
+      hash: "blake3:1d51e4a7b07146efa5da59b147a654fb5365c3b8f05d533f193259522ed531b1"
       path: "pkg/verify"
       test_only: true
     }
@@ -144,7 +144,7 @@ Lock {
       name: "wasm"
       url: "https://github.com/ryuzcorp/bless.git"
       version: "0.1.0"
-      commit: "8b02d6ed6e07d6123ffa57f1ffe55e1688119848"
+      commit: "790515f751f2ab361abdca4642624bf27df7f5af"
       hash: "blake3:b4b7559498a32b6fd9817224310b6049fb7ec196502e08aef4c0edc37eafd2ef"
       path: "pkg/wasm"
     }

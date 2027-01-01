@@ -1,10 +1,8 @@
-The page pool of a connection starts with 16 KiB of frames instead of 64 and grows by halves, the tables beside it
-grow with it, no buffer for the log is kept between commits, and `Database.rest` gives back those of statements, so that
-thousands of connections to small databases hold little memory.
-
+diff --git a/bsqlite/pager_pool_tests.blood b/bsqlite/pager_pool_tests.blood
+index 93d4b82..0311d6c 100644
 --- a/bsqlite/pager_pool_tests.blood
 +++ b/bsqlite/pager_pool_tests.blood
-@@ -292,8 +292,7 @@ test "pager adjacent misses grow 1 4 16 64 and clip at 256 KiB and at EOF" {
+@@ -295,8 +295,7 @@ test "pager adjacent misses grow 1 4 16 64 and clip at 256 KiB and at EOF" {
              if i == 2 { assert p.bytes_read == 5 * 512 }
              if i == 6 { assert p.bytes_read == 21 * 512 }
              if i == 22 { assert p.bytes_read == 85 * 512 }
@@ -14,9 +12,11 @@ thousands of connections to small databases hold little memory.
              if i == 342 {
                  assert p.bytes_read == 853 * 512 && p.io.read.len() == WINDOW_BYTES
                  assert p.pool.frames.len() == 1024 && p.pool.buckets.len() == 4096
+diff --git a/bsqlite/storage/pager.blood b/bsqlite/storage/pager.blood
+index b16f11c..7cb5aad 100644
 --- a/bsqlite/storage/pager.blood
 +++ b/bsqlite/storage/pager.blood
-@@ -332,9 +332,7 @@ priv struct IoBuffers {
+@@ -339,9 +339,7 @@ priv struct IoBuffers {
      // The sampled and confirming index prefixes of a live pin.
      pub index: std.bytes.Bytes = std.bytes.Bytes.new(),
      pub confirm: std.bytes.Bytes = std.bytes.Bytes.new(),
@@ -27,9 +27,11 @@ thousands of connections to small databases hold little memory.
      pub frame_pages: Vec<u32> = [],
      pub shm_rw: Option<ShmRw> = .None,
      // Reused bounded DFS stack for count_cells (at most MAX_BTREE_DEPTH frames).
+diff --git a/bsqlite/storage/pager/sidecars.blood b/bsqlite/storage/pager/sidecars.blood
+index b063137..76f0c60 100644
 --- a/bsqlite/storage/pager/sidecars.blood
 +++ b/bsqlite/storage/pager/sidecars.blood
-@@ -748,9 +748,9 @@ priv struct SeekMemo {
+@@ -764,9 +764,9 @@ priv struct SeekMemo {
  
  /// Direct-mapped page slots for a pool of `ceiling` frames: a power of two
  /// from 16 to 1,024, so a small pool keeps a small memo.
@@ -41,7 +43,7 @@ thousands of connections to small databases hold little memory.
      n
  }
  
-@@ -902,9 +902,13 @@ priv fn edit_memo_fetch(mut p: Pager, page: u32, hint: ReadHint) -> Option<Ticke
+@@ -918,9 +918,13 @@ priv fn edit_memo_fetch(mut p: Pager, page: u32, hint: ReadHint) -> Option<Ticke
  }
  
  priv fn ensure_memo_pages(mut p: Pager) {
@@ -58,9 +60,11 @@ thousands of connections to small databases hold little memory.
  }
  
  priv fn memo_note(mut p: Pager, gen: u64, t: Ticket) {
+diff --git a/bsqlite/storage/pool.blood b/bsqlite/storage/pool.blood
+index cc42268..1eba4d7 100644
 --- a/bsqlite/storage/pool.blood
 +++ b/bsqlite/storage/pool.blood
-@@ -120,9 +120,9 @@ priv fn pool_new(g: Geometry, byte_limit: u64) -> BufferPool fails { Error } {
+@@ -125,9 +125,9 @@ priv fn pool_new(g: Geometry, byte_limit: u64) -> BufferPool fails { Error } {
      }
  }
  
@@ -73,15 +77,14 @@ thousands of connections to small databases hold little memory.
  /// Bounded 32 KiB read-ahead window for stride-2 chains and reader scans.
  priv const CHAIN_WINDOW_BYTES: u64 = 32_768
  
-@@ -476,21 +476,21 @@ priv fn slot_bytes(pool: BufferPool, slot: FrameId) -> [u8] from { pool } {
+@@ -510,20 +510,20 @@ priv fn slot_bytes(pool: BufferPool, slot: FrameId) -> [u8] from { pool } {
      pool.slabs[slot.raw].view_of()
  }
  
 -priv fn reset_ghosts(mut pool: BufferPool) {
+-    pool.recent = Vec.filled(ghost_slots(pool.ceiling), .None)
 +priv fn reset_ghosts(mut pool: BufferPool, frames: u32) {
-     pool.recent.clear()
--    for i in 0..ghost_slots(pool.ceiling) { pool.recent.push(.None) }
-+    for i in 0..ghost_slots(frames) { pool.recent.push(.None) }
++    pool.recent = Vec.filled(ghost_slots(frames), .None)
  }
  
  priv fn grow_pool(mut pool: BufferPool) -> FrameId fails { Error } {
@@ -99,10 +102,12 @@ thousands of connections to small databases hold little memory.
      for i in first..n {
          pool.slabs.push(std.bytes.Bytes.zeroed(size))
          pool.frames.push(.None)
+diff --git a/bsqlite/storage/pool/pages.blood b/bsqlite/storage/pool/pages.blood
+index 3485814..e5f14cb 100644
 --- a/bsqlite/storage/pool/pages.blood
 +++ b/bsqlite/storage/pool/pages.blood
-@@ -35,7 +35,7 @@ priv fn resize_pool(mut p: Pager, frames: u64) needs { std.sys.Fs } fails { Erro
-         if p.pool.hand.to_u64() >= frames { p.pool.hand = 0 }
+@@ -40,7 +40,7 @@ priv fn resize_pool(mut p: Pager, frames: u64) needs { std.sys.Fs } fails { Erro
+         if p.pool.free_hint.to_u64() >= frames { p.pool.free_hint = 0 }
      }
      p.pool.ceiling = frames.to_u32()
 -    if p.pool.recent.len() != 0 { reset_ghosts(mut p.pool) }
@@ -110,7 +115,7 @@ thousands of connections to small databases hold little memory.
      memo_after_resize(mut p, frames < have)
  }
  
-@@ -230,6 +230,13 @@ priv fn read_stored(memory: MemoryBase, at: Stored, len: u64, mut dst: std.bytes
+@@ -267,6 +267,13 @@ priv fn read_stored(mut memory: MemoryBase, mut parent: Vec<Pager>, at: Stored,
      }
  }
  
@@ -124,9 +129,11 @@ thousands of connections to small databases hold little memory.
  priv fn fill_single_into(mut p: Pager, slot: FrameId, tag: Tag, at: Stored, hint: ReadHint) -> Ticket needs { std.sys.Fs } fails { Error } {
      if at.file is .None && p.pool.memory_dirty_count != 0 { flush_memory(mut p)? }
      let size = p.pool.geometry.size
+diff --git a/bsqlite/storage/wal_write.blood b/bsqlite/storage/wal_write.blood
+index 8d14161..b695dad 100644
 --- a/bsqlite/storage/wal_write.blood
 +++ b/bsqlite/storage/wal_write.blood
-@@ -629,11 +629,9 @@ priv fn append_log(mut p: Pager, batch: Sealed, config: Settings) -> Frontier ne
+@@ -618,11 +618,9 @@ priv fn append_log(mut p: Pager, batch: Sealed, config: Settings) -> Frontier ne
      let staged = 0u64
      let written = 0u64
      let last = prior
@@ -141,7 +148,7 @@ thousands of connections to small databases hold little memory.
      let frame_pages: Vec<u32> = if shared {
          let fp = std.mem.replace(mut p.io.frame_pages, [])
          fp.clear()
-@@ -670,7 +668,6 @@ priv fn append_log(mut p: Pager, batch: Sealed, config: Settings) -> Frontier ne
+@@ -659,7 +657,6 @@ priv fn append_log(mut p: Pager, batch: Sealed, config: Settings) -> Frontier ne
          written += staged
          buf.clear()
      }

@@ -5,7 +5,7 @@ group: Project
 order: 13
 ---
 
-With Blood 0.0.25, clang, git and [Nub](https://nubjs.com). The binary of a release (`--static`) runs on any Linux and is optimized by what a first build
+With Blood 0.0.30, clang, git and [Nub](https://nubjs.com). The binary of a release (`--static`) runs on any Linux and is optimized by what a first build
 runs in `tests/training`; it needs clang, lld and llvm 23, and `musl-dev`:
 
 ```sh

@@ -1,11 +1,8 @@
-Keep the transport of a drained HttpStream on explicit keep-alive. A reused
-connection reports a peer close separately until the first response byte.
-TLS handles belong to their provider, so let successive requests share its
-slot table while choosing the client identity for each new handshake.
-
+diff --git a/http/client/error.blood b/http/client/error.blood
+index a46e03d..946464e 100644
 --- a/http/client/error.blood
 +++ b/http/client/error.blood
-@@ -41,6 +41,7 @@
+@@ -41,6 +41,7 @@ pub enum RequestError {
      Tls { kind: TlsErrorKind, detail: str },
      Timeout { phase: TimeoutPhase },
      Cancelled,
@@ -13,7 +10,7 @@ slot table while choosing the client identity for each new handshake.
      Transport { detail: str },
      BodyRead { detail: str },
  }
-@@ -99,7 +100,7 @@
+@@ -99,7 +100,7 @@ priv fn client_error_is_retryable(err: ClientError, allow_non_idempotent: bool)
                  TimeoutPhase.Header | TimeoutPhase.Idle | TimeoutPhase.Total =>
                      allow_non_idempotent || method.is_idempotent(),
              },
@@ -22,7 +19,7 @@ slot table while choosing the client identity for each new handshake.
                  allow_non_idempotent || method.is_idempotent(),
              RequestError.InvalidUrl { .. }
                  | RequestError.InvalidHeader { .. }
-@@ -227,6 +228,7 @@
+@@ -228,6 +229,7 @@ priv fn client_request_error_show(kind: RequestError, mut s: str) {
              s.push(client_timeout_phase_name(phase))
          },
          RequestError.Cancelled => s.push("cancelled"),
@@ -30,9 +27,11 @@ slot table while choosing the client identity for each new handshake.
          RequestError.Transport { detail } => { s.push("transport: "); s.push(detail) },
          RequestError.BodyRead { detail } => { s.push("body read: "); s.push(detail) },
      }
+diff --git a/http/client/request.blood b/http/client/request.blood
+index e47e755..b50f381 100644
 --- a/http/client/request.blood
 +++ b/http/client/request.blood
-@@ -152,6 +152,7 @@
+@@ -152,6 +152,7 @@ priv fn client_error_wiped(move err: ClientError) -> ClientError {
                  },
                  .Timeout(phase) => .Timeout(phase),
                  .Cancelled => .Cancelled,
@@ -40,9 +39,11 @@ slot table while choosing the client identity for each new handshake.
                  .Transport(detail) => {
                      std.text.zeroize(mut detail)
                      .Transport(detail)
+diff --git a/http/client_core_tests.blood b/http/client_core_tests.blood
+index b88b8a8..fc1b5ee 100644
 --- a/http/client_core_tests.blood
 +++ b/http/client_core_tests.blood
-@@ -740,7 +740,7 @@
+@@ -686,7 +686,7 @@ priv fn client_error_test_request_clean(move kind: RequestError, token: str) ->
                  .Dns { host, detail } => host.len() == 0 && detail.len() == 0,
                  .Tls { detail, .. } => detail.len() == 0,
                  .Timeout => true,
@@ -51,118 +52,9 @@ slot table while choosing the client identity for each new handshake.
                  .Transport(detail) => detail.len() == 0,
                  .BodyRead(detail) => detail.len() == 0,
              }
---- a/http/h1/stream_client.blood
-+++ b/http/h1/stream_client.blood
-@@ -116,6 +116,7 @@
-     priv req_method: Method,
-     priv req_url: str,
-     priv finished: bool,
-+    priv keep_alive: bool,
-     priv secure: bool,
- }
-
-@@ -397,6 +398,7 @@
- /// `EADDRNOTAVAIL`) also stay `Transport` rather than pre-wire `RequestError.Connect` because
- /// request bytes may already be on the wire (and `Connect` is retryable for every method).
- priv fn stream_io_err(method: Method, url: str, err: std.sys.IoError) -> ClientError {
-+    if http.internal.io_kind_is_peer_closed(err.kind) { return stream_req_err(method, url, .PeerClosed) }
-     stream_req_err(method, url, RequestError.Transport { detail: std.text.show(err) })
- }
-
-@@ -533,7 +535,7 @@
-             .Some(n) => {
-                 if n == 0u64 {
-                     stream_check_cancel(cancel, method, url)?
--                    fail stream_req_err(method, url, RequestError.Transport { detail: "HTTP request write made no progress" })
-+                    fail stream_req_err(method, url, .PeerClosed)
-                 }
-                 if n > total - sent { sent = total } else { sent += n }
-             },
-@@ -637,7 +639,7 @@
-             .Some(n) => {
-                 if n == 0u64 {
-                     stream_check_cancel(cancel, method, url)?
--                    fail stream_req_err(method, url, RequestError.Transport { detail: "TLS request write made no progress" })
-+                    fail stream_req_err(method, url, .PeerClosed)
-                 }
-                 if n > total - sent { sent = total } else { sent += n }
-             },
-@@ -921,12 +923,16 @@
-                 } catch {
-                     err => {
-                         if is_tls { step_buf.zeroize() }
-+                        if (interim > 0 || !rx.is_empty()) && stream_peer_closed(err) {
-+                            fail stream_req_err(method, url, .BodyRead { detail: "incomplete response head" })
-+                        }
-                         fail err
-                     },
-                 }
-                 if got == 0u64 {
-                     if is_tls { step_buf.zeroize() }
-                     stream_check_cancel(cancel, method, url)?
-+                    if interim == 0 && rx.is_empty() { fail stream_req_err(method, url, .PeerClosed) }
-                     fail stream_req_err(method, url, RequestError.BodyRead { detail: "connection ended before response headers completed" })
-                 }
-                 if rx.len() == 0u64 && step_buf.cap() <= max_rx {
-@@ -994,7 +1000,10 @@
-         .Ok((h, hdrs)) => {
-             let rem: u64 = if h.framing is BodyFraming.Sized { len } { len } else { 0u64 }
-             let empty_body: bool = h.framing is BodyFraming.Empty
--            let final_transport: StreamTransport = if empty_body {
-+            let conn = fetch_conn_tokens(h.headers)
-+            let keep_alive = h.minor == 1 && h.status >= 200 && !conn.close && !conn.upgrade
-+                && !(h.framing is .UntilClose) && req.headers.get_all("connection") == ["keep-alive"]
-+            let final_transport: StreamTransport = if empty_body && (!keep_alive || !rx.is_empty()) {
-                 stream_transport_drop(move transport)
-                 if secure { rx.zeroize() }
-                 rx = std.bytes.Bytes.new()
-@@ -1019,6 +1028,7 @@
-                 req_method: req.method,
-                 req_url: req.url.clone(),
-                 finished: empty_body,
-+                keep_alive,
-                 secure,
-             }
-         },
-@@ -1468,6 +1478,11 @@
-     rem - add
- }
-
-+priv fn stream_finish_body(mut s: HttpStream) needs { http.Tls, std.sys.Net, std.sys.Poll } {
-+    if s.keep_alive && s.rx.is_empty() { s.finished = true }
-+    else { stream_finish_discard(mut s) }
-+}
-+
- priv fn stream_fill_body_inner(
-     mut s: HttpStream,
-     cancel: Option<std.tasks.CancelToken>,
-@@ -1494,7 +1509,7 @@
-     }
-     if s.body.len() > s.body_pos { return true }
-     if response_decode_done(s.head, s.chunked, s.rem) {
--        stream_finish_discard(mut s)
-+        stream_finish_body(mut s)
-         return false
-     }
-     let idle_at: Option<u64> = if s.idle_timeout_ms == 0u64 {
-@@ -1594,7 +1609,7 @@
-         .Ok(fill) => match fill {
-             .Ready => true,
-             .Eof => {
--                stream_finish_discard(mut s)
-+                stream_finish_body(mut s)
-                 false
-             },
-             .IdleTimeout => fail stream_req_err(s.req_method, s.req_url, RequestError.Timeout { phase: TimeoutPhase.Idle }),
-@@ -1615,7 +1630,7 @@
-     }
-     let chunk: Vec<u8> = stream_take_buffered_chunk(mut s)
-     if s.body.len() <= s.body_pos && response_decode_done(s.head, s.chunked, s.rem) {
--        stream_finish_discard(mut s)
-+        stream_finish_body(mut s)
-     }
-     .Some(chunk)
- }
+diff --git a/http/h1/reuse.blood b/http/h1/reuse.blood
+new file mode 100644
+index 0000000..84902d3
 --- /dev/null
 +++ b/http/h1/reuse.blood
 @@ -0,0 +1,49 @@
@@ -215,6 +107,123 @@ slot table while choosing the client identity for each new handshake.
 +        } }
 +    }
 +}
+diff --git a/http/h1/stream_client.blood b/http/h1/stream_client.blood
+index 7a4959e..9ef87f6 100644
+--- a/http/h1/stream_client.blood
++++ b/http/h1/stream_client.blood
+@@ -116,6 +116,7 @@ pub linear struct HttpStream {
+     priv req_method: Method,
+     priv req_url: str,
+     priv finished: bool,
++    priv keep_alive: bool,
+     priv secure: bool,
+ }
+ 
+@@ -397,6 +398,7 @@ priv fn stream_enrich_tls_connect_err(
+ /// `EADDRNOTAVAIL`) also stay `Transport` rather than pre-wire `RequestError.Connect` because
+ /// request bytes may already be on the wire (and `Connect` is retryable for every method).
+ priv fn stream_io_err(method: Method, url: str, err: std.sys.IoError) -> ClientError {
++    if http.internal.io_kind_is_peer_closed(err.kind) { return stream_req_err(method, url, .PeerClosed) }
+     stream_req_err(method, url, RequestError.Transport { detail: std.text.show(err) })
+ }
+ 
+@@ -541,7 +543,7 @@ priv fn stream_write_fd(
+             .Some(n) => {
+                 if n == 0u64 {
+                     stream_check_cancel(cancel, method, url)?
+-                    fail stream_req_err(method, url, RequestError.Transport { detail: "HTTP request write made no progress" })
++                    fail stream_req_err(method, url, .PeerClosed)
+                 }
+                 poll_errno = .None
+                 if n > total - sent { sent = total } else { sent += n }
+@@ -646,7 +648,7 @@ priv fn stream_write_tls(
+             .Some(n) => {
+                 if n == 0u64 {
+                     stream_check_cancel(cancel, method, url)?
+-                    fail stream_req_err(method, url, RequestError.Transport { detail: "TLS request write made no progress" })
++                    fail stream_req_err(method, url, .PeerClosed)
+                 }
+                 if n > total - sent { sent = total } else { sent += n }
+             },
+@@ -930,12 +932,16 @@ priv fn stream_read_head(
+                 } catch {
+                     err => {
+                         if is_tls { step_buf.zeroize() }
++                        if (interim > 0 || !rx.is_empty()) && stream_peer_closed(err) {
++                            fail stream_req_err(method, url, .BodyRead { detail: "incomplete response head" })
++                        }
+                         fail err
+                     },
+                 }
+                 if got == 0u64 {
+                     if is_tls { step_buf.zeroize() }
+                     stream_check_cancel(cancel, method, url)?
++                    if interim == 0 && rx.is_empty() { fail stream_req_err(method, url, .PeerClosed) }
+                     fail stream_req_err(method, url, RequestError.BodyRead { detail: "connection ended before response headers completed" })
+                 }
+                 if rx.len() == 0u64 && step_buf.cap() <= max_rx {
+@@ -1003,7 +1009,10 @@ priv fn stream_exchange_open(
+         .Ok((h, hdrs)) => {
+             let rem: u64 = if h.framing is BodyFraming.Sized { len } { len } else { 0u64 }
+             let empty_body: bool = h.framing is BodyFraming.Empty
+-            let final_transport: StreamTransport = if empty_body {
++            let conn = fetch_conn_tokens(h.headers)
++            let keep_alive = h.minor == 1 && h.status >= 200 && !conn.close && !conn.upgrade
++                && !(h.framing is .UntilClose) && req.headers.get_all("connection") == ["keep-alive"]
++            let final_transport: StreamTransport = if empty_body && (!keep_alive || !rx.is_empty()) {
+                 stream_transport_drop(move transport)
+                 if secure { rx.zeroize() }
+                 rx = std.bytes.Bytes.new()
+@@ -1028,6 +1037,7 @@ priv fn stream_exchange_open(
+                 req_method: req.method,
+                 req_url: req.url.clone(),
+                 finished: empty_body,
++                keep_alive,
+                 secure,
+             }
+         },
+@@ -1474,6 +1484,11 @@ priv fn stream_budget_sub(rem: u64, base: u64, add: u64, cap: u64) -> u64 fails
+     rem - add
+ }
+ 
++priv fn stream_finish_body(mut s: HttpStream) needs { http.Tls, std.sys.Net, std.sys.Poll } {
++    if s.keep_alive && s.rx.is_empty() { s.finished = true }
++    else { stream_finish_discard(mut s) }
++}
++
+ priv fn stream_fill_body_inner(
+     mut s: HttpStream,
+     cancel: Option<std.tasks.CancelToken>,
+@@ -1500,7 +1515,7 @@ priv fn stream_fill_body_inner(
+     }
+     if s.body.len() > s.body_pos { return true }
+     if response_decode_done(s.head, s.chunked, s.rem) {
+-        stream_finish_discard(mut s)
++        stream_finish_body(mut s)
+         return false
+     }
+     let idle_at: Option<u64> = if s.idle_timeout_ms == 0u64 {
+@@ -1600,7 +1615,7 @@ priv fn stream_fill_body_inner(
+         .Ok(fill) => match fill {
+             .Ready => true,
+             .Eof => {
+-                stream_finish_discard(mut s)
++                stream_finish_body(mut s)
+                 false
+             },
+             .IdleTimeout => fail stream_req_err(s.req_method, s.req_url, RequestError.Timeout { phase: TimeoutPhase.Idle }),
+@@ -1621,7 +1636,7 @@ priv fn stream_next_chunk_inner(
+     }
+     let chunk: Vec<u8> = stream_take_buffered_chunk(mut s)
+     if s.body.len() <= s.body_pos && response_decode_done(s.head, s.chunked, s.rem) {
+-        stream_finish_discard(mut s)
++        stream_finish_body(mut s)
+     }
+     .Some(chunk)
+ }
+diff --git a/http/tls/native_tls/sessions.blood b/http/tls/native_tls/sessions.blood
+new file mode 100644
+index 0000000..cacd221
 --- /dev/null
 +++ b/http/tls/native_tls/sessions.blood
 @@ -0,0 +1,53 @@
@@ -228,21 +237,21 @@ slot table while choosing the client identity for each new handshake.
 +    Sessions { store: std.sync.Shared.new_mutex<NativeTlsState>(native_tls_state_new()) }
 +}
 +
-+pub fn Sessions.close(move sessions: Sessions) needs { std.sys.Net, std.sys.Poll } {
++pub fn Sessions.close(move sessions: Sessions) needs { std.sys.Net, std.sys.Poll, tls.Tls } {
 +    let Sessions { store } = move sessions
 +    native_shutdown(store)
 +    std.sync.Shared.release_mutex<NativeTlsState>(move store)
 +}
 +
 +pub layer Pooled(sessions: Sessions, identity: Option<tls.ClientIdentity>): http.Tls
-+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
++    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls } {
 +
-+    fn connect(fd_raw_or_token: u64, config: http.TlsConnectConfig) -> http.TlsOpened fails { http.ClientError } {
-+        native_connect(sessions.store, fd_raw_or_token, config, identity)?
++    fn connect(move fd: std.os.Fd, config: http.TlsConnectConfig) -> Result<http.TlsOpened, http.TlsConnectError> {
++        native_connect(sessions.store, move fd, config, identity)
 +    }
 +
-+    fn connect_start(fd_raw_or_token: u64, config: http.TlsConnectConfig) -> http.TlsStream fails { http.ClientError } {
-+        native_connect_start(sessions.store, fd_raw_or_token, config, identity)?
++    fn connect_start(move fd: std.os.Fd, config: http.TlsConnectConfig) -> Result<http.TlsStream, http.TlsConnectError> {
++        native_connect_start(sessions.store, move fd, config, identity)
 +    }
 +
 +    fn handshake_within(s: http.TlsStream, timeout_ns: Option<u64>) -> Option<http.TlsAlpn> fails { http.ClientError } {
@@ -271,3 +280,20 @@ slot table while choosing the client identity for each new handshake.
 +
 +    fn close(move s: http.TlsStream) { native_close(sessions.store, move s) }
 +}
+diff --git a/http/client_tls_tests.blood b/http/client_tls_tests.blood
+index d80cb42..bb22b69 100644
+--- a/http/client_tls_tests.blood
++++ b/http/client_tls_tests.blood
+@@ -13,6 +13,12 @@ priv layer CtFakeTls: tls.Tls {
+         _seed: [u8; 32], _now: std.time.Timestamp,
+     ) -> tls.Conn fails { tls.Error } { tls.Conn.mint(issuer, 0, 1) }
+ 
++    fn open_client_authenticated(
++        _server_name: tls.ServerName, _roots: std.sync.Shared<tls.TrustStore>,
++        _alpn: [str], _sig_schemes: [tls.SigScheme], _groups: [tls.Group],
++        _seed: [u8; 32], _now: std.time.Timestamp, _identity: Option<tls.ClientIdentity>,
++    ) -> tls.Conn fails { tls.Error } { tls.Conn.mint(issuer, 0, 1) }
++
+     fn open_server(move config: tls.ServerConfig) -> tls.Server fails { tls.Error, tls.ServerConfigError } {
+         config.wipe()
+         fail tls.Error.Disabled

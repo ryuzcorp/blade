@@ -1,10 +1,8 @@
-Split HttpStream.open at the request head so an upload can write one piece
-at a time and notice a reply before its last piece. Both paths use the same
-host lookup, TLS handshake, socket waits and response reader.
-
+diff --git a/http/h1/stream_client.blood b/http/h1/stream_client.blood
+index de880dc..dc3d335 100644
 --- a/http/h1/stream_client.blood
 +++ b/http/h1/stream_client.blood
-@@ -926,6 +926,7 @@ priv fn stream_read_head(
+@@ -935,6 +935,7 @@ priv fn stream_read_head(
  
  priv fn stream_exchange_open(
      move initial_transport: StreamTransport,
@@ -12,7 +10,7 @@ host lookup, TLS handshake, socket waits and response reader.
      secure: bool,
      req: ClientRequest,
      cfg: StreamConfig,
-@@ -942,7 +943,7 @@ priv fn stream_exchange_open(
+@@ -951,7 +952,7 @@ priv fn stream_exchange_open(
      )
      let read_chunk: u64 = stream_effective_chunk(cfg)
      let head_limit: u64 = stream_effective_head_limit(cfg)
@@ -21,7 +19,7 @@ host lookup, TLS handshake, socket waits and response reader.
      let head_res: Result<(ReplyHead, ClientHeaders), ClientError> = try {
          stream_check_cancel(cancel, req.method, req.url)?
          stream_transport_write(mut transport, wire_req, head_deadline, cancel, req.method, req.url)?
-@@ -1085,6 +1086,20 @@ priv fn stream_open_inner(
+@@ -1095,6 +1096,20 @@ priv fn stream_open_inner(
      default_accept: str,
      cancel: Option<std.tasks.CancelToken>,
  ) -> HttpStream from {} needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.tasks.Tasks } fails { ClientError } {
@@ -42,7 +40,7 @@ host lookup, TLS handshake, socket waits and response reader.
      let started: u64 = std.sys.Clock.now()
      let total_deadline: Option<u64> = stream_opt_deadline(started, req.timeout.total_ms)
      let connect_deadline: Option<StreamDeadline> = stream_pick_deadline(
-@@ -1093,14 +1108,11 @@ priv fn stream_open_inner(
+@@ -1103,14 +1118,11 @@ priv fn stream_open_inner(
          total_deadline,
      )
      stream_check_cancel(cancel, req.method, req.url)?
@@ -57,7 +55,7 @@ host lookup, TLS handshake, socket waits and response reader.
      stream_check_cancel(cancel, req.method, req.url)?
      let _ = stream_remaining_ms(connect_deadline, req.method, req.url)?
      let addrs: Vec<str> = try {
-@@ -1192,7 +1204,7 @@ priv fn stream_open_inner(
+@@ -1198,7 +1210,7 @@ priv fn stream_open_inner(
                  RequestError.Tls { kind: TlsErrorKind.Protocol, detail: "unexpected ALPN h2 for HTTP/1.1 stream" },
              )
          }
@@ -66,7 +64,7 @@ host lookup, TLS handshake, socket waits and response reader.
      } else {
          let (sock, poller): (std.os.Fd, std.sys.Poller) = try {
              prepare_socket(move fd)?
-@@ -1209,7 +1221,7 @@ priv fn stream_open_inner(
+@@ -1215,7 +1227,7 @@ priv fn stream_open_inner(
              events: [],
              interest: std.sys.Interest.of(.Readable),
          }
@@ -75,7 +73,7 @@ host lookup, TLS handshake, socket waits and response reader.
      }
  }
  
-@@ -1258,7 +1270,7 @@ priv fn stream_open_tls_inner(
+@@ -1264,7 +1276,7 @@ priv fn stream_open_tls_inner(
          },
      }
      defer wire_req.zeroize()
@@ -84,7 +82,7 @@ host lookup, TLS handshake, socket waits and response reader.
  }
  
  priv fn stream_open_fd_inner(
-@@ -1304,7 +1316,7 @@ priv fn stream_open_fd_inner(
+@@ -1310,7 +1322,7 @@ priv fn stream_open_fd_inner(
          events: [],
          interest: std.sys.Interest.of(.Readable),
      }
@@ -93,6 +91,9 @@ host lookup, TLS handshake, socket waits and response reader.
  }
  
  /// Resolves, dials, performs TLS via `http.Tls` for `https://` (or cleartext when `config.allow_http`
+diff --git a/http/h1/upload.blood b/http/h1/upload.blood
+new file mode 100644
+index 0000000..f390ad7
 --- /dev/null
 +++ b/http/h1/upload.blood
 @@ -0,0 +1,166 @@

@@ -240,7 +240,7 @@ pub fn Reactor.ws_read(mut r: Reactor, e: Egress, idx: u64) needs { std.sys.Net,
 }
 
 /// Sends a message of the program.
-pub fn Reactor.ws_send(mut r: Reactor, e: Egress, idx: u64, is_text: bool, data: [u8]) needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } {
+pub fn Reactor.ws_send(mut r: Reactor, e: Egress, idx: u64, is_text: bool, data: [u8]) needs { keyless.Tls, std.os.Libc, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } {
     if data.len() > MAX_WS_MESSAGE || r.conns[idx].tx_pending() + data.len() > MAX_WS_WAITING { return r.fail_conn(e, idx, WS_LOST) }
     let .Some(ws) = std.mem.replace(mut r.conns[idx].ws, .None) else { return }
     // Fails only for a connection that is closing, where a message has nowhere to go.
@@ -251,7 +251,7 @@ pub fn Reactor.ws_send(mut r: Reactor, e: Egress, idx: u64, is_text: bool, data:
 }
 
 /// Asks the server to close, and waits for its answer.
-pub fn Reactor.ws_close(mut r: Reactor, e: Egress, idx: u64, code: u16, reason: str) needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } {
+pub fn Reactor.ws_close(mut r: Reactor, e: Egress, idx: u64, code: u16, reason: str) needs { keyless.Tls, std.os.Libc, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } {
     let .Some(ws) = std.mem.replace(mut r.conns[idx].ws, .None) else { return }
     // Codes like 1005 only say that there was none.
     let close = (try http.WsClose.try_new(code, reason)).ok() ?? http.WsClose.NoStatus

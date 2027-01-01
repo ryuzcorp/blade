@@ -246,7 +246,7 @@ priv fn Egress.read_link(e: Egress) needs { std.sys.Net, std.sys.Process, std.sy
     }
 }
 
-priv fn Egress.work(e: Egress, me: u64) needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots } {
+priv fn Egress.work(e: Egress, me: u64) needs { keyless.Tls, std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots } {
     loop {
         let job = try { e.jobs.recv()? } catch { std.sync.ChannelClosed { .. } => return }
             match move job {
@@ -296,7 +296,7 @@ priv fn load_roots() -> (Option<std.bytes.Bytes>, keyless.TrustStore) needs { st
     (.None, store)
 }
 
-priv fn Egress.run_worker(e: Egress, me: u64, roots: keyless.TrustStore) needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.TlsRoots } {
+priv fn Egress.run_worker(e: Egress, me: u64, roots: keyless.TrustStore) needs { keyless.Tls, std.os.Libc, std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.TlsRoots } {
     if me == 0 {
         e.read_link()
     } else if me == 1 {
@@ -329,7 +329,13 @@ priv fn test_base() -> str needs { std.sys.Env } {
     ""
 }
 
-pub fn run(link_fd: i32, raw_rules: Vec<str>, ai_token: str, otel_auth: str) -> u8 needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.TlsRoots, std.sys.Random, std.tasks.Tasks } {
+pub fn run(link_fd: i32, raw_rules: Vec<str>, ai_token: str, otel_auth: str) -> u8 needs { std.os.Libc, std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.TlsRoots, std.sys.Random, std.tasks.Tasks } {
+    provide { keyless.Unaudited } {
+        run_inner(link_fd, raw_rules, ai_token, otel_auth)
+    }
+}
+
+priv fn run_inner(link_fd: i32, raw_rules: Vec<str>, ai_token: str, otel_auth: str) -> u8 needs { keyless.Tls, std.os.Libc, std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.TlsRoots, std.sys.Random, std.tasks.Tasks } {
     let (identities, databases) = credentials(raw_rules) ?? return 1
     let email_endpoint = for rule in raw_rules {
         if rule.starts_with("mail:") { break rule[5..rule.len()].clone() }

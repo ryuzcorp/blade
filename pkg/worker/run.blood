@@ -106,7 +106,7 @@ pub fn Worker.tail(mut w: Worker, handler: [TraceItem] -> ()) {
 /// An object handles one event at a time: while a handler waits, for storage or for another Worker, the
 /// next event waits too. So a handler never sees a value change under it, and nothing needs
 /// `blockConcurrencyWhile`; but two objects that call each other wait for ever.
-pub fn Worker.object<T>(mut w: Worker, class: str, make: State -> T, serve: (mut T, mut Events) -> ()) needs { Host } {
+pub fn Worker.object<T: std.Storable>(mut w: Worker, class: str, make: State -> T, serve: (mut T, mut Events) -> ()) needs { Host } {
     if w.class != class { return }
     let object = make(w.state)
     while w.events.next() {

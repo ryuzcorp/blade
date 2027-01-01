@@ -1,0 +1,25 @@
+amends "hk:/Config.pkl"
+
+local checks = new Mapping {
+    ["no-home-paths"] {
+        check = "if git grep --untracked -nIE '/(home|Users)/[A-Za-z]'; then echo 'the path of a home folder, see above' >&2; exit 1; fi"
+    }
+    ["blood-check-lint"] {
+        glob = List("pkg/**", "js/**", "patches/**", "scripts/**", "examples/**", "package.lock", "nub.lock", "workspace.blood", "package.json")
+        check = "./scripts/check.sh"
+    }
+    ["typecheck"] {
+        glob = List("js/**", "tsconfig.json", "package.json", "nub.lock")
+        depends = List("blood-check-lint")
+        check = "nub run check"
+    }
+}
+
+hooks {
+    ["check"] {
+        steps = checks
+    }
+    ["pre-push"] {
+        steps = checks
+    }
+}

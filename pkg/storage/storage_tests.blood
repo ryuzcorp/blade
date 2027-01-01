@@ -15,7 +15,7 @@ priv fn bool_field(v: std.json.Value, key: str) -> Option<bool> {
 }
 
 test "correlated SELECT projections, json_each, json_tree and GLOB work and DDL counts zero rows" {
-    provide { std.sys.Clock.Live, std.sys.SystemFs } {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.Random.Live } {
         let dir = "/tmp/blade-storage-${std.sys.Clock.now()}"
         let _ = try std.sys.Fs.make_dir_all(dir)
         let store = match move (try Store.open("${dir}/obj.sqlite", .Some("obj"), false)) {
@@ -74,7 +74,7 @@ priv fn said(mut s: Store, query: str) -> str needs { std.sys.Fs } {
 priv fn put_key(mut s: Store) needs { std.sys.Fs } fails { Error } { let _ = s.call(.Kv, [.Str { value: "put" }, .Str { value: "k" }, .Str { value: "1" }])? }
 
 test "a full object reads, deletes and sleeps, and what is deleted makes room" {
-    provide { std.sys.Clock.Live, std.sys.SystemFs } {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.Random.Live } {
         let dir = "/tmp/blade-full-${std.sys.Clock.now()}"
         let _ = try std.sys.Fs.make_dir_all(dir)
         if move (try Store.open("${dir}/a.sqlite", .None, false)) is .Ok(store) {
@@ -123,7 +123,7 @@ test "a full object reads, deletes and sleeps, and what is deleted makes room" {
 }
 
 test "a file that is mostly free gets smaller" {
-    provide { std.sys.Clock.Live, std.sys.SystemFs } {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.Random.Live } {
         let dir = "/tmp/blade-shrink-${std.sys.Clock.now()}"
         let _ = try std.sys.Fs.make_dir_all(dir)
         if move (try Store.open("${dir}/a.sqlite", .None, false)) is .Ok(store) {
@@ -152,7 +152,7 @@ priv fn set_alarm(mut s: Store, ms: i64) -> bool needs { std.sys.Fs } {
 }
 
 test "no write is committed without the deletion of the snapshot" {
-    provide { std.sys.Clock.Live, std.sys.SystemFs } {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.Random.Live } {
         let dir = "/tmp/blade-stale-${std.sys.Clock.now()}"
         let _ = try std.sys.Fs.make_dir_all(dir)
         if move (try Store.open("${dir}/a.sqlite", .None, false)) is .Ok(store) {
@@ -189,7 +189,7 @@ test "no write is committed without the deletion of the snapshot" {
 }
 
 test "a broken gate rolls back an open savepoint across turns" {
-    provide { std.sys.Clock.Live, std.sys.SystemFs } {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.Random.Live } {
         let dir = "/tmp/blade-gate-${std.sys.Clock.now()}"
         let _ = try std.sys.Fs.make_dir_all(dir)
         if move (try Store.open("${dir}/a.sqlite", .None, false)) is .Ok(store) {
@@ -216,7 +216,7 @@ test "a broken gate rolls back an open savepoint across turns" {
 }
 
 test "an alarm moves with the commit, not before it" {
-    provide { std.sys.Clock.Live, std.sys.SystemFs } {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.Random.Live } {
         let dir = "/tmp/blade-alarm-${std.sys.Clock.now()}"
         let _ = try std.sys.Fs.make_dir_all(dir)
         if move (try Store.open("${dir}/a.sqlite", .None, false)) is .Ok(store) {
@@ -246,7 +246,7 @@ test "an alarm moves with the commit, not before it" {
 }
 
 test "the file of a new object starts from a blank one, and never takes over the log of an old one" {
-    provide { std.sys.Clock.Live, std.sys.SystemFs } {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.Random.Live } {
         let dir = "/tmp/blade-storage-blank-${std.sys.Clock.now()}"
         let _ = try std.sys.Fs.make_dir_all(dir)
         defer { let _ = try std.sys.Fs.remove_tree(dir) }
@@ -299,7 +299,7 @@ priv fn facet_rows(mut s: Store, table: str, path: str) -> i64 needs { std.sys.F
 }
 
 test "one row in a ten MiB facet sends only changed pages to LTX" {
-    provide { std.sys.Clock.Live, std.sys.SystemFs } {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.Random.Live } {
         let dir = "/tmp/blade-facet-pages-${std.sys.Clock.now()}"
         let _ = try std.sys.Fs.make_dir_all(dir)
         if move (try Store.open("${dir}/obj.sqlite", .None, true)) is .Ok(store) {
@@ -327,7 +327,7 @@ test "one row in a ten MiB facet sends only changed pages to LTX" {
 }
 
 test "cloning copies a subtree, deleting or shrinking it removes every page" {
-    provide { std.sys.Clock.Live, std.sys.SystemFs } {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.Random.Live } {
         let dir = "/tmp/blade-facet-prune-${std.sys.Clock.now()}"
         let _ = try std.sys.Fs.make_dir_all(dir)
         if move (try Store.open("${dir}/obj.sqlite", .None, true)) is .Ok(store) {
@@ -361,7 +361,7 @@ test "cloning copies a subtree, deleting or shrinking it removes every page" {
     }
 }
 test "SQL errors name the missing column, table and function with offsets" {
-    provide { std.sys.Clock.Live, std.sys.SystemFs } {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.Random.Live } {
         let dir = "/tmp/blade-storage-errors-${std.sys.Clock.now()}"
         let _ = try std.sys.Fs.make_dir_all(dir)
         let store = match move (try Store.open("${dir}/obj.sqlite", .Some("obj"), false)) {
@@ -418,7 +418,7 @@ priv fn schedule(mut s: Store, token: str) -> str needs { std.sys.Fs, std.sys.Cl
 }
 
 test "a restore is a new commit, preserves the undo point and forgets the VM" {
-    provide { std.sys.Clock.Live, std.sys.SystemFs } {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.Random.Live } {
         let dir = "/tmp/blade-pitr-${std.sys.Clock.now()}"
         std.sys.Fs.make_dir_all(dir)?
         defer { let _ = try std.sys.Fs.remove_tree(dir) }
@@ -478,7 +478,7 @@ test "a restore is a new commit, preserves the undo point and forgets the VM" {
 }
 
 test "bookmark times pick the last commit in a millisecond and reject gaps and open savepoints" {
-    provide { std.sys.Clock.Live, std.sys.SystemFs } {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.Random.Live } {
         let dir = "/tmp/blade-pitr-time-${std.sys.Clock.now()}"
         std.sys.Fs.make_dir_all(dir)?
         defer { let _ = try std.sys.Fs.remove_tree(dir) }
@@ -504,7 +504,7 @@ test "bookmark times pick the last commit in a millisecond and reject gaps and o
 }
 
 test "the journal rolls over, rejects old and foreign points and keeps later deltas small" {
-    provide { std.sys.Clock.Live, std.sys.SystemFs } {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.Random.Live } {
         let dir = "/tmp/blade-pitr-keep-${std.sys.Clock.now()}"
         std.sys.Fs.make_dir_all(dir)?
         defer { let _ = try std.sys.Fs.remove_tree(dir) }

@@ -1,14 +1,8 @@
-A per-connection monotonic deadline (`Database.set_deadline_ns`) so a single long SQL
-statement (a recursive query or a cross join) stops with `Error.ResourceLimit` inside its own
-turn instead of holding the process until the watchdog ends it.
-
-`Database.size_bytes`, `free_bytes` and `set_max_bytes`: a cap for the file like
-`PRAGMA max_page_count`, and what a caller needs to refuse a write before it reaches the cap,
-without a statement for each check.
-
+diff --git a/bsqlite/database.blood b/bsqlite/database.blood
+index ddce9d7..339e1db 100644
 --- a/bsqlite/database.blood
 +++ b/bsqlite/database.blood
-@@ -265,6 +265,24 @@ pub fn Database.set_busy_timeout(mut db: Database, timeout: std.time.Duration) {
+@@ -280,6 +280,24 @@ pub fn Database.set_busy_timeout(mut db: Database, timeout: std.time.Duration) {
      db.session.pager.busy_timeout_ms = clamp_busy_timeout(timeout.ns / 1_000_000)
  }
  
@@ -33,9 +27,11 @@ without a statement for each check.
  /// A named DELETE writer checks names at entry, except for private edits
  /// under the transaction's exclusive main lock (step_idle).
  /// A descriptor-pinned read looks up none (check_read_lease): a shared
+diff --git a/bsqlite/query/join/plan.blood b/bsqlite/query/join/plan.blood
+index 1e567be..6612fc3 100644
 --- a/bsqlite/query/join/plan.blood
 +++ b/bsqlite/query/join/plan.blood
-@@ -509,7 +509,7 @@ priv fn compile_join_read(p: Pager, schema: Schema, move q: Query) -> CompiledJo
+@@ -627,7 +627,7 @@ priv fn compile_join_read(p: Pager, schema: Schema, move q: Query) -> CompiledJo
          base_bad_limit_zero,
          base_skip_proj,
          cached: .None,
@@ -44,7 +40,7 @@ without a statement for each check.
          probes: move probes,
          outer_walk: idle_walk(),
      }
-@@ -1127,7 +1127,7 @@ priv fn scan_relations(mut p: Pager, mut q: Query, t: TableRef, schema: Schema,
+@@ -1290,7 +1290,7 @@ priv fn scan_relations(mut p: Pager, mut q: Query, t: TableRef, schema: Schema,
              if q.facts[e.raw].need > total_cols { fail Error.Unsupported }
          }
      }
@@ -53,9 +49,11 @@ without a statement for each check.
      let probes: Vec<ProbeState> = []
      let outer_walk: TableCursor = idle_walk()
      let (plan, _) = plan_and_run_relations(
+diff --git a/bsqlite/query/join/probe.blood b/bsqlite/query/join/probe.blood
+index 59591f4..ded9cd5 100644
 --- a/bsqlite/query/join/probe.blood
 +++ b/bsqlite/query/join/probe.blood
-@@ -115,6 +115,7 @@ priv struct Tuple {
+@@ -105,6 +105,7 @@ priv struct Tuple {
      priv key: std.bytes.Bytes,
      priv key_peak: u64 = 0,
      priv steps: u64 = 0,
@@ -63,16 +61,18 @@ without a statement for each check.
      priv sql: SqlState = SqlState {},
      priv fast: bool = false,
      priv skip_filter: bool = false,
-@@ -982,6 +983,9 @@ priv fn filter_source(q: Query, t: TableRef, rel: Relation, start: u64, width: u
+@@ -1328,6 +1329,9 @@ priv const MAX_JOIN_STEPS: u64 = 25_000_000
  priv fn join_step(mut tuple: Tuple) fails { Error } {
      tuple.steps += 1
-     if tuple.steps > 25_000_000 { fail Error.ResourceLimit }
+     if tuple.steps > MAX_JOIN_STEPS { fail Error.ResourceLimit }
 +    if tuple.deadline_ns != 0 && (tuple.steps & 0x0fff) == 0 && clock_mono_ns() >= tuple.deadline_ns {
 +        fail Error.ResourceLimit
 +    }
  }
  
  @inline
+diff --git a/bsqlite/query/recursion.blood b/bsqlite/query/recursion.blood
+index f81775f..c28cf4c 100644
 --- a/bsqlite/query/recursion.blood
 +++ b/bsqlite/query/recursion.blood
 @@ -84,8 +84,9 @@ priv fn row_key(row: OutRow, set_coll: [Option<Collation>]) -> Vec<u8> {
@@ -120,9 +120,11 @@ without a statement for each check.
          }
      }
      rows.rows = move result
+diff --git a/bsqlite/session/statement/exec.blood b/bsqlite/session/statement/exec.blood
+index 5bd5ee1..5cc8319 100644
 --- a/bsqlite/session/statement/exec.blood
 +++ b/bsqlite/session/statement/exec.blood
-@@ -793,6 +793,7 @@ priv fn step_owned(mut st: Statement, mut db: Database) -> StepResult needs { st
+@@ -885,6 +885,7 @@ priv fn step_owned(mut st: Statement, mut db: Database) -> StepResult needs { st
  priv fn step_owned_in(mut st: Statement, mut db: Database, skip_fast_dml: bool) -> StepResult needs { std.sys.Fs } fails { Error } {
      errdefer signal_poison(mut db)
      clear_pager_err(mut db.session.pager)
@@ -130,9 +132,11 @@ without a statement for each check.
      flush_range_buf(mut db.session, mut st)
      if st.state is .Failed(e) {
          if e is .Constraint { db.session.pager.err_ext = st.failed_ext }
+diff --git a/bsqlite/storage/pager.blood b/bsqlite/storage/pager.blood
+index bde869f..91ed43f 100644
 --- a/bsqlite/storage/pager.blood
 +++ b/bsqlite/storage/pager.blood
-@@ -279,6 +279,11 @@ pub struct Pager {
+@@ -284,6 +284,11 @@ pub struct Pager {
      pub attempt: DmlAttempt = DmlAttempt {},
      pub clock_wall_ns: Option<i64> = .None,
      pub zone_offset_s: Option<i64> = .None,
@@ -144,9 +148,11 @@ without a statement for each check.
      /// When true and `clock_wall_ns` is unset, statements flagged `uses_clock` read the host wall clock.
      pub real_clock: bool = false,
      /// When false, bypasses Fast* execution and prepare shortcuts in favor of canonical paths.
+diff --git a/bsqlite/storage/space.blood b/bsqlite/storage/space.blood
+index fe365b7..aa1121c 100644
 --- a/bsqlite/storage/space.blood
 +++ b/bsqlite/storage/space.blood
-@@ -74,6 +74,7 @@ priv fn sp_detach(page: PageId, use_as: PageUse) -> Detached { Detached { page,
+@@ -72,6 +72,7 @@ priv fn sp_detach(page: PageId, use_as: PageUse) -> Detached { Detached { page,
  /// drops once per grant. The page is initialized before it is returned.
  priv fn allocate_page(mut p: Pager, use_as: PageUse) -> Detached needs { std.sys.Fs } fails { Error } {
      require_edit(p)?
@@ -154,3 +160,19 @@ without a statement for each check.
      errdefer { p.phase = .Poisoned }
      materialize_first(mut p)?
      let h = header(p)
+diff --git a/bsqlite/value.blood b/bsqlite/value.blood
+index 0b7402a..f4cb69c 100644
+--- a/bsqlite/value.blood
++++ b/bsqlite/value.blood
+@@ -95,6 +95,11 @@ pub struct SqlState {
+ 
+ /// Deterministic fallback wall-clock UTC time in nanoseconds (2026-12-15T16:00:00Z)
+ /// used until a connection sets its own clock with `Database.set_clock_wall_ns`.
++/// Monotonic clock reading in nanoseconds.
++priv fn clock_mono_ns() -> u64 {
++    std.perf.now_ns()
++}
++
+ priv fn clock_wall_ns() -> i64 {
+     1797350400i64 * 1_000_000_000i64
+ }

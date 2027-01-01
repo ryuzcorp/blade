@@ -67,7 +67,7 @@ pub linear struct Front {
 }
 
 bundle FrontServices = {
-    handover.Descriptors, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio
+    handover.Descriptors, std.os.Libc, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio
 }
 
 /// What the poller should report about a socket.
