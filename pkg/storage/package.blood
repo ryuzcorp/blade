@@ -1,7 +1,7 @@
 /// `storage`: the SQLite file of one object, with its alarm and its snapshot.
 Package {
     name: "storage"
-    version: "0.1.0-beta.21"
+    version: "0.1.0-beta.22"
     deps: [
         Dep { name: "ltx", caps: [] }
         Dep { name: "bsqlite", caps: [.Clock, .Fs, .Random, .Stdio] }

@@ -2,7 +2,7 @@
 namespace blade
 
 /// A release has this in its tag.
-priv const VERSION: str = "0.1.0-beta.21"
+priv const VERSION: str = "0.1.0-beta.22"
 priv const DEFAULT_CELLS: u64 = 4
 priv const DEFAULT_NODE_PORT: u16 = 8788
 /// As on Cloudflare.
