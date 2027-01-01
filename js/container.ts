@@ -73,7 +73,7 @@ class DurableObjectContainerPort {
         if (Array.isArray(pair) && pair.length >= 2) respHeaders.append(String(pair[0]), String(pair[1]));
       }
     }
-    const rawBody = answer.payload ? Uint8Array.fromBase64(answer.payload) : null;
+    const rawBody = answer.payload ? new TextEncoder().encode(answer.payload) : null;
     const out = status === 204 || status === 304 || request.method === "HEAD" ? null : rawBody;
     return new Response(out, { status, headers: respHeaders });
   }

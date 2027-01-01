@@ -269,7 +269,22 @@ priv fn Manager.handle_start(mut m: Manager, link: std.os.Fd, id: u64, f: wire.F
     let entrypoint = head_str_list(f.head, "entrypoint")
     let env = head_str_map(f.head, "env")
     if !cmd.is_empty() || !entrypoint.is_empty() {
-        let _ = vsock_rpc(uds_path, CONTROL_VSOCK_PORT, control_start_json(cmd, entrypoint, env, enable_internet))
+        let start_cmd = control_start_json(cmd, entrypoint, env, enable_internet)
+        let started_ok = false
+        let attempt: u64 = 0
+        while attempt < 30 && !started_ok {
+            if vsock_rpc(uds_path, CONTROL_VSOCK_PORT, start_cmd) is .Ok(resp) {
+                if resp.contains("\"ok\":true") {
+                    started_ok = true
+                    break
+                }
+            }
+            std.sys.Clock.sleep(std.time.Duration { ns: 250_000_000 })
+            attempt += 1
+        }
+        if !started_ok {
+            std.sys.Stdio.eprintln("[container] warning: guest init did not acknowledge start for ${key}")
+        }
     }
     let now = mono_ms()
     let timeout_ms = match f.number("inactivityTimeoutMs") { .Some(v) => clamp_inactivity_ms(v), .None => DEFAULT_INACTIVITY_MS }

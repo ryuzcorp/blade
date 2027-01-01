@@ -1,7 +1,7 @@
 /// `ltx`: files with the changes of a SQLite database, as Litestream writes them.
 Package {
     name: "ltx"
-    version: "0.1.0-beta.19"
+    version: "0.1.0-beta.20"
     caps: []
     deps: [Dep { name: "lz4", source: .Blood }]
 }
