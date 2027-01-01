@@ -123,12 +123,12 @@ class DurableObjectContainer {
   signal(signal: number | string): void {
     void _containerRpc({ op: "signal", cls: this.#cls, obj: this.#obj, signal: String(signal) });
   }
-  async destroy(): Promise<void> {
+  async destroy(_error?: unknown): Promise<void> {
     this.#running = false;
     this.#startPromise = null;
     await _containerRpc({ op: "destroy", cls: this.#cls, obj: this.#obj });
   }
-  async setInactivityTimeout(durationMs: number): Promise<void> {
+  async setInactivityTimeout(durationMs: number | bigint): Promise<void> {
     const ms = Math.max(0, Math.floor(Number(durationMs)));
     await _containerRpc({ op: "timeout", cls: this.#cls, obj: this.#obj, ms });
   }

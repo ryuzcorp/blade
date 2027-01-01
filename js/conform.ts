@@ -46,9 +46,11 @@ const checkNamespace: NamespaceIds & {
 declare const cursor: Cursor<Record<string, SqlStorageValue>>;
 const checkCursor: CF.SqlStorageCursor<Record<string, CF.SqlStorageValue>> = cursor;
 declare const state: DurableObjectState;
-const checkState: Omit<CF.DurableObjectState, "facets" | "getWebSockets"> & {
+const checkState: Omit<CF.DurableObjectState, "facets" | "getWebSockets" | "container"> & {
   facets: Pick<CF.DurableObjectFacets, "abort" | "delete" | "clone">;
 } = state;
+declare const container: DurableObjectContainer;
+const checkContainer: Pick<CF.Container, "running" | "images" | "start" | "monitor" | "destroy" | "signal" | "setInactivityTimeout"> = container;
 const checkSql: CF.SqlStorage = state.storage.sql;
 const checkSyncKv: CF.SyncKvStorage = state.storage.kv;
 declare const transaction: DurableObjectTransaction;
@@ -155,7 +157,7 @@ export const conformance: unknown[] = [
   checkBlob, checkCompressionStream, checkDecompressionStream, checkFixedLengthStream, checkIdentityTransformStream,
   checkReadableStream, checkWritableStream, checkTransformStream, checkTextEncoderStream, checkTextDecoderStream,
   checkByteLengthQueuingStrategy, checkCountQueuingStrategy, checkCryptoKey, checkSubtle, checkCrypto, checkDurableObjectId,
-  checkState, checkContext, checkObjectStub, checkR2Bucket, checkR2Checksums, checkR2Object, checkScheduler,
+  checkState, checkContainer, checkContext, checkObjectStub, checkR2Bucket, checkR2Checksums, checkR2Object, checkScheduler,
   checkHeaders, checkRequest, checkResponse, checkSetInterval, checkSetTimeout, checkStructuredClone, checkTrace,
   checkClearTimeout, checkClearInterval, checkReportError, checkErrorEvent, checkMessageEvent, checkEventSource, checkPerformance,
   checkHTMLTokens, checkStubConnect, checkServiceConnect, checkWebSocket, checkWebSocketPair, checkAutoResponse, checkWorkflowDelete, checkWorkflowInstance,
@@ -170,6 +172,7 @@ export const conformance: unknown[] = [
 // Ai: run returns model-dependent data as unknown. Search, WebSockets and batch jobs are missing.
 // Cache and CacheStorage: cache hits return BLADE's Response.
 // CloseEvent: code is unknown and Event targets may be null.
+// Container: Phase 1 omits interceptOutboundHttp(s), interceptAllOutboundHttp, snapshotContainer, exec, and inspect.
 // console: Bless omits timeStamp from its declarations.
 // crypto: DigestStream takes a queuing strategy and lacks the toWellFormed option.
 // CustomEvent: detail is unknown; Cloudflare's is generic.
