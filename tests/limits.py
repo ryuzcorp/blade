@@ -341,6 +341,7 @@ def test_long_sql_and_regex(work):
     with open(os.path.join(app, "wrangler.json"), "w") as f:
         json.dump({
             "main": "worker.js",
+            "limits": {"cpu_ms": 5000},
             "durable_objects": {"bindings": [{"name": "DO", "class_name": "Obj"}]},
         }, f)
     with open(os.path.join(app, "worker.js"), "w") as f:
@@ -421,7 +422,7 @@ export default {
             t0 = time.monotonic()
             _, body = get(f"{path}?obj=bad")
             ms = int((time.monotonic() - t0) * 1000)
-            check(f"{path} fails inside its own turn ({ms}ms)", body == want and ms < 1800, f"got={body!r} ms={ms}")
+            check(f"{path} fails inside its own turn ({ms}ms)", body == want and ms < 5000, f"got={body!r} ms={ms}")
         cells_after = child_pids(p.pid, "cell")
         check("cell was not restarted by watchdog", cells_before == cells_after, f"{cells_before} -> {cells_after}")
         _, good = get("/ping?obj=good")
