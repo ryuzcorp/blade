@@ -29,6 +29,7 @@ pub struct InstanceState {
     pub error: str = ""
     pub intercept_hosts: Vec<str> = []
     pub intercept_all: bool = false
+    pub egress_secrets: Vec<(str, str, str)> = []
     pub waiters: Vec<u64> = []
 }
 
@@ -95,7 +96,8 @@ priv fn head_headers(head: std.json.Value) -> Vec<(str, str)> {
     out
 }
 
-/// Spawns the Firecracker process detached with a PID file and waits for its API socket.
+/// Spawns the Firecracker process detached with a PID file and waits until its
+/// REST API socket actually accepts connections (avoids ECONNREFUSED race).
 priv fn spawn_firecracker(cfg: RuntimeConfig, inst_dir: str, api_sock: str, pid_file: str) -> Result<(), str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     try { let _ = std.sys.Fs.make_dir_all(inst_dir)? } catch { _ => return .Err("cannot create container instance directory") }
     let log_file = std.path.join(inst_dir, "firecracker.log")
@@ -111,12 +113,12 @@ priv fn spawn_firecracker(cfg: RuntimeConfig, inst_dir: str, api_sock: str, pid_
         _ => return .Err("failed to spawn Firecracker"),
     }
     let tries: u64 = 0
-    while tries < 50 {
-        if (std.sys.Fs.exists(api_sock) ?? false) { return .Ok(()) }
-        std.sys.Clock.sleep(std.time.Duration { ns: 20_000_000 })
+    while tries < 100 {
+        if (std.sys.Fs.exists(api_sock) ?? false) && api_ready(api_sock) { return .Ok(()) }
+        std.sys.Clock.sleep(std.time.Duration { ns: 10_000_000 })
         tries += 1
     }
-    .Err("Firecracker API socket did not appear")
+    .Err("Firecracker API socket did not become ready")
 }
 
 /// Stops a Firecracker process by its PID file and removes its instance directory.
@@ -430,6 +432,25 @@ priv fn Manager.handle_frame(mut m: Manager, link: std.os.Fd, f: wire.Frame) nee
             m.instances.insert(key, InstanceState { intercept_all: true, ..inst })
         }
         reply_ok(link, id, "{\"ok\":true,\"interceptAll\":true}")
+    } else if op == "egress-secret" {
+        let host = std.text.lower((f.text("host") ?? "").trim())
+        let header = (f.text("header") ?? "").trim()
+        let value = f.text("value") ?? ""
+        if host.is_empty() || header.is_empty() || has_ctl(host) || has_ctl(header) || has_ctl(value) {
+            return reply_err(link, id, "invalid egress secret rule")
+        }
+        if m.instances.lookup(key) is .Some(inst) {
+            let next_rules: Vec<(str, str, str)> = []
+            let header_lc = std.text.lower(header.clone())
+            for (rh, rk, rv) in inst.egress_secrets.clone() {
+                if !(rh == host && std.text.lower(rk.clone()) == header_lc) {
+                    next_rules.push((rh.clone(), rk.clone(), rv.clone()))
+                }
+            }
+            next_rules.push((host.clone(), header.clone(), value))
+            m.instances.insert(key, InstanceState { egress_secrets: next_rules, ..inst })
+        }
+        reply_ok(link, id, "{\"ok\":true,\"host\":${std.json.encode<str>(host)},\"header\":${std.json.encode<str>(header)}}")
     } else if op == "snapshot" {
         let .Some(inst) = m.instances.lookup(key) else { return reply_err(link, id, "container is not running") }
         let raw_name = f.text("name") ?? ""
@@ -491,9 +512,15 @@ priv fn Manager.handle_frame(mut m: Manager, link: std.os.Fd, f: wire.Frame) nee
     } else if op == "egress-fetch" {
         let .Some(inst) = m.instances.lookup(key) else { return reply_err(link, id, "container is not running") }
         let raw_url = f.text("url") ?? ""
-        let checked_url = match egress_allowed(inst.enable_internet, raw_url) {
-            .Ok(u) => u,
-            .Err(e) => return send_json(link, "{\"t\":\"res\",\"id\":${id},\"status\":403,\"error\":{\"name\":\"Error\",\"message\":${std.json.encode<str>(e)}}}", []),
+        let target_host = url_host_lower(raw_url.clone())
+        let intercepted = egress_host_intercepted(target_host, inst.intercept_hosts.view_of(), inst.intercept_all)
+        let checked_url = if intercepted && (raw_url.starts_with("http://") || raw_url.starts_with("https://")) {
+            raw_url.clone()
+        } else {
+            match egress_allowed(inst.enable_internet, raw_url) {
+                .Ok(u) => u,
+                .Err(e) => return send_json(link, "{\"t\":\"res\",\"id\":${id},\"status\":403,\"error\":{\"name\":\"Error\",\"message\":${std.json.encode<str>(e)}}}", []),
+            }
         }
         let method = f.text("method") ?? "GET"
         if !safe_method(method) { return reply_err(link, id, "unsupported HTTP method") }
@@ -506,9 +533,10 @@ priv fn Manager.handle_frame(mut m: Manager, link: std.os.Fd, f: wire.Frame) nee
         req_obj.push("to", .Str { value: "net" })
         req_obj.push("kind", .Str { value: "http" })
         req_obj.push("method", .Str { value: method })
-        req_obj.push("url", .Str { value: checked_url })
+        req_obj.push("url", .Str { value: checked_url.clone() })
+        if intercepted { req_obj.push("intercepted", .Bool { value: true }) }
         let h_items = std.buf.new<std.json.Value>()
-        let hdrs = head_headers(f.head)
+        let hdrs = inject_egress_headers(checked_url, head_headers(f.head), inst.egress_secrets.view_of())
         for (hk, hv) in hdrs {
             if safe_header(hk, hv) {
                 let pair = std.buf.new<std.json.Value>()

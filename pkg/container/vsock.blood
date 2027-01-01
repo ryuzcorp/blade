@@ -88,6 +88,50 @@ pub fn egress_host_intercepted(host: str, rules: [str], intercept_all: bool) -> 
     false
 }
 
+/// Extracts the lowercased hostname (without port or path) from an HTTP(S) URL.
+pub fn url_host_lower(raw_url: str) -> str {
+    let trimmed = raw_url.trim()
+    let after = match try trimmed.find("://") {
+        .Ok(i) => trimmed[i + 3..trimmed.len()].clone(),
+        .Err(_) => return "",
+    }
+    let end_slash = (try after.find("/")).ok() ?? after.len()
+    let authority = after[0..end_slash].clone()
+    let end_q = (try authority.find("?")).ok() ?? authority.len()
+    let clean = authority[0..end_q].clone()
+    let end_port = (try clean.find(":")).ok() ?? clean.len()
+    std.text.lower(clean[0..end_port].clone())
+}
+
+/// Applies host-scoped secret-injection headers for outbound egress requests.
+/// Replaces any existing header of the same name (case-insensitive) ONLY when
+/// the URL's exact hostname matches a rule, preventing credential leakage.
+pub fn inject_egress_headers(raw_url: str, headers: [(str, str)], rules: [(str, str, str)]) -> Vec<(str, str)> {
+    let host = url_host_lower(raw_url)
+    let matched: Vec<(str, str)> = []
+    for (rule_host, rule_hdr, rule_val) in rules {
+        if !host.is_empty() && std.text.lower(rule_host.trim()) == host {
+            matched.push((rule_hdr.clone(), rule_val.clone()))
+        }
+    }
+    if matched.is_empty() {
+        return headers.to_vec()
+    }
+    let out: Vec<(str, str)> = []
+    for (hk, hv) in headers {
+        let hk_lc = std.text.lower(hk)
+        let overridden = false
+        for (mk, _) in matched {
+            if std.text.lower(mk) == hk_lc { overridden = true }
+        }
+        if !overridden { out.push((hk.clone(), hv.clone())) }
+    }
+    for (mk, mv) in matched {
+        out.push((mk.clone(), mv.clone()))
+    }
+    out
+}
+
 priv fn is_private_ipv4_prefix(host: str) -> bool {
     let parts = host.split(".")
     if parts.len() != 4 { return false }

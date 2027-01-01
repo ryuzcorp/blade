@@ -118,4 +118,27 @@ test "container exec JSON and interceptOutboundHttp host matching" {
     assert egress_host_intercepted("COMPUTER.INTERNAL", ["computer.internal"], false)
     assert !egress_host_intercepted("evil.example", ["computer.internal"], false)
     assert egress_host_intercepted("anything.example", [], true)
+    assert url_host_lower("https://API.GitHub.com:443/repos/a/b") == "api.github.com"
+    assert url_host_lower("http://computer.internal/api") == "computer.internal"
+    assert url_host_lower("not-a-url") == ""
+    let rules: Vec<(str, str, str)> = [("api.github.com", "Authorization", "Bearer real-secret")]
+    let injected = inject_egress_headers(
+        "https://api.github.com/user",
+        [("authorization", "Bearer dummy"), ("accept", "application/json")],
+        rules.view_of(),
+    )
+    assert injected.len() == 2
+    let saw_real = false
+    let saw_dummy = false
+    for (k, v) in injected {
+        if v == "Bearer real-secret" { saw_real = true }
+        if v == "Bearer dummy" { saw_dummy = true }
+    }
+    assert saw_real && !saw_dummy
+    let untouched = inject_egress_headers(
+        "https://evil.example/steal",
+        [("Authorization", "Bearer dummy")],
+        rules.view_of(),
+    )
+    assert untouched.len() == 1 && untouched[0].1 == "Bearer dummy"
 }

@@ -195,6 +195,23 @@ pub fn api_request(method: str, api_sock: str, path: str, body: str) -> Result<(
     }
 }
 
+/// Probes whether Firecracker's Unix-socket REST API is actively listening.
+pub fn api_ready(api_sock: str) -> bool needs { std.sys.Process } {
+    if api_sock.is_empty() || has_ctl(api_sock) { return false }
+    let cmd = std.sys.argv_command([
+        "/usr/bin/curl", "-sf", "--max-time", "1", "--proto", "=http",
+        "--unix-socket", api_sock.clone(), "--", "http://localhost/",
+    ])
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    cmd.timeout_ns = 2_000_000_000
+    let ran: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    match ran {
+        .Some(out) => out.status == (.Code { code: 0 }),
+        .None => false,
+    }
+}
+
 /// Sends a PUT request to the Firecracker REST API over its Unix domain socket.
 pub fn api_put(api_sock: str, path: str, body: str) -> Result<(), str> needs { std.sys.Process } {
     api_request("PUT", api_sock, path, body)
