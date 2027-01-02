@@ -37,7 +37,23 @@ interface ContainerExecResult {
   stderr: string;
 }
 
+type ContainerInterceptFetcher =
+  | { fetch(request: Request): Response | Promise<Response> }
+  | ((request: Request) => Response | Promise<Response>);
+
 const _containerConfigs = new Map<string, ContainerConfigEntry>();
+const _containerInstances = new Map<string, DurableObjectContainer>();
+
+async function _dispatchContainerIntercept(
+  cls: string,
+  obj: string,
+  request: Request,
+): Promise<Response | null> {
+  const inst = _containerInstances.get(`${cls}:${obj}`);
+  if (!inst) return null;
+  return inst._invokeInterceptor(request);
+}
+(globalThis as Record<string, unknown>).__bladeDispatchContainerIntercept = _dispatchContainerIntercept;
 
 const _containerRpc = async (head: Record<string, unknown>, payload?: Uint8Array | null): Promise<FrameAnswer> => {
   return _call((id) => {
@@ -99,12 +115,15 @@ class DurableObjectContainer {
   #cfg: ContainerConfigEntry;
   #running = false;
   #startPromise: Promise<void> | null = null;
+  #interceptors = new Map<string, ContainerInterceptFetcher>();
+  #catchAllInterceptor: ContainerInterceptFetcher | null = null;
   readonly images: Record<string, string>;
   constructor(cls: string, obj: string, cfg: ContainerConfigEntry) {
     this.#cls = cls;
     this.#obj = obj;
     this.#cfg = cfg;
     this.images = Object.freeze({ ...cfg.images });
+    _containerInstances.set(`${cls}:${obj}`, this);
   }
   get running(): boolean { return this.#running; }
   start(options?: ContainerStartOptions): void {
@@ -189,13 +208,52 @@ class DurableObjectContainer {
       stderr: String(parsed.stderr ?? ""),
     };
   }
-  interceptOutboundHttp(host: string, _fetcher: unknown): void {
+  interceptOutboundHttp(host: string, fetcher: ContainerInterceptFetcher): void {
     const clean = String(host).trim().toLowerCase();
     if (!clean) throw new TypeError("interceptOutboundHttp requires a host.");
+    if (typeof fetcher !== "function" && (!fetcher || typeof fetcher.fetch !== "function")) {
+      throw new TypeError("interceptOutboundHttp requires a Fetcher or fetch function.");
+    }
+    this.#interceptors.set(clean, fetcher);
     void _containerRpc({ op: "intercept", cls: this.#cls, obj: this.#obj, host: clean });
   }
-  interceptAllOutboundHttp(_fetcher: unknown): void {
+  interceptAllOutboundHttp(fetcher: ContainerInterceptFetcher): void {
+    if (typeof fetcher !== "function" && (!fetcher || typeof fetcher.fetch !== "function")) {
+      throw new TypeError("interceptAllOutboundHttp requires a Fetcher or fetch function.");
+    }
+    this.#catchAllInterceptor = fetcher;
     void _containerRpc({ op: "intercept-all", cls: this.#cls, obj: this.#obj });
+  }
+  async setEgressSecret(host: string, header: string, value: string): Promise<void> {
+    const cleanHost = String(host).trim().toLowerCase();
+    const cleanHeader = String(header).trim();
+    if (!cleanHost || !cleanHeader) {
+      throw new TypeError("setEgressSecret requires non-empty host and header.");
+    }
+    if (this.#startPromise) await this.#startPromise;
+    await _containerRpc({
+      op: "egress-secret",
+      cls: this.#cls,
+      obj: this.#obj,
+      host: cleanHost,
+      header: cleanHeader,
+      value: String(value),
+    });
+  }
+  async _invokeInterceptor(request: Request): Promise<Response | null> {
+    const host = new URL(request.url).hostname.toLowerCase();
+    let handler = this.#interceptors.get(host) ?? null;
+    if (!handler) {
+      for (const [pattern, fn] of this.#interceptors.entries()) {
+        if (pattern.startsWith("*.") && (host === pattern.slice(2) || host.endsWith(pattern.slice(1)))) {
+          handler = fn;
+          break;
+        }
+      }
+    }
+    if (!handler) handler = this.#catchAllInterceptor;
+    if (!handler) return null;
+    return typeof handler === "function" ? await handler(request) : await handler.fetch(request);
   }
   getTcpPort(port: number): DurableObjectContainerPort {
     return new DurableObjectContainerPort(this.#cls, this.#obj, port, async () => {
