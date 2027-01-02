@@ -26,5 +26,11 @@ done >"$stage/THIRD-PARTY.txt"
 mkdir -p dist
 name=blade-$version-linux-$arch.tar.gz
 tar -C "$stage" --owner=0 --group=0 --mode=u+rwX,go+rX,go-w -czf "dist/$name" blade LICENSE THIRD-PARTY.txt
-(cd dist && sha256sum "$name" >"SHA256SUMS-$arch")
+init_name=blade-init-$version-linux-$arch
+init_flags=(-O2 -static -Wall -Wextra -Werror -pthread)
+if [[ $arch == amd64 ]]; then init_flags+=(-march=x86-64); fi
+cc "${init_flags[@]}" pkg/container/init/blade-init.c -o "dist/$init_name"
+chmod 755 "dist/$init_name"
+(cd dist && sha256sum "$name" "$init_name" >"SHA256SUMS-$arch")
 echo "dist/$name"
+echo "dist/$init_name"

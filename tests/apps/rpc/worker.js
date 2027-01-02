@@ -1,4 +1,4 @@
-import { DurableObject, RpcTarget, WorkerEntrypoint } from "cloudflare:workers";
+import { DurableObject, RpcStub, RpcTarget, WorkerEntrypoint } from "cloudflare:workers";
 
 class Session extends RpcTarget {
   #n = 0;
@@ -25,6 +25,9 @@ export class Receiver extends DurableObject {
   echo(x) { return x; }
   async progress(onProgress) {
     return [await onProgress(1), await onProgress(2), await onProgress(3)];
+  }
+  async notify(subscriber, method = "ready") {
+    return await subscriber[method]();
   }
   async store() {
     try { await this.ctx.storage.put("bad", { body: new ReadableStream() }); }
@@ -220,6 +223,32 @@ export default {
       equal(sum, 6);
       using echoed = await stub.echo((n) => n * 2);
       equal(await echoed(6), 12);
+    });
+    await test("RpcStub and dynamic proxy stubs (capnweb interop) forward methods", async () => {
+      // 1. Plain object wrapped in cloudflare:workers RpcStub
+      let called = 0;
+      const plain = new RpcStub({ ready() { called++; return "plain-ok"; } });
+      equal(await stub.notify(plain), "plain-ok");
+      equal(called, 1);
+      // 2. Callable Proxy mimicking capnweb's RpcStub (no own descriptor for "ready")
+      const capProxy = new Proxy(() => {}, {
+        get(_, prop) { if (prop === "ready") return () => "cap-ok"; },
+        has(_, prop) { return prop === "ready"; },
+        getOwnPropertyDescriptor() { return undefined; },
+      });
+      equal(await stub.notify(capProxy), "cap-ok");
+      // 3. RpcTarget-prototype Proxy wrapped in RpcStub (cloudflare-os P7e pattern)
+      const protoProxy = new Proxy(capProxy, {
+        get(t, prop) { return Reflect.get(t, prop); },
+        has(t, prop) { return prop in t; },
+        getPrototypeOf() { return RpcTarget.prototype; },
+      });
+      equal(await stub.notify(new RpcStub(protoProxy)), "cap-ok");
+      // Security: prototype/reserved/private members remain blocked on proxy stubs
+      await rejected(() => stub.notify(new RpcStub({ _secret() { return 1; } }), "_secret"), "TypeError");
+      await rejected(() => stub.notify(capProxy, "constructor"), "TypeError");
+      await rejected(() => stub.notify(capProxy, "valueOf"), "TypeError");
+      await rejected(() => stub.notify(capProxy, "missing"), "TypeError");
     });
     await test("named entrypoint, DO stub, callback and forwarded session", async () => {
       const named = ctx.exports.Named({ props: { name: "guest" } });

@@ -54,13 +54,15 @@ static void append_log(const char *data, size_t n) {
     pthread_mutex_unlock(&g_mu);
 }
 
+static int write_all(int fd, const char *buf, size_t len);
+
 static void write_json_escaped(int fd, const char *s, size_t n) {
     char out[4096];
     size_t o = 0;
     for (size_t i = 0; i < n; i++) {
         unsigned char c = (unsigned char)s[i];
         if (o + 8 >= sizeof(out)) {
-            write(fd, out, o);
+            if (write_all(fd, out, o) < 0) return;
             o = 0;
         }
         if (c == '"' || c == '\\') {
@@ -81,7 +83,7 @@ static void write_json_escaped(int fd, const char *s, size_t n) {
             out[o++] = (char)c;
         }
     }
-    if (o > 0) write(fd, out, o);
+    if (o > 0) (void)write_all(fd, out, o);
 }
 
 static void *log_reader(void *arg) {
@@ -359,7 +361,7 @@ static void handle_control_conn(int cfd) {
             dup2(err_p[1], STDERR_FILENO);
             close(out_p[0]); close(out_p[1]);
             close(err_p[0]); close(err_p[1]);
-            if (cwd[0]) (void)chdir(cwd);
+            if (cwd[0] && chdir(cwd) != 0) _exit(126);
             execvp(argv[0], argv);
             _exit(127);
         } else if (pid < 0) {

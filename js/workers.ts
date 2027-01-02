@@ -181,17 +181,20 @@ class RpcTarget {}
 
 // Native RPC stub/thenable classes exported by `cloudflare:workers` (checked via
 // prototype/instanceof by libraries such as capnweb and cloudflare-os).
+const _rpcStubTargets = new WeakMap<object, unknown>();
 class NativeRpcStub extends RpcTarget {
   constructor(target?: unknown) {
     super();
-    if (target && typeof target === "object") {
-      return new Proxy(this, {
+    if (target && (typeof target === "object" || typeof target === "function")) {
+      const proxy = new Proxy(this, {
         get: (self, prop, receiver) => {
           if (prop in self) return Reflect.get(self, prop, receiver);
           const value = Reflect.get(target as object, prop);
           return typeof value === "function" ? value.bind(target) : value;
         },
       });
+      _rpcStubTargets.set(proxy, target);
+      return proxy;
     }
   }
   dup(): this { return this; }

@@ -60,6 +60,7 @@ jobs:
         with:
           subject-path: |
             dist/*.tar.gz
+            dist/blade-init-*
             dist/SHA256SUMS
       - name: Make the release
         env:
@@ -70,7 +71,7 @@ jobs:
           if [[ $GITHUB_REF_NAME == *-* ]]; then kind=(--prerelease); fi
           # Fails if there is one: what is published stays as it is.
           gh release create "$GITHUB_REF_NAME" --verify-tag --title "BLADE ${GITHUB_REF_NAME#v}" --generate-notes "${kind[@]}" \
-            dist/*.tar.gz dist/SHA256SUMS
+            dist/*.tar.gz dist/blade-init-* dist/SHA256SUMS
 
   # The site's changelog is made of the releases. One made by a workflow starts no other by itself.
   docs:

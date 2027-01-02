@@ -318,16 +318,19 @@ const _reservedRpcMember = (name: string): TypeError => new TypeError("'" + name
 const _rpcMethods = new WeakMap<object, Set<string>>();
 const _rpcMethod = (target: object, name: string): ObjectMethod => {
   const proto = Object.getPrototypeOf(target);
-  let known = _rpcMethods.get(proto);
+  const wrapped = _rpcStubTargets.has(target);
+  let known = wrapped ? undefined : _rpcMethods.get(proto);
   // Not from the instance, whose own fields are no methods.
   if (known?.has(name)) return proto[name];
   const method = _rpcMember(target, name);
   if (typeof method !== "function") throw new TypeError('"' + name + '" is not a function.');
-  let owner = proto;
-  while (!Object.hasOwn(owner, name)) owner = Object.getPrototypeOf(owner);
-  if (Object.getOwnPropertyDescriptor(owner, name)!.value === method) {
-    if (!known) _rpcMethods.set(proto, known = new Set());
-    known.add(name);
+  if (!wrapped) {
+    let owner = proto;
+    while (owner && !Object.hasOwn(owner, name)) owner = Object.getPrototypeOf(owner);
+    if (owner && Object.getOwnPropertyDescriptor(owner, name)?.value === method) {
+      if (!known) _rpcMethods.set(proto, known = new Set());
+      known.add(name);
+    }
   }
   return method as ObjectMethod;
 };
@@ -339,6 +342,9 @@ const _rpcMember = (target: unknown, name: string): unknown => {
   if (name === "dup" || (target instanceof DurableObject && _HANDLERS.includes(name)) ||
       (target instanceof WorkerEntrypoint && _ENTRYPOINT_HANDLERS.includes(name))) {
     throw _reservedRpcMember(name);
+  }
+  while (target !== null && (typeof target === "object" || typeof target === "function") && _rpcStubTargets.has(target)) {
+    target = _rpcStubTargets.get(target);
   }
   if (target instanceof RpcTarget || target instanceof DurableObject || target instanceof WorkerEntrypoint) {
     for (let p = Object.getPrototypeOf(target); p && p !== Object.prototype && p !== RpcTarget.prototype &&
@@ -353,6 +359,12 @@ const _rpcMember = (target: unknown, name: string): unknown => {
   } else if (target !== null && typeof target === "object" &&
              (Array.isArray(target) || Object.getPrototypeOf(target) === Object.prototype || Object.getPrototypeOf(target) === null) &&
              Object.hasOwn(target, name)) return Reflect.get(target, name);
+  // Dynamic RPC stub proxies (e.g. capnweb's RpcStub/RpcPromise or wrapped targets)
+  // expose methods via Proxy traps without own/prototype descriptors.
+  if (target !== null && (typeof target === "function" || target instanceof RpcTarget) &&
+      !Object.hasOwn(target, name) && !Object.hasOwn(Function.prototype, name) && name in target) {
+    return Reflect.get(target as object, name);
+  }
   throw _noRpcMember(name);
 };
 
@@ -420,7 +432,7 @@ const _rpcStep = (step: unknown, index: number): RpcStep => {
 // The method that a plain call of one method is for, without pipeline or property.
 const _simpleRpc = (target: object, head: FrameHead): ObjectMethod | undefined => {
   const name = head.method;
-  if (head.pipeline || head.get || typeof name !== "string" || _capStubs.has(target)) return;
+  if (head.pipeline || head.get || typeof name !== "string" || _capStubs.has(target) || _rpcStubTargets.has(target)) return;
   return _rpcMethod(target, name);
 };
 const _serveRpc = async (target: object, head: FrameHead, args: unknown[]): Promise<void> => {
