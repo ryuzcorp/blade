@@ -2,7 +2,7 @@
 namespace blade
 
 /// A release has this in its tag.
-priv const VERSION: str = "0.1.0-beta.24"
+priv const VERSION: str = "0.1.0-beta.25"
 priv const DEFAULT_CELLS: u64 = 4
 priv const DEFAULT_NODE_PORT: u16 = 8788
 /// As on Cloudflare.
@@ -154,6 +154,8 @@ priv fn parse_options(raw: [str]) -> Option<keeper.Options> needs { std.sys.Env 
         else if args[i] == "--container-images" { o.container_images = value.clone() }
         else if args[i] == "--container-init" { o.container_init = value.clone() }
         else if args[i] == "--max-containers" { o.max_containers = number(value, 1, 256) ?? return .None }
+        else if args[i] == "--container-vcpus" { o.container_vcpus = number(value, 1, 16) ?? return .None }
+        else if args[i] == "--container-mem-mib" { o.container_mem_mib = number(value, 128, 16384) ?? return .None }
         else if args[i] == "--bucket" { b.url = value.clone() }
         else if args[i] == "--endpoint" { b.endpoint = value.clone() }
         else if args[i] == "--region" { b.zone = value.clone() }
@@ -185,6 +187,8 @@ priv fn run_jailed(role: str, link: i32, args: Vec<str>) -> u8 needs { std.os.Li
             instances_dir: args[3].clone(),
             init_bin: args[4].clone(),
             max_instances: std.num.parse_u64(args[5]) ?? 8,
+            default_vcpus: if args.len() >= 7 { std.num.parse_u64(args[6]) ?? 1 } else { 1 },
+            default_mem_mib: if args.len() >= 8 { std.num.parse_u64(args[7]) ?? 256 } else { 256 },
         }
         return container.run(link, cfg)
     }

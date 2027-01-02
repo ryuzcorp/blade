@@ -74,6 +74,8 @@ pub struct Options {
     container_images: str = ""
     container_init: str = ""
     max_containers: u64 = 8
+    container_vcpus: u64 = 1
+    container_mem_mib: u64 = 256
     bucket: Option<BucketOptions>
 }
 
@@ -293,7 +295,7 @@ priv fn container_command(o: Options, binary: Binary, inherited: i32) -> std.sys
         argv.append_move(["--ro-bind-try", o.container_init.clone(), o.container_init.clone()])
     }
     argv.append_move(["--bind", instances_dir.clone(), instances_dir.clone()])
-    argv.append_move(["--", "/blade", "container", "${inherited}", o.firecracker.clone(), o.container_kernel.clone(), o.container_images.clone(), instances_dir, o.container_init.clone(), "${o.max_containers}"])
+    argv.append_move(["--", "/blade", "container", "${inherited}", o.firecracker.clone(), o.container_kernel.clone(), o.container_images.clone(), instances_dir, o.container_init.clone(), "${o.max_containers}", "${o.container_vcpus}", "${o.container_mem_mib}"])
     let command = std.sys.argv_command(argv)
     command.env = .Some(["PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"])
     command
