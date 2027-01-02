@@ -466,18 +466,25 @@ priv fn Manager.handle_frame(mut m: Manager, link: std.os.Fd, f: wire.Frame) nee
         }
         let snap_file = std.path.join(snap_dir.clone(), "vm.snap")
         let mem_file = std.path.join(snap_dir, "vm.mem")
-        match create_vm_snapshot(inst.api_sock, snap_file.clone(), mem_file) {
+        match create_vm_snapshot(inst.api_sock, snap_file.clone(), mem_file.clone()) {
             .Ok(_) => {
-                std.sys.Stdio.eprintln("[container] snapshot ${snap_id} created for ${key}")
+                let snap_bytes = match try std.sys.Fs.stat(snap_file) { .Ok(st) => st.len, .Err(_) => 0 }
+                let mem_bytes = match try std.sys.Fs.stat(mem_file) { .Ok(st) => st.len, .Err(_) => 0 }
+                std.sys.Stdio.eprintln("[container] snapshot ${snap_id} created for ${key} (${snap_bytes + mem_bytes} bytes)")
                 let out = std.json.object()
                 out.push("id", .Str { value: snap_id.clone() })
                 out.push("name", .Str { value: snap_id })
-                out.push("size", std.json.Value.from_u64(0))
+                out.push("size", std.json.Value.from_u64(snap_bytes + mem_bytes))
                 reply_ok(link, id, out.finish().encode())
             },
             .Err(e) => reply_err(link, id, e),
         }
     } else if op == "restore" {
+        if m.instances.lookup(key) is .Some(existing) {
+            if existing.running {
+                return reply_err(link, id, "container is already running; destroy it before restoring a snapshot")
+            }
+        }
         let snap_id = f.text("id") ?? ""
         if !safe_snapshot_id(snap_id) { return reply_err(link, id, "invalid snapshot id") }
         if check_firecracker_host(m.cfg) is .Err(e) { return reply_err(link, id, e) }
