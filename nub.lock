@@ -12,8 +12,8 @@ importers:
         specifier: 5.20261217.1
         version: 5.20261217.1
       bless:
-        specifier: github:ryuzcorp/bless#v0.1.0-beta.9
-        version: https://codeload.github.com/ryuzcorp/bless/tar.gz/790515f751f2ab361abdca4642624bf27df7f5af
+        specifier: github:ryuzcorp/bless#v0.1.0-beta.10
+        version: https://codeload.github.com/ryuzcorp/bless/tar.gz/65bcda75a758c99ce2831670131ef611bdf29999
       typescript:
         specifier: 5.9.3
         version: 5.9.3
@@ -23,8 +23,8 @@ packages:
   '@cloudflare/workers-types@5.20261217.1':
     resolution: {integrity: sha512-0Mav2trcrOoKasQhMZ23WjvmwMMRGfM2obbKsn24dWEq6i/75pZHy/4qNLkqrPQZjNG1N02o3zZokwbw74Zdqg==}
 
-  bless@https://codeload.github.com/ryuzcorp/bless/tar.gz/790515f751f2ab361abdca4642624bf27df7f5af:
-    resolution: {gitHosted: true, integrity: sha512-1HlGqg+NYZIYnzGkDjMRm6RFpXSvo8GTUt+H85nLM1KDvjWWhinmH3VFJlPLfmP+6fx4XAsXkY55VS3V4ibOzw==, tarball: https://codeload.github.com/ryuzcorp/bless/tar.gz/790515f751f2ab361abdca4642624bf27df7f5af}
+  bless@https://codeload.github.com/ryuzcorp/bless/tar.gz/65bcda75a758c99ce2831670131ef611bdf29999:
+    resolution: {gitHosted: true, integrity: sha512-3a5J47vvKvKlX/HOLH/vRksunIE/3RcoqMAvAP4snC0/8+0A4MkNl1ExYM0IA4fc7jlyQPNkQWueeyVTiVk7mQ==, tarball: https://codeload.github.com/ryuzcorp/bless/tar.gz/65bcda75a758c99ce2831670131ef611bdf29999}
     version: 0.0.0
 
   typescript@5.9.3:
@@ -36,6 +36,6 @@ snapshots:
 
   '@cloudflare/workers-types@5.20261217.1': {}
 
-  bless@https://codeload.github.com/ryuzcorp/bless/tar.gz/790515f751f2ab361abdca4642624bf27df7f5af: {}
+  bless@https://codeload.github.com/ryuzcorp/bless/tar.gz/65bcda75a758c99ce2831670131ef611bdf29999: {}
 
   typescript@5.9.3: {}

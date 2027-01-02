@@ -1,18 +1,18 @@
 /// `cell`: the process that runs programs, one VM for the worker and one for every open object.
 Package {
     name: "cell"
-    version: "0.1.0-beta.27"
+    version: "0.1.0-beta.28"
     ffi: Ffi {}
     deps: [
         Dep { name: "wire", caps: [] }
         Dep { name: "config", caps: [.Fs] }
         Dep { name: "handover", allow_ffi: true, caps: [] }
-        Dep { name: "compress", source: .Git { url: "https://github.com/ryuzcorp/bless.git", tag: "v0.1.0-beta.9", path: "pkg/compress" }, caps: [] }
+        Dep { name: "compress", source: .Git { url: "https://github.com/ryuzcorp/bless.git", tag: "v0.1.0-beta.10", path: "pkg/compress" }, caps: [] }
         Dep { name: "rewriter", caps: [] }
-        Dep { name: "crypto", source: .Git { url: "https://github.com/ryuzcorp/bless.git", tag: "v0.1.0-beta.9", path: "pkg/crypto" }, caps: [.Fs] }
-        Dep { name: "intl", source: .Git { url: "https://github.com/ryuzcorp/bless.git", tag: "v0.1.0-beta.9", path: "pkg/intl" }, caps: [] }
+        Dep { name: "crypto", source: .Git { url: "https://github.com/ryuzcorp/bless.git", tag: "v0.1.0-beta.10", path: "pkg/crypto" }, caps: [.Fs] }
+        Dep { name: "intl", source: .Git { url: "https://github.com/ryuzcorp/bless.git", tag: "v0.1.0-beta.10", path: "pkg/intl" }, caps: [] }
         Dep { name: "storage", caps: [.Clock, .Fs, .Random, .Stdio] }
-        Dep { name: "bless", source: .Git { url: "https://github.com/ryuzcorp/bless.git", tag: "v0.1.0-beta.9", path: "pkg/bless" }, caps: [.Clock] }
+        Dep { name: "bless", source: .Git { url: "https://github.com/ryuzcorp/bless.git", tag: "v0.1.0-beta.10", path: "pkg/bless" }, caps: [.Clock] }
         Dep { name: "bsqlite", caps: [.Clock, .Fs, .Random, .Stdio] }
         Dep { name: "oidc", caps: [.Clock, .Fs, .Random] }
     ]

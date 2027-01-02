@@ -2,11 +2,11 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "bless": "BLESS_VERSION=v0.1.0-beta.9 BLESS_INSTALL_DIR=.bless sh node_modules/bless/scripts/install.sh",
+    "bless": "BLESS_VERSION=v0.1.0-beta.10 BLESS_INSTALL_DIR=.bless sh node_modules/bless/scripts/install.sh",
     "check": "tsc --noEmit"
   },
   "devDependencies": {
-    "bless": "github:ryuzcorp/bless#v0.1.0-beta.9",
+    "bless": "github:ryuzcorp/bless#v0.1.0-beta.10",
     "@cloudflare/workers-types": "5.20261217.1",
     "typescript": "5.9.3"
   },
