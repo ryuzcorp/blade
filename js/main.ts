@@ -548,11 +548,8 @@ const _serve = async (head: FrameHead, payload: string): Promise<void> => {
       if (head.kind === "container-intercept") {
         const cls = typeof head.cls === "string" ? head.cls : "";
         const obj = typeof head.obj === "string" ? head.obj : "";
-        const dispatch = (globalThis as Record<string, unknown>).__bladeDispatchContainerIntercept as
-          | ((c: string, o: string, r: Request) => Promise<Response | null>)
-          | undefined;
         return await _serveHttp(head, payload, async (request) => {
-          const res = dispatch ? await dispatch(cls, obj, request) : null;
+          const res = await _dispatchContainerIntercept(cls, obj, request);
           return res ?? new Response("Container intercept handler not registered.", { status: 403 });
         });
       }

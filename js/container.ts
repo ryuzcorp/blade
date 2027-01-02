@@ -53,7 +53,6 @@ async function _dispatchContainerIntercept(
   if (!inst) return null;
   return inst._invokeInterceptor(request);
 }
-(globalThis as Record<string, unknown>).__bladeDispatchContainerIntercept = _dispatchContainerIntercept;
 
 const _containerRpc = async (head: Record<string, unknown>, payload?: Uint8Array | null): Promise<FrameAnswer> => {
   return _call((id) => {
