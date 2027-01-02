@@ -26,6 +26,10 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/blood
       - run: ./scripts/check.sh
+      - name: Check blade-init compiles cleanly with -Werror
+        run: |
+          cc -O2 -march=x86-64 -static -Wall -Wextra -Werror -pthread pkg/container/init/blade-init.c -o /tmp/blade-init-check
+          rm -f /tmp/blade-init-check
       - run: nub run bless
       - run: nub run check
 

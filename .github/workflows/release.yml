@@ -26,6 +26,10 @@ jobs:
         run: |
           version=$(sed -n 's/^priv const VERSION: str = "\(.*\)"$/\1/p' pkg/blade/main.blood)
           if [[ $GITHUB_REF_NAME != "v$version" ]]; then echo "the source says $version" >&2; exit 1; fi
+          for f in pkg/*/package.blood; do
+            pv=$(sed -n 's/^    version: "\(.*\)"$/\1/p' "$f")
+            if [[ -n "$pv" && "$pv" != "$version" ]]; then echo "$f says $pv (expected $version)" >&2; exit 1; fi
+          done
           if ! git merge-base --is-ancestor HEAD origin/main; then echo "the commit is not on main" >&2; exit 1; fi
 
   test:
