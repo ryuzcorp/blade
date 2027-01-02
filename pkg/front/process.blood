@@ -23,6 +23,19 @@ pub fn Process.is_stuck(p: Process, now_ms: u64, max_cpu_ms: u64) -> bool {
     now_ms >= if p.ready { p.heard_ms + silence_ms } else { p.started_ms + MAX_START_MS }
 }
 
+/// Shifts a watchdog baseline forward by `pause_ms` (capped at `now_ms`).
+pub fn shift_watchdog(baseline_ms: u64, pause_ms: u64, now_ms: u64) -> u64 {
+    std.num.min(now_ms, std.u64.saturating_add(baseline_ms, pause_ms))
+}
+
+/// Shifts the watchdog baseline forward after `front` itself was paused (e.g. SIGSTOP or host stall)
+/// so a healthy child is not killed on the very first tick after resume.
+pub fn Process.adjust_for_pause(mut p: Process, pause_ms: u64, now_ms: u64) {
+    if pause_ms == 0 { return }
+    if p.ready { p.heard_ms = shift_watchdog(p.heard_ms, pause_ms, now_ms) }
+    else { p.started_ms = shift_watchdog(p.started_ms, pause_ms, now_ms) }
+}
+
 /// Roll forward in order. If a new cell cannot start, undo just those tried, in reverse order.
 @derive(Copy)
 pub enum Rollout {

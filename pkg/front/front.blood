@@ -61,6 +61,8 @@ pub linear struct Front {
     /// The time of the current round of the loop.
     now: http.Now
     pinged_ms: u64
+    /// When `tick` last ran, to detect a pause of `front` itself.
+    ticked_ms: u64
     /// The app has started once. Until then a failure is final.
     serving: bool
     rollout: Rollout
@@ -399,10 +401,13 @@ priv fn Front.watch_peer(mut f: Front, i: u64, reads: bool, writes: bool) needs 
 /// Everything that depends on the time.
 priv fn Front.tick(mut f: Front) needs { FrontServices } fails { StartError, std.sys.IoError } {
     f.switch.day_ms = std.u64.saturating_sub((std.sys.Clock.wall().ns / 1_000_000).to_u64(), f.now.ms)
+    let pause_ms = if f.ticked_ms > 0 && f.now.ms > f.ticked_ms + PING_MS { f.now.ms - f.ticked_ms } else { 0 }
+    f.ticked_ms = f.now.ms
     let ping = f.now.ms >= f.pinged_ms + PING_MS
     if ping { f.pinged_ms = f.now.ms }
     let stuck: Vec<u64> = []
     for i in 0..f.processes.len() {
+        if pause_ms > 0 { f.processes[i].adjust_for_pause(pause_ms, f.now.ms) }
         if ping && f.processes[i].ready {
             if f.processes[i].port == wire.fleet_port(f.cells) { f.switch.ping_fleet(mut f.processes[i].socket.output) }
             else { wire.push(mut f.processes[i].socket.output, "{\"t\":\"ping\"}", []) }
@@ -515,7 +520,7 @@ pub fn run(keeper: i32, cells: u64, fetch_ok: bool, connect_ok: bool, replicated
         cells, proxies, max_cpu_ms, keeper: std.os.from_raw(keeper), listener: Vec.new_linear<std.os.Fd>(), admin: Vec.new_linear<std.os.Fd>(), probes: Vec.new_linear<Probe>(), switch: Switch.new(cells, fetch_ok, connect_ok, replicated, ai_ok), fleet: Fleet.new(),
         poller: move std.sys.Poll.open()?, date, processes: Vec.new_linear<Process>(), peers: Vec.new_linear<Peer>(),
         signer: Vec.new_linear<Socket>(), servers: Vec.new_linear<keyless.TlsServer>(), generation: 0,
-        places: Map.new<u64, u64>(), next_client: FIRST_CLIENT, now, pinged_ms: 0, serving: false, rollout: .Idle,
+        places: Map.new<u64, u64>(), next_client: FIRST_CLIENT, now, pinged_ms: 0, ticked_ms: now.ms, serving: false, rollout: .Idle,
     }
     f.switch.queue_token = queue_token.clone()
     f.switch.data_token = data_token.clone()

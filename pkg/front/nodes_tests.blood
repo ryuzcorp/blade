@@ -147,3 +147,10 @@ test "during rotation either side can be the first to learn the new key" {
     assert greets(current, both) && greets(both, current)
     assert !greets(current, old) && !greets(old, current)
 }
+
+test "shift_watchdog preserves remaining grace after front pause without exceeding now" {
+    assert shift_watchdog(1000, 5000, 6200) == 6000
+    assert shift_watchdog(1000, 8000, 6200) == 6200
+    assert shift_watchdog(1000, 0, 6200) == 1000
+    assert shift_watchdog(std.u64.MAX - 10, 50, std.u64.MAX) == std.u64.MAX
+}
