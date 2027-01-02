@@ -639,3 +639,9 @@ test "containers config parses, maps instance types, and rejects invalid entries
     assert reading(r#"{"containers":[{"class_name":"Bad","image":"../escape.tar"}]}"#).contains("safe relative")
     assert reading(r#"{"containers":[{"class_name":"Dup"},{"class_name":"Dup"}]}"#).contains("duplicate")
 }
+
+test "plan records added migration classes in owners for ctx.exports" {
+    let steps = migrations_of(std.json.Value.parse(r#"{"name":"app","migrations":[{"tag":"v1","new_sqlite_classes":["Added"]}]}"#)?)?
+    let p = plan(["app"], [steps])?
+    assert p.owners.lookup("Added") == .Some("app")
+}

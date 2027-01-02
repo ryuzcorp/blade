@@ -107,7 +107,10 @@ pub fn plan(names: [str], histories: [Vec<Migration>]) -> Plan fails { AppError 
                 let _ = origins.remove(cls)
                 let _ = owners.remove(cls)
             }
-            for cls in step.added { let _ = origins.remove(cls) }
+            for cls in step.added {
+                let _ = origins.remove(cls)
+                owners.insert(cls.clone(), step.worker.clone())
+            }
             for change in step.moves {
                 let source = change.script
                 if !source.is_empty() {

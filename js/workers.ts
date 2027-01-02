@@ -179,6 +179,30 @@ class WorkflowEntrypoint {
 // Instances cross an RPC boundary by reference.
 class RpcTarget {}
 
+// Native RPC stub/thenable classes exported by `cloudflare:workers` (checked via
+// prototype/instanceof by libraries such as capnweb and cloudflare-os).
+class NativeRpcStub extends RpcTarget {
+  constructor(target?: unknown) {
+    super();
+    if (target && typeof target === "object") {
+      return new Proxy(this, {
+        get: (self, prop, receiver) => {
+          if (prop in self) return Reflect.get(self, prop, receiver);
+          const value = Reflect.get(target as object, prop);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+    }
+  }
+  dup(): this { return this; }
+  [Symbol.dispose](): void {}
+  onRpcBroken(_callback: (error: unknown) => void): void {}
+}
+Object.defineProperty(NativeRpcStub, "name", { value: "RpcStub" });
+class ServiceStub {}
+class RpcPromise {}
+class RpcProperty {}
+
 // Static imports retain the proxy. Resolve each access in the caller's context,
 // including enumeration (e.g. spreading env to override a single binding).
 // Until the first withEnv call in this VM, reads answer the plain bindings: asking
@@ -209,6 +233,7 @@ const withEnv = (newEnv: unknown, fn: () => unknown): unknown => {
 };
 const _WORKERS_MODULE = {
   DurableObject, WorkerEntrypoint, WorkflowEntrypoint, RpcTarget,
+  RpcStub: NativeRpcStub, ServiceStub, RpcPromise, RpcProperty,
   get env() { return _compatibilityFlags.disallow_importable_env ? undefined : _importedEnv; },
   withEnv, waitUntil: _waitUntil,
 };

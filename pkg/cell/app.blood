@@ -320,9 +320,12 @@ priv fn load_app(dir: str, service_dirs: [str], asset_dirs: [str], environments:
                 fail config.AppError { message: "Worker ${name} still claims the migrated class ${cls}" }
             }
         }
-        // A transfer can leave a class without a binding. Its alarms still need its export.
+        // A transfer can leave a class without a binding. Its alarms and `ctx.exports` still need both its export and permission.
         for cls in migrations.owners.keys() {
-            if migrations.owners.lookup(cls) == .Some(name.clone()) && !specs[i].config.classes.contains(cls) { specs[i].config.classes.push(cls.clone()) }
+            if migrations.owners.lookup(cls) == .Some(name.clone()) {
+                if !specs[i].config.classes.contains(cls) { specs[i].config.classes.push(cls.clone()) }
+                if !allowed_classes[i].contains(cls) { allowed_classes[i].push(cls.clone()) }
+            }
         }
     }
     let tails = config.resolve_tails([s.name.clone() for s in specs], [s.config.tail_consumers.clone() for s in specs])?

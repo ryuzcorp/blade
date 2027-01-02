@@ -338,6 +338,7 @@ static void handle_control_conn(int cfd) {
         int timeout_ms = extract_json_int(buf, "timeoutMs", 30000);
         if (timeout_ms < 100) timeout_ms = 100;
         if (timeout_ms > 120000) timeout_ms = 120000;
+        int stream_mode = (strstr(buf, "\"stream\":true") != NULL || strstr(buf, "\"stream\": true") != NULL);
         int argc = parse_cmd_array(buf, "cmd", argv, 64, arena, sizeof(arena));
         if (argc == 0) {
             write_all(cfd, "{\"ok\":false,\"error\":\"exec requires cmd\"}\n", 41);
@@ -370,8 +371,8 @@ static void handle_control_conn(int cfd) {
         }
         close(out_p[1]);
         close(err_p[1]);
-        char *stdout_buf = malloc(LOG_CAP);
-        char *stderr_buf = malloc(LOG_CAP);
+        char *stdout_buf = stream_mode ? NULL : malloc(LOG_CAP);
+        char *stderr_buf = stream_mode ? NULL : malloc(LOG_CAP);
         size_t out_len = 0, err_len = 0;
         int out_open = 1, err_open = 1;
         struct timespec now, start;
@@ -400,7 +401,11 @@ static void handle_control_conn(int cfd) {
                 if (out_idx >= 0 && (pfds[out_idx].revents & (POLLIN | POLLHUP | POLLERR))) {
                     ssize_t n = read(out_p[0], tmp, sizeof(tmp));
                     if (n <= 0) { out_open = 0; }
-                    else if (stdout_buf && out_len < LOG_CAP) {
+                    else if (stream_mode) {
+                        write_all(cfd, "{\"stream\":\"stdout\",\"data\":\"", 27);
+                        write_json_escaped(cfd, tmp, (size_t)n);
+                        write_all(cfd, "\"}\n", 3);
+                    } else if (stdout_buf && out_len < LOG_CAP) {
                         size_t take = (size_t)n;
                         if (out_len + take > LOG_CAP) take = LOG_CAP - out_len;
                         memcpy(stdout_buf + out_len, tmp, take);
@@ -410,7 +415,11 @@ static void handle_control_conn(int cfd) {
                 if (err_idx >= 0 && (pfds[err_idx].revents & (POLLIN | POLLHUP | POLLERR))) {
                     ssize_t n = read(err_p[0], tmp, sizeof(tmp));
                     if (n <= 0) { err_open = 0; }
-                    else if (stderr_buf && err_len < LOG_CAP) {
+                    else if (stream_mode) {
+                        write_all(cfd, "{\"stream\":\"stderr\",\"data\":\"", 27);
+                        write_json_escaped(cfd, tmp, (size_t)n);
+                        write_all(cfd, "\"}\n", 3);
+                    } else if (stderr_buf && err_len < LOG_CAP) {
                         size_t take = (size_t)n;
                         if (err_len + take > LOG_CAP) take = LOG_CAP - err_len;
                         memcpy(stderr_buf + err_len, tmp, take);
@@ -426,14 +435,19 @@ static void handle_control_conn(int cfd) {
         close(out_p[0]);
         close(err_p[0]);
         int code = timed_out ? 124 : (WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status));
-        snprintf(reply, sizeof(reply), "{\"ok\":true,\"exitCode\":%d,\"timedOut\":%s,\"stdout\":\"", code, timed_out ? "true" : "false");
-        write_all(cfd, reply, strlen(reply));
-        if (stdout_buf && out_len > 0) write_json_escaped(cfd, stdout_buf, out_len);
-        write_all(cfd, "\",\"stderr\":\"", 12);
-        if (stderr_buf && err_len > 0) write_json_escaped(cfd, stderr_buf, err_len);
-        write_all(cfd, "\"}\n", 3);
-        free(stdout_buf);
-        free(stderr_buf);
+        if (stream_mode) {
+            snprintf(reply, sizeof(reply), "{\"ok\":true,\"exitCode\":%d,\"timedOut\":%s,\"done\":true}\n", code, timed_out ? "true" : "false");
+            write_all(cfd, reply, strlen(reply));
+        } else {
+            snprintf(reply, sizeof(reply), "{\"ok\":true,\"exitCode\":%d,\"timedOut\":%s,\"stdout\":\"", code, timed_out ? "true" : "false");
+            write_all(cfd, reply, strlen(reply));
+            if (stdout_buf && out_len > 0) write_json_escaped(cfd, stdout_buf, out_len);
+            write_all(cfd, "\",\"stderr\":\"", 12);
+            if (stderr_buf && err_len > 0) write_json_escaped(cfd, stderr_buf, err_len);
+            write_all(cfd, "\"}\n", 3);
+            free(stdout_buf);
+            free(stderr_buf);
+        }
     } else {
         write_all(cfd, "{\"ok\":false,\"error\":\"unknown op\"}\n", 34);
     }
