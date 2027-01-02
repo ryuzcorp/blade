@@ -55,9 +55,8 @@ priv fn lightest(mine: u64, others: [Lease], loads: Map<str, Load>, now: u64) ->
     best
 }
 
-priv fn quiet_peer(p: Peers, mine: u64, others: [Lease], now: u64) -> Option<Lease> {
-    let rate = rate_of(p, now)
-    if rate < 32 { return .None }
+priv fn quiet_peer(p: Peers, mine: u64, rate: u64, others: [Lease], now: u64) -> Option<Lease> {
+    if p.previous.at == 0 || p.previous.at + FRESH_MS <= now || rate < 32 { return .None }
     let best: Option<Lease> = .None
     // rate > 2 * peer + 16, without multiplying a peer's number.
     let limit = (rate - 17) / 2
@@ -77,10 +76,9 @@ priv fn quiet_peer(p: Peers, mine: u64, others: [Lease], now: u64) -> Option<Lea
 priv fn pick(p: Peers, keys: [str], others: [Lease], now: u64, turn: u64) -> Option<Transfer> {
     if keys.len() < 2 || p.moving.is_some() || now < p.next_move { return .None }
     let lighter = lightest(keys.len(), others, p.loads, now)
-    let target = match lighter { .Some(l) => l.clone(), .None => quiet_peer(p, keys.len(), others, now)? }
     let total: u64 = 0
+    let active: u64 = 0
     if lighter.is_none() {
-        let active: u64 = 0
         for key in keys {
             if !p.votes.contains(key) { continue }
             if p.recent.objects.contains(key) { active += 1 }
@@ -88,6 +86,10 @@ priv fn pick(p: Peers, keys: [str], others: [Lease], now: u64, turn: u64) -> Opt
         }
         if active < 2 { return .None }
     }
+    // Score hotspot balancing only from objects still owned here; turns from
+    // recently moved objects stay in `previous`/`recent` until they age out.
+    let owned_rate = total / 2
+    let target = match lighter { .Some(l) => l.clone(), .None => quiet_peer(p, keys.len(), owned_rate, others, now)? }
     let chosen: Option<Transfer> = .None
     let best: u64 = 0
     for i in 0..keys.len() {
@@ -133,7 +135,7 @@ pub fn Fleet.balance(f: Fleet, others: [Lease], since: u64, turn: u64) needs { F
         let m = pick(p, keys, others, now, turn)?
         p.rest.insert(m.key.clone(), now + REST_MS)
         p.moving = .Some(m.clone())
-        p.next_move = now + 2 * ROUND_MS
+        p.next_move = now + FRESH_MS
         .Some(m)
     })
     if picked is .Some(m) && object_key(m.key) is .Some(o) {

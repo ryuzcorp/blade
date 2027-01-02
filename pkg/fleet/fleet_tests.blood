@@ -81,7 +81,13 @@ test "share a hotspot at equal counts but never send all the work or chase a sta
     p.recent.objects.insert("one", 100)
     assert pick(p, keys, [peer.clone()], 3000, 0) is .None
     p.loads.insert("b", Load { objects: 0, ..load })
-    assert pick(p, keys, [peer], 3000, 0) is .Some(m) && m.key == "two"
+    assert pick(p, keys, [peer.clone()], 3000, 0) is .Some(m) && m.key == "two"
+    // Turns from objects that already left must not trigger a bogus hotspot move.
+    let departed = wire.Frame { head: std.json.Value.parse("{\"turns\":200}")?, payload: std.bytes.of_str("{\"gone\":180,\"one\":10,\"two\":10}") }
+    p.previous = Activity.read(departed, 1000)
+    p.recent = Activity.read(departed, 2000)
+    p.loads.insert("b", Load { objects: 2, turns: 20, moving: false, at: 2000 })
+    assert pick(p, keys, [peer], 3000, 0) is .None
 }
 
 test "the bucket keeps the last distinct app and a lease names the app still in use" {
