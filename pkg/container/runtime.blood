@@ -240,8 +240,8 @@ priv fn Manager.handle_start(mut m: Manager, link: std.os.Fd, id: u64, f: wire.F
         .Err(e) => return reply_err(link, id, e),
     }
     let spec = MachineSpec {
-        vcpu_count: f.number("vcpu") ?? 1,
-        mem_size_mib: f.number("mem_mib") ?? 256,
+        vcpu_count: f.number("vcpu") ?? m.cfg.default_vcpus,
+        mem_size_mib: f.number("mem_mib") ?? m.cfg.default_mem_mib,
         disk_mib: f.number("disk_mib") ?? 2048,
     }
     if validate_machine_spec(spec) is .Err(e) { return reply_err(link, id, e) }
@@ -530,11 +530,21 @@ priv fn Manager.handle_frame(mut m: Manager, link: std.os.Fd, f: wire.Frame) nee
         let req_obj = std.json.object()
         req_obj.push("t", .Str { value: "req" })
         req_obj.push("id", std.json.Value.from_u64(eid))
-        req_obj.push("to", .Str { value: "net" })
-        req_obj.push("kind", .Str { value: "http" })
+        if intercepted {
+            let target = std.json.object()
+            target.push("cls", .Str { value: inst.cls.clone() })
+            target.push("obj", .Str { value: inst.obj.clone() })
+            req_obj.push("to", target.finish())
+            req_obj.push("kind", .Str { value: "container-intercept" })
+            req_obj.push("cls", .Str { value: inst.cls.clone() })
+            req_obj.push("obj", .Str { value: inst.obj.clone() })
+            req_obj.push("intercepted", .Bool { value: true })
+        } else {
+            req_obj.push("to", .Str { value: "net" })
+            req_obj.push("kind", .Str { value: "http" })
+        }
         req_obj.push("method", .Str { value: method })
         req_obj.push("url", .Str { value: checked_url.clone() })
-        if intercepted { req_obj.push("intercepted", .Bool { value: true }) }
         let h_items = std.buf.new<std.json.Value>()
         let hdrs = inject_egress_headers(checked_url, head_headers(f.head), inst.egress_secrets.view_of())
         for (hk, hv) in hdrs {

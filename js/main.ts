@@ -545,6 +545,17 @@ const _serve = async (head: FrameHead, payload: string): Promise<void> => {
         if (typeof object.connect !== "function") throw new Error(_CONNECT_REFUSED);
         return await _serveSocket(head, socket, (s) => object.connect(s));
       }
+      if (head.kind === "container-intercept") {
+        const cls = typeof head.cls === "string" ? head.cls : "";
+        const obj = typeof head.obj === "string" ? head.obj : "";
+        const dispatch = (globalThis as Record<string, unknown>).__bladeDispatchContainerIntercept as
+          | ((c: string, o: string, r: Request) => Promise<Response | null>)
+          | undefined;
+        return await _serveHttp(head, payload, async (request) => {
+          const res = dispatch ? await dispatch(cls, obj, request) : null;
+          return res ?? new Response("Container intercept handler not registered.", { status: 403 });
+        });
+      }
       if (head.kind === "http") {
         if (typeof object.fetch !== "function") throw new Error("The Durable Object has no fetch handler");
         return await _serveHttp(head, payload, (request) => object.fetch(request) as Promise<Response>);
