@@ -174,6 +174,15 @@ class DurableObjectContainer {
     const parsed = answer.payload ? JSON.parse(answer.payload) as { id?: string; size?: number; name?: string } : {};
     return { id: String(parsed.id ?? ""), size: Number(parsed.size ?? 0), name: parsed.name };
   }
+  async restoreSnapshot(snapshotId: string): Promise<{ ok: boolean; cid: number; snapshotId: string }> {
+    const clean = String(snapshotId ?? "").trim();
+    if (!clean) throw new TypeError("container.restoreSnapshot requires a snapshotId.");
+    if (this.#startPromise) await this.#startPromise;
+    const answer = await _containerRpc({ op: "restore", cls: this.#cls, obj: this.#obj, id: clean });
+    const parsed = answer.payload ? JSON.parse(answer.payload) as { ok?: boolean; cid?: number; snapshotId?: string } : {};
+    this.#running = Boolean(parsed.ok);
+    return { ok: Boolean(parsed.ok), cid: Number(parsed.cid ?? 0), snapshotId: String(parsed.snapshotId ?? clean) };
+  }
   async inspect(): Promise<null> {
     if (this.#startPromise) await this.#startPromise;
     await _containerRpc({ op: "inspect", cls: this.#cls, obj: this.#obj });
